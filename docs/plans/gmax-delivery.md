@@ -26,10 +26,10 @@ related_plans:
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  The bounded P3 to Dell embedding handover passed. The normal P3 client validated Granite Small and ColBERT output and received terminal cleanup before its deadline.
+  P3 received first and warm hybrid embedding responses from the M4 Pro. The warm MLX request completed in 0.353 seconds; dense output differs from P3.
 next_step: >
-  The selected Dell handover is complete. The remote embedding plan records evidence and the scope of any future rollout.
-summary: "One normal P3-to-Dell hybrid embedding completed in 125.7 seconds with terminal cleanup."
+  Keep indexing local pending retrieval-quality evidence. The remote embedding plan records the completed Mac and Dell experiments.
+summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Production indexing stays local."
 ---
 
 # Gmax Delivery Plan
@@ -171,6 +171,8 @@ catch-up embeds 1 file per batch on the P3, an empty `daemon.pid` blocks startup
 and every service start prints a false legacy-index warning. Awaiting the owner's go.
 
 ## Remote embedding stopping point
+
+The [M4 Pro server comparison](gmax-remote-background-embedding.md#m4-pro-reusable-hybrid-server-results-november-19-utc) returned a warm GPU Granite and CPU ColBERT batch in 0.353 seconds. Its first valid result took 10.709 seconds from launch. All token IDs matched P3, and the warm results repeated exactly. Dense vectors differed across backends. Retrieval quality and warm local performance remain open.
 
 The subsequent [16-chunk comparison](gmax-remote-background-embedding.md#november-19-2026-utc--paired-comparison-on-gmax-source) found exact agreement across all outputs. Local P3 execution took 2.34 seconds and used 2.388 P3 CPU-seconds including guards. The Dell route took 121.17 seconds and used 2.647 P3 CPU-seconds. Keep indexing local with this transport.
 

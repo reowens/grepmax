@@ -15,17 +15,35 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  A 16-chunk Dell request matched local P3 output exactly. Local execution took 2.34 seconds versus 121.17 seconds on the Dell route and used less total P3 CPU.
+  The M4 Pro delivered a warm 16-chunk MLX Granite and ONNX ColBERT response in 0.353 seconds. First and warm results matched each other. Dense output differs from P3. The Dell one-shot route remains slower than local.
 next_step: >
-  Keep background indexing local on P3. The bounded Dell handover and paired comparison are complete.
-summary: "One normal P3-to-Dell hybrid embedding completed within the 180-second limit. Production routes locally."
+  Keep background indexing local. Compare retrieval rankings using the saved Pro outputs before considering a rollout. A warm local-worker measurement would be needed for a steady-state speed claim.
+summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements completed. Production routes locally."
 ---
 
 # Remote background embedding
 
 ## Remote embedding stopping point
 
-### Proposed Apple Silicon server comparison
+### M4 Pro reusable hybrid server results, November 19 UTC
+
+The private Apple Silicon server returned both first and warm hybrid results on the same process using MLX Granite Small on Metal and ONNX ColBERT on CPU. P3 received every row through the private tunnel. Four requests were submitted across two server windows; three complete responses reached P3. Production routes locally.
+
+| Same 16 Gmax chunks | Launch through first valid result | First request after readiness | Second request | Total P3 CPU in window |
+| --- | ---: | ---: | ---: | ---: |
+| Pro, ONNX Granite + ONNX ColBERT | 7.491 s | 1.051 s | Incomplete response | 0.479 s, including failed request and cleanup |
+| Pro, MLX Granite + ONNX ColBERT | 10.709 s | 1.430 s | 0.353 s | 0.448 s, including both requests and cleanup |
+| Saved local P3 ONNX reference | 2.340 s | — | Unmeasured | 2.388 s for one fresh process |
+
+The warm MLX request used 0.0146 CPU-seconds on P3. Server processing occupied 0.324 seconds. The Mac's peak aggregate physical footprint was 1.28 GiB and MLX reported a 792 MiB peak Metal allocation. These counters can overlap. The Mac guard observed at least 19 GiB available. Both Mac process groups and P3 cgroups drained, and P3's owned swap peak was zero in both windows.
+
+All 5,871 token IDs matched P3. Every returned MLX field was identical between first and warm requests. On the Pro, switching Granite from ONNX to MLX left all ColBERT outputs identical; the worst dense cosine between the two Pro configurations was 0.990772. Against P3, the worst MLX dense cosine was 0.984553, pooled cosine was 0.997949 and individual token cosine was 0.950511. The Pro ONNX baseline also differed from P3 (worst dense cosine 0.991979). No ranking comparison ran in this experiment.
+
+The first ONNX window shut down before P3 finished reading its second response. The server now keeps the tunnel endpoint available until an authenticated completion acknowledgement after the client validates both responses. The MLX pair exercised this fix. Its warm latency is promising for repeated work. Startup cost, the missing ONNX warm result, and the fresh-process local reference limit comparisons.
+
+Private P3 evidence: `~/.local/state/gmax-remote-source/pro-server-16-1Vo9PQRc/{onnx,mlx}/` contains the request receipts, outputs, agreement reports and host guards. The MLX directory also has both request timings. `~/.local/state/gmax-remote-source/pro-host-9btXcgrn/` contains the scoped launch procedure and host cleanup proof. The two windows used the prepared Granite Small and ColBERT models, frozen Python environment, Mac arm64 runtime and original 16 source chunks identified below.
+
+### Apple Silicon server comparison design
 
 **Decision.** Can a private, reusable embedding server on the Pro return complete Granite Small and ColBERT results with lower P3 CPU use and competitive end-to-end latency? The reference is the saved 16-chunk P3 run below (2.34 s elapsed, 2.388 P3 CPU-seconds including guards). P3 keeps foreground queries and all index writes.
 
