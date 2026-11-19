@@ -25,6 +25,22 @@ summary: "One normal P3-to-Dell hybrid embedding completed within the 180-second
 
 ## Remote embedding stopping point
 
+### Proposed Apple Silicon server comparison
+
+**Decision.** Can a private, reusable embedding server on the Pro return complete Granite Small and ColBERT results with lower P3 CPU use and competitive end-to-end latency? The reference is the saved 16-chunk P3 run below (2.34 s elapsed, 2.388 P3 CPU-seconds including guards). P3 keeps foreground queries and all index writes.
+
+**Existing evidence.** The [Mac backend evaluation](colbert-backend-evaluation.md#historical-recenter--registrations-recovered-indexing-retry-pending) already measured warm ColBERT document and query inference, replayed stored outputs and screened 30 labeled questions. Warm batch-16 document inference favored MPS, individual queries favored ONNX, and both document backends retrieved 28/30 labeled answers in the top ten. The 81-file indexing experiment never reached a timed pass. MPS ColBERT and the existing MLX Granite dense server are separate implementations. None of those runs establishes P3-to-Pro hybrid service performance.
+
+| Proposed owner | Work and handoff |
+| --- | --- |
+| Mac worker and containment | Confirm the named Pro, native arm64 execution, scoped worker admission, private authenticated access, cached model identities and available memory. Prepare a loopback endpoint behind an owned tunnel, one request in flight, fixed model selection and bounded shutdown. Preserve other sessions and registration files. Hand the launch and cleanup procedure to the sole run owner. |
+| Embedding runtime | Prepare two explicitly identified hybrid configurations behind the same request contract. Baseline: current production ONNX CPU Granite and ColBERT in reusable sessions. Apple GPU candidate: existing MLX Granite dense endpoint with the same ONNX ColBERT. Bind model and tokenizer identities, preserve row order and return dense, pooled, packed tokens, scales and token IDs. Keep candidate results isolated from production indexes. |
+| P3 client and measurement | Reuse the exact 16 real source texts, digest and saved local outputs from the paired comparison. Implement the bounded client path and timing capture. This agent alone runs live requests after both preparation owners hand off. Record startup, first and warm request latency, P3 whole-unit CPU, server processing time, host memory including observable Metal allocations, and confirmed shutdown. |
+
+**Shared proposed execution budget.** One focused experiment invocation. Run the two configurations consecutively in fresh owned server windows. For each, time startup through readiness and the first valid response, then send the identical batch once more to the same process. Four requests total, 16 chunks each. Verify session/model reuse, actual device/backend, input hash and terminal cleanup. Compare warm request latency separately from cold startup. Capture each arm's full P3 CPU cost and its warm request cost separately. Keep the existing 180-second window, two-core CPU budget, 2 GiB owned memory cap and 8 GiB host floor. P3 uses its no-swap guard. The Mac owner must establish what the native guard can account for on unified memory before admitting the GPU arm. If an arm cannot be contained or its cached model is unavailable, record the specific gap and finish the other admissible work.
+
+**Decision rules.** Require all 16 rows, finite unit dense/pooled vectors of the expected dimensions, exact token IDs and valid packed lengths/scales on every response. Report exact agreement and worst per-row deviations from the saved reference; compare cold and warm outputs as well. For MLX dense, report cosine and absolute drift separately from the unchanged ColBERT outputs. Treat dense drift as a reason for a subsequent retrieval-quality decision before any index uses it. Favor the service for further evaluation only if the warm path beats the recorded local elapsed time and reduces P3 CPU on a comparable boundary. Otherwise keep local routing and identify the measured bottleneck. A single paired sample supports a screening decision only. An MPS ColBERT port, sustained throughput trial and production rollout are separate proposals.
+
 ### November 19, 2026 UTC — paired comparison on Gmax source
 
 **Keep background indexing local on P3.** With 16 chunks, the maximum for one normal client request, sending work to the Dell added 118.83 seconds of elapsed time and consumed 0.259 more P3 CPU-seconds including the guards.
