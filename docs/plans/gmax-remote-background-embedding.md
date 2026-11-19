@@ -15,15 +15,35 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  The normal P3 client received and validated one Dell Granite Small and ColBERT result in 125.7 seconds. Both hosts confirmed cleanup.
+  A 16-chunk Dell request matched local P3 output exactly. Local execution took 2.34 seconds versus 121.17 seconds on the Dell route and used less total P3 CPU.
 next_step: >
-  The bounded handover is complete. Continuous background routing and Mac Pro qualification are separate, unselected work.
+  Keep background indexing local on P3. The bounded Dell handover and paired comparison are complete.
 summary: "One normal P3-to-Dell hybrid embedding completed within the 180-second limit. Production routes locally."
 ---
 
 # Remote background embedding
 
 ## Remote embedding stopping point
+
+### November 19, 2026 UTC — paired comparison on Gmax source
+
+**Keep background indexing local on P3.** With 16 chunks, the maximum for one normal client request, sending work to the Dell added 118.83 seconds of elapsed time and consumed 0.259 more P3 CPU-seconds including the guards.
+
+| Same 16 inputs | Local P3 ONNX | P3 client using Dell |
+| --- | ---: | ---: |
+| Command elapsed, including model or client startup | 2.34 s | 121.17 s |
+| Total P3 CPU, entire systemd unit including guards and descendants | 2.388 s | 2.647 s |
+| P3 command and descendants only, user + system CPU | 2.31 s | 2.24 s |
+
+Gmax's chunker produced 97 chunks from `src/lib/index/chunker.ts` at `eb6b11bc`. The sample took 16 evenly spaced positions including both ends and used the indexer's formatted embedding text (20,205 UTF-8 bytes total). Both arms consumed identical texts and matching model files. Each ran once in a fresh process under the same P3 limits. The local arm used the CPU Granite Small and ColBERT implementations. The remote arm used the normal P3 client and verified Windows runtime. Timing excludes shared input preparation and index writes. A running local indexing worker may already have loaded its models.
+
+All 16 dense vectors, pooled vectors, token ID sequences, packed int8 vectors and scales matched exactly across 5,871 tokens. The Dell native job occupied 30.30 seconds, including runtime validation, inference and disposal. Both P3 arms passed their guards, the Dell confirmed terminal cleanup, and the client released custody.
+
+The earlier one-chunk request spent 96.0 seconds outside its reported 29.7-second native job. The transport log recorded 25.0 seconds of synchronization (including 9.4 seconds for job code, 10.0 seconds for the transfer ownership check and 1.3 seconds uploading), 24.1 seconds starting the run, 3.7 seconds fetching the run log and 2.6 seconds removing the run. Approximately 41 seconds remain outside those named intervals. The full-batch request also spent about 91 seconds outside its native job. Upload bandwidth alone cannot explain this latency. These two observations do not establish sustained throughput or Mac Pro performance.
+
+Private P3 evidence: `~/.local/state/gmax-remote-source/compare-16-ptUCa0qG/` contains the input selection, runner, per-arm times and guards, and `agreement.json`. Normal client terminal receipt: `~/.gmax/remote-embedding-records/4e980c48-0797-41a5-ae29-9f75f1b85130/terminal.json`. Worker transport log: Platform `tmp/gmax-jobs/009d38d4aca44b0f826b9d27832b890c.transport.log`.
+
+### First normal Dell completion
 
 **On November 19 UTC, the normal P3 client received and validated one hybrid embedding from the Windows Dell in 125.7 seconds.** The worker used Granite Small and ColBERT from the verified cache for runtime `eb6b11bc` and generation `8e2958f0`. Production indexing continues to use its local route. The Mac Pro has no embedding qualification from this run.
 
