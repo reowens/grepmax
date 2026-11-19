@@ -3,9 +3,11 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-const [commit, receipt, readyId, originalManifest, repairFile] = process.argv.slice(2);
+const [commit, receipt, readyId, originalManifest, option, resultFile, stageFile] = process.argv.slice(2);
+const usePreparedResult = option === '--prepared-result';
+const repairFile = usePreparedResult ? undefined : option;
 let expectedManifest=originalManifest;
 const deadline = Date.now() + 170000;
 let cleanupUnstartedPayload, nativeRpcStarted=false, ownedPayloadClaimed=false, claimRpcStarted=false, transferProof;
@@ -14,7 +16,8 @@ try {
   if (!/^[a-f0-9]{40}$/.test(commit ?? '') || !receipt || existsSync(receipt) || !/^[a-f0-9]{32}$/.test(readyId ?? '') || !/^[a-f0-9]{64}$/.test(expectedManifest ?? '')) throw Error('Use <full-runtime-commit> <new-receipt>');
   const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),platform=resolve(root,'../../platform');
   const {readRoster,operationSshWorker,sshOpts}=await import(pathToFileURL(join(platform,'scripts/worker-pool.mjs')).href);
-  const {windowsPowerShell,windowsResult,WINDOWS_DIR,WINDOWS_JOB_ACCOUNT,WINDOWS_JOB_CLASS}=await import(pathToFileURL(join(platform,'scripts/lib/worker-windows.mjs')).href);
+  const {windowsPowerShell,windowsResult,WINDOWS_DIR,WINDOWS_JOB_ACCOUNT,WINDOWS_JOB_CLASS,WINDOWS_JOB_CODE}=await import(pathToFileURL(join(platform,'scripts/lib/worker-windows.mjs')).href);
+  const helperSourceSha256=createHash('sha256').update(WINDOWS_JOB_CODE,'utf8').digest('hex');
   const worker=operationSshWorker(readRoster().workers.find(w=>w.name==='dell-win'));
   const {emitGmaxEmbeddingVerification}=await import(pathToFileURL(join(platform,'scripts/lib/gmax-embedding-verify.mjs')).href);
   // Preserve the existing native controller and absolute deadline. Only
@@ -35,7 +38,49 @@ try {
     writeFileSync(receipt+'.manifest-before.json',before,{flag:'wx',mode:0o600});
     writeFileSync(receipt+'.manifest-after.json',repair.manifest,{flag:'wx',mode:0o600});
   }
-  const {source,requirements}=emitGmaxEmbeddingVerification({commit,expectedManifest,ownedStem:owned,deadlineMs:deadline-8000});
+  let preparedTarget;
+  if (usePreparedResult) {
+    // Pair the owned worker's successful prepare receipt with the selected commit.
+    // Resolve the generation independently, using the same code as the sender.
+    if (!resultFile || statSync(resultFile).size > 2 * 1024 * 1024 ||
+        !stageFile || statSync(stageFile).size > 1024 * 1024)
+      throw Error('Bounded prepare and staged asset receipts required');
+    const result = JSON.parse(readFileSync(resultFile, 'utf8'));
+    const stage = JSON.parse(readFileSync(stageFile, 'utf8'));
+    if (stage.state !== 'staged' || stage.verified?.verified !== true ||
+        stage.spec?.commit !== commit || !Array.isArray(stage.spec.models) ||
+        stage.verified.files !== stage.spec.models.length)
+      throw Error('The staged Dell assets do not match this verification');
+    const inputSha256 = createHash('sha256').update(JSON.stringify(stage.spec)).digest('hex');
+    const manifest = result.embeddingPreparation;
+    const producer = result.preparationProducer;
+    const producerSha256 = createHash('sha256')
+      .update(readFileSync(join(platform, 'scripts/lib/gmax-embedding-prepare.mjs'))).digest('hex');
+    if (result.schemaVersion !== 1 || result.project !== 'gmax' ||
+        result.commit !== commit || result.worker !== 'dell-win' || result.platform !== 'windows-x64' ||
+        result.task !== 'prepare' || result.state !== 'completed' || result.exitCode !== 0 ||
+        !/^[A-Za-z0-9_-]+_run$/.test(result.nativeAttemptId ?? '') ||
+        producer?.nativeAttemptId !== result.nativeAttemptId || producer.runtimeCommit !== commit ||
+        producer.scriptSha256 !== producerSha256 || producer.dependencyMarkerSha256 !== result.preparationSha256 ||
+        producer.inputSha256 !== inputSha256 || manifest?.modelFiles !== stage.verified.files ||
+        manifest?.state !== 'prepared' || manifest.commit !== commit || manifest.manifestSha256 !== expectedManifest ||
+        result.preparation?.metadataSha256 !== result.preparationSha256)
+      throw Error('The Dell preparation receipt does not match this verification');
+    const lock = spawnSync('git', ['-C', root, 'show', commit + ':pnpm-lock.yaml'], { maxBuffer: 8 * 1024 * 1024 });
+    if (lock.status !== 0) throw Error('Cannot read selected commit dependency lock');
+    const lockSha256 = createHash('sha256').update(lock.stdout).digest('hex');
+    const cacheRoot = win32.join('C:/Users', WINDOWS_JOB_ACCOUNT, 'gmax-cache', `${lockSha256}-win32-x64-${result.nodeVersion}`);
+    if (result.preparation.cacheRoot !== cacheRoot) throw Error('Prepared cache path differs from the committed lock');
+    const { tsImport } = await import('tsx/esm/api');
+    const generationModule = await tsImport('../src/lib/index/embedding-generation.ts', import.meta.url);
+    const { resolveEmbeddingGeneration } = generationModule.default ?? generationModule;
+    const generation = resolveEmbeddingGeneration({ modelTier: 'small' });
+    if (stage.spec.generationFingerprint !== generation.fingerprint)
+      throw Error('The staged generation differs from the sender');
+    preparedTarget = { lockSha256, nodeVersion: result.nodeVersion, fingerprint: generation.fingerprint,
+      markerSha256: result.preparationSha256 };
+  }
+  const {source,requirements}=emitGmaxEmbeddingVerification({commit,expectedManifest,ownedStem:owned,deadlineMs:deadline-8000,preparedTarget});
   const payload=`$ErrorActionPreference='Stop';try{${correction}$answer=& {${source}};[IO.File]::WriteAllText('${owned}.json',[string]$answer,[Text.UTF8Encoding]::new($false));exit 0}catch{[IO.File]::WriteAllText('${owned}.error',$_.Exception.Message,[Text.UTF8Encoding]::new($false));exit 75}`;
   const bytes=Buffer.from(payload,'utf16le');
   if(bytes.length>24*1024*1024)throw Error('Fixed verification payload exceeds bound');
@@ -65,7 +110,7 @@ $native=$null;$nativeInvoked=$false;$firstFailure=$null;$cleanupError=$null;$cla
 try {
   if((Get-FileHash -LiteralPath '${owned}.transfer.json' -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${claimSha256}'){throw 'Fixed verifier payload custody differs'}
   $claimMatches=$true
-  if((Get-FileHash -LiteralPath $code -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f5a660e06bb53f56a5679e2f0e0da6636e49eeee3a3c076d8b7563ad3f6a15a7'){throw 'Prepared native helper identity differs'}
+  if((Get-FileHash -LiteralPath $code -Algorithm SHA256).Hash.ToLowerInvariant() -ne '${helperSourceSha256}'){throw 'Prepared native helper identity differs'}
   [IO.File]::WriteAllText('${owned}.controller.json','{"phase":"payload-readback"}')
   $item=Get-Item -LiteralPath '${owned}.payload.ps1' -Force
   if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -ne [long]${bytes.length}){throw 'Fixed verifier payload size/path differs'}
@@ -113,7 +158,7 @@ $answer|ConvertTo-Json -Depth 25 -Compress
   const controllerTimeout=remaining();
   nativeRpcStarted=true;
   const answer=windowsResult(windowsPowerShell(worker,controller,{sshOpts:sshOpts(worker),timeoutMs:controllerTimeout}),'finalizing exact immutable prepared cache');
-  answer.verificationRequirements={...requirements,payloadSha256,transport:'operation-owned-scp',payloadBytes:bytes.length};if(runtimeRepair)answer.runtimeRepair=runtimeRepair;writeFileSync(receipt,JSON.stringify(answer),{flag:'wx',mode:0o600});if(answer.readOnly!==true || answer.nativeScope?.ExitCode!==0 || answer.nativeScope?.CleanupConfirmed!==true || answer.temporaryFilesRemoved!==true || answer.cleanupError || ['TimedOut','MemoryLimitHit','ResourceLimitHit','Cancelled'].some(k=>answer.nativeScope?.[k]===true) || answer.nativeScope?.StopReason) throw Error(answer.error ?? 'Fixed verification did not complete');console.log(JSON.stringify({readOnly:answer.readOnly,manifestSha256:answer.manifestSha256,aclEntriesChecked:answer.aclEntriesChecked}));
+  answer.verificationRequirements={...requirements,helperSourceSha256,payloadSha256,transport:'operation-owned-scp',payloadBytes:bytes.length};if(runtimeRepair)answer.runtimeRepair=runtimeRepair;writeFileSync(receipt,JSON.stringify(answer),{flag:'wx',mode:0o600});if(answer.readOnly!==true || answer.nativeScope?.ExitCode!==0 || answer.nativeScope?.CleanupConfirmed!==true || answer.temporaryFilesRemoved!==true || answer.cleanupError || ['TimedOut','MemoryLimitHit','ResourceLimitHit','Cancelled'].some(k=>answer.nativeScope?.[k]===true) || answer.nativeScope?.StopReason) throw Error(answer.error ?? 'Fixed verification did not complete');console.log(JSON.stringify({readOnly:answer.readOnly,manifestSha256:answer.manifestSha256,aclEntriesChecked:answer.aclEntriesChecked}));
  }catch(error){
   let cleanup={cleanupConfirmed:!ownedPayloadClaimed&&!claimRpcStarted,reason:nativeRpcStarted?'Native terminal custody requires reconciliation':claimRpcStarted?'Payload claim outcome requires reconciliation':'No payload claim'};
   if(transferProof?.claimed===false&&transferProof.cleanupConfirmed===true)cleanup={cleanupConfirmed:true,nativeStarted:false,reason:"Claim refused; owned partials removed"};

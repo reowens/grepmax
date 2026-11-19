@@ -1,8 +1,8 @@
 ---
 type: plan
-status: blocked
+status: partial
 created: 2026-10-29T13:06:23Z
-updated: 2026-10-30T03:37:27Z
+updated: 2026-11-19T02:54:44Z
 surfaces:
 modules:
   - src/lib/workers/orchestrator.ts
@@ -14,16 +14,31 @@ parent_plan: docs/plans/gmax-delivery.md
 related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
-current_state: "One real Windows dense+ColBERT artifact validated after task-wait timeout; prepared cache verified and custody cleanup complete; normal client handover unproved."
-next_step: "Stopped, no work queued. Saved continuation: one normal bounded client completion with verified assets and committed terminal fixes only when the user later selects it."
-summary: "Real hybrid output validated; original client timeout retained, cleanup confirmed; post-run terminal corrections source-only."
+current_state: >
+  The normal P3 client received and validated one Dell Granite Small and ColBERT result in 125.7 seconds. Both hosts confirmed cleanup.
+next_step: >
+  The bounded handover is complete. Continuous background routing and Mac Pro qualification are separate, unselected work.
+summary: "One normal P3-to-Dell hybrid embedding completed within the 180-second limit. Production routes locally."
 ---
 
 # Remote background embedding
 
 ## Remote embedding stopping point
 
-**Stopped on 2026-10-30. No owned offload work is running or automatically queued.** The goal
+**On November 19 UTC, the normal P3 client received and validated one hybrid embedding from the Windows Dell in 125.7 seconds.** The worker used Granite Small and ColBERT from the verified cache for runtime `eb6b11bc` and generation `8e2958f0`. Production indexing continues to use its local route. The Mac Pro has no embedding qualification from this run.
+
+The single synthetic chunk returned a 384-dimensional dense vector, a 48-dimensional pooled vector and 25 ColBERT token vectors (1,200 packed bytes). The dense and pooled norms were both within 0.000001 of 1. The native job ran for 29.7 seconds and reached 750 MiB peak committed memory. The client accepted the result before its 180-second deadline and released custody. Both P3 guards drained and removed their cgroups, with zero owned swap and zero cleanup errors. This run measured one cold request. It did not compare against local inference or establish steady-state throughput.
+
+| Evidence on P3 | Receipt |
+| --- | --- |
+| Client result and outer guard | `~/.local/state/gmax-remote-source/current-handover-BRssjWDJ/{inference,sender-guard}.json` |
+| Normal terminal response, worker identity and inner guard | `~/.gmax/remote-embedding-records/d7e9992f-f0ed-40b2-bc55-342f8ebbf829/{terminal,identity,guard}.json` |
+| Worker result | Platform `tmp/gmax-jobs/2bf485d9eed146b294ef6dcedbab3396/result.json` |
+| Result artifact SHA-256 | `8cd3e7762107cab74fcfff9477397a19665bb151da9a821b57bde1838933ae36` |
+
+### October 30 baseline
+
+The goal
 remains one background dense+ColBERT offload path while P3 keeps foreground query
 encoding, parsing/reuse, revision validation and the authoritative Lance/FTS writer.
 The source is integrated locally, unreleased and not production-activated.
@@ -56,7 +71,7 @@ The source is integrated locally, unreleased and not production-activated.
   the host's session plan owns the host and quiet-profile/WOL closure.
   These are repository-qualified paths, not links assuming a shared checkout.
 
-### Exact remaining state
+### Remaining state as of October 30
 
 The file-URL loader correction was exercised successfully. Source-only fixes
 Platform `bb58acef91`/`541ef86a5e` and Gmax `ca02405` retain timeout/native evidence;
@@ -82,7 +97,7 @@ is untested. The Platform host/guard notes own the separate compiler-OOM
 correlations; power-saver is not shown to have caused that interruption. This
 closeout changes no host, service, cache, client, index or production route.
 
-### Saved continuation, not queued
+### October 30 continuation, selected November 19
 
 Only when the user later selects it, one end-to-end owner uses the verified
 unchanged assets and committed terminal-handover fixes to demonstrate **one normal
@@ -97,6 +112,28 @@ a resource/deadline/metric/containment or cleanup failure still stops and drains
 No release, continuous activation, Mac/MLX work, new agent or operational batch
 is selected or queued by this saved continuation. Pending saved prompts remain
 untouched. The sections below are retained dated history, not parallel work queues.
+
+### November 19, 2026 UTC: P3 admission stopped before dispatch
+
+The selected one-request continuation stopped at 02:27:09 UTC on P3. The sender guard recorded `memory controller not delegated` before starting the client (`commandStarted: false`). The transient unit requested delegation and placed the supervisor in a subgroup, but its parent did not expose the enabled memory controller the guard requires. No inference request reached the Dell, and the guard reported zero cleanup errors. The October Windows timeout remains the most recent dispatched result.
+
+P3 receipt: `~/.local/state/gmax-remote-source/normal-handover-AkTh3iyS/sender-guard.json`. The next setup step is to verify memory-controller delegation inside a fresh, operation-owned unit without submitting a request. Preserve the original refusal and all sender limits.
+
+### November 19, 2026 UTC: empty P3 admission verified
+
+The new `scripts/guard-local-unit.sh` starts a uniquely named user service, places its supervisor in a subgroup and enables the memory controller for children of that service. The first wrapper invocation exited before launching the guard. Disabling systemd argument expansion preserved the shell's unit-identity check. The corrected invocation admitted `/usr/bin/true` with a 2 GiB memory limit, zero permitted swap and grouped OOM handling. The payload exited zero, the cohort drained, and the guard removed its cgroup with zero cleanup errors. Receipt: `~/.local/state/gmax-remote-source/guard-empty-pX2Ik0iF/guard.json`. The Dell client completion is still pending.
+
+### November 19, 2026 UTC: normal Dell failure receipt returned
+
+P3 submitted one request (`a907cad4-16ef-4351-8a6c-2a5539bb6ad7`). The Dell worker exited 75 with `remote embedding artifacts: prepared identity differs` and produced no artifact. Its terminal failure and confirmed cleanup returned within 110.2 seconds. The sender guard passed, both local cgroups drained and were removed, and the client released custody. The outer operation recorded the failed client exit. This run establishes delivery of a failure receipt; successful vector handover remains open.
+
+The same prepared manifest and runtime commit (`dc7f3b03`) were used as in October. The request identities differ only in the artifact digest: October `6bda6006…`, current sender `a3498f4a…`. The preprocessing definition hashed by the current sender changed for both Granite and ColBERT. The next compatibility step is to align the prepared worker runtime and assets with P3's current embedding generation before another request. Keep the identity check intact. P3 receipts: `~/.local/state/gmax-remote-source/normal-handover-S1ExXqPO/` and `~/.gmax/remote-embedding-records/a907cad4-16ef-4351-8a6c-2a5539bb6ad7/`.
+
+### November 19, 2026 UTC: current Dell cache prepared and verified
+
+The Windows job prepared 10 model files and 16,818 dependency files from Gmax runtime `eb6b11bc`. The frozen install initially hit a Windows access error in the shared pnpm store. Platform `f9cc5f0b25` uses a per-lockfile store and copies the package files so sealing this cache does not affect another installation. The successful attempt exited zero and released its reservation.
+
+The verifier bound the cache to the committed lockfile, Windows Node version, model generation, preparation marker and producer receipt (Platform `5f346b28ec`). It verified 17,776 files totaling 1,271,828,606 bytes and both AMD64 ONNX Runtime binaries. The manifest SHA-256 is `8162750f9a1ed9d59b59e31313fc20a43eb2cf7814f20147bdab972905f71ebf`. The native job confirmed cleanup, the verifier removed its temporary files, and the P3 guard drained and recorded zero owned swap. P3 evidence is in `~/.local/state/gmax-remote-source/current-preparation-mzREv8ZB/`, including `prep-store.json`, `ready.json` and their guard receipts.
 
 ## Windows cache verified; one request failed before model loading
 
@@ -877,6 +914,8 @@ availability/version claim is added to AGENTS.md or CLAUDE.md.
 
 ## Version History
 
+- **2026-11-19T02:54:44Z** Status: active → partial — Verified a normal hybrid client completion against the current P3 generation.
+- **2026-11-19T02:50:03Z** Status: blocked → active — Resumed the selected end-to-end P3 and Dell handover.
 - **2026-10-30T03:37:27Z** Status: awaiting → blocked — Corrected source compile passed. Dell metadata succeeded but local guard found retained descendants after exit; cleaned. No asset staging/inference. No automatic further window or retry.
 - **2026-10-30T01:01:00Z** Status: partial → awaiting — Selected source/fixtures/docs integrated locally with Platform49ccde8152 and Gmax6346da3/2575c91. Zero execution; preparation/runtime qualification/activation remain separately unselected, no source stub or automatic gate.
 - **2026-10-30T00:32:05Z** Status: blocked → partial — Implementation incomplete, not unavailable-host proof. Real factory/entry/sender committed; worker adapters/terminal/dependency integration continue under SAME approval; zero execution.

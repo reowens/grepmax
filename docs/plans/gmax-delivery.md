@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-10-10T06:45:25Z
-updated: 2026-10-30
+updated: 2026-11-19T02:54:44Z
 surfaces:
   - store
   - daemon
@@ -25,9 +25,11 @@ related_plans:
   - docs/plans/session-start-hint-trim.md
 related_docs:
   - docs/linux-gpu-p3-design.md
-current_state: "One real Windows dense+ColBERT artifact validated after task-wait timeout; prepared cache verified and custody cleanup complete; normal client handover unproved."
-next_step: "Stopped, no work queued. Saved continuation: one normal bounded client completion with verified assets and committed terminal fixes only when the user later selects it."
-summary: "Real hybrid output validated; original client timeout retained, cleanup confirmed; post-run terminal corrections source-only."
+current_state: >
+  The bounded P3 to Dell embedding handover passed. The normal P3 client validated Granite Small and ColBERT output and received terminal cleanup before its deadline.
+next_step: >
+  The selected Dell handover is complete. The remote embedding plan records evidence and the scope of any future rollout.
+summary: "One normal P3-to-Dell hybrid embedding completed in 125.7 seconds with terminal cleanup."
 ---
 
 # Gmax Delivery Plan
@@ -170,13 +172,7 @@ and every service start prints a false legacy-index warning. Awaiting the owner'
 
 ## Remote embedding stopping point
 
-**Stopped; no live work or automatic next batch.** The [owning stopping point](gmax-remote-background-embedding.md#remote-embedding-stopping-point)
-connects source contracts, worker boundaries, native procedures, actual validation
-and the saved continuation. Windows preparation is verified and one real matching
-hybrid artifact is validated; normal client/terminal handover remains unproved.
-All owned cleanup is reconciled. Post-run terminal/deadline/evidence corrections
-are committed source-only. Release/activation/Mac/MLX remain unselected.
-The18 fake passes and prior compile retain their original source coverage.
+On November 19 UTC, the normal P3 client accepted a 384-dimensional Granite Small vector, a 48-dimensional pooled vector and 25 ColBERT token vectors from the Windows Dell. The one-chunk synthetic request completed in 125.7 seconds and both hosts confirmed cleanup. Production background routing stays local. The Mac Pro embedding route and sustained offload remain unqualified. The [remote embedding plan](gmax-remote-background-embedding.md#remote-embedding-stopping-point) records the exact runtime, manifest and receipts.
 
 ## Windows cache verified; one request failed before model loading
 

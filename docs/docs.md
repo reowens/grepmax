@@ -82,12 +82,6 @@ owns remaining work. No other plan or saved prompt was archived.
 |-----|--------|
 | [Gmax archived doc ranking](plans/gmax-archived-doc-ranking.md) | Planned |
 
-## Blocked
-
-| Doc | Status |
-|-----|--------|
-| [Remote background embedding](plans/gmax-remote-background-embedding.md) | Blocked |
-
 ## Reference
 
 | Doc | Status |

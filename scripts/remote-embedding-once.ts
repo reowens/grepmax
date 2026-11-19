@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { RemoteEmbeddingClient } from "../src/lib/workers/remote-embedding/client";
 import { preparedEmbeddingDigests, validatePreparedEmbeddingManifest } from "../src/lib/workers/remote-embedding-artifacts";
 import { validatePreparedEmbeddingIdentity } from "../src/lib/workers/remote-embedding/protocol";
+import { resolveEmbeddingGeneration } from "../src/lib/index/embedding-generation";
+import { readGlobalConfig } from "../src/lib/index/index-config";
 import type { ProcessFileResult } from "../src/lib/workers/orchestrator";
 let activeReceipt: string | undefined;
 let custodyFile: string | undefined;
@@ -15,6 +17,12 @@ async function main() {
   if(ready.readOnly!==true)throw Error("Readonly prepared cache proof required");
   const manifest=validatePreparedEmbeddingManifest(ready.manifest);
   const identity=validatePreparedEmbeddingIdentity({generation:assets.spec.generation,...preparedEmbeddingDigests(manifest),colbertDim:48});
+  const configuredGeneration = resolveEmbeddingGeneration(readGlobalConfig());
+  if (identity.generation.fingerprint !== configuredGeneration.fingerprint ||
+      manifest.generationFingerprint !== configuredGeneration.fingerprint ||
+      manifest.runtime.commit !== assets.spec.commit) {
+    throw new Error("Prepared worker and staged assets must match the configured P3 generation and selected runtime");
+  }
   const texts=["File: example.ts\nfunction formatLabel(value: string): string { return value.trim(); }"];
   const hash=createHash("sha256").update(texts.join("\n")).digest("hex");
   const file={hash,mtimeMs:0,size:Buffer.byteLength(texts[0]),vectors:texts.map(()=>({})),remoteChunks:texts.map((text,index)=>({index,text}))} as ProcessFileResult;

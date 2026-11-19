@@ -2,12 +2,8 @@
 
 ## Current stopping point and evidence
 
-The [owning stopping point](plans/gmax-remote-background-embedding.md#remote-embedding-stopping-point)
-and [saved continuation](future-sessions.md#saved-continuation) own current state.
-Windows cache integrity/access passed and one matching dense+ColBERT result was
-validated after reconciliation; the normal client returned a task-wait timeout.
-All owned cleanup is confirmed. The later terminal/deadline fixes are source-only,
-with no automatic retry, release or production activation queued.
+The [remote embedding plan](plans/gmax-remote-background-embedding.md#remote-embedding-stopping-point)
+records the latest prepared generation, normal client outcome and cleanup evidence.
 Checked-in runtime evidence (private record)
 and historical fake/compile coverage (private record)
 separate those claims; private local paths are supplementary evidence, not public proof.
@@ -50,9 +46,6 @@ The [protocol](../src/lib/workers/remote-embedding/protocol.ts),
 input/result fences and ownership lifecycle. Inner/outer job identity is persisted before dispatch. Cancellation awaits owned
 stop and terminal cleanup evidence; unknown custody is retained without duplicate
 submission or silent local-inference fallback. P3 keeps the only store writer.
-The retained Windows records establish prepared assets/ACLs and one matching-model
-result. Normal client/terminal completion and numerical parity remain unproved;
-Mac route admission remains absent. These are distinct from missing stub source.
 Models cold-load per one-shot job and are reused within that job; no permanent
 model service was added. No fan, memory or speed improvement is claimed.
 
