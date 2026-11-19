@@ -172,6 +172,8 @@ and every service start prints a false legacy-index warning. Awaiting the owner'
 
 ## Remote embedding stopping point
 
+The subsequent [16-chunk comparison](gmax-remote-background-embedding.md#november-19-2026-utc--paired-comparison-on-gmax-source) found exact agreement across all outputs. Local P3 execution took 2.34 seconds and used 2.388 P3 CPU-seconds including guards. The Dell route took 121.17 seconds and used 2.647 P3 CPU-seconds. Keep indexing local with this transport.
+
 On November 19 UTC, the normal P3 client accepted a 384-dimensional Granite Small vector, a 48-dimensional pooled vector and 25 ColBERT token vectors from the Windows Dell. The one-chunk synthetic request completed in 125.7 seconds and both hosts confirmed cleanup. Production background routing stays local. The Mac Pro embedding route and sustained offload remain unqualified. The [remote embedding plan](gmax-remote-background-embedding.md#remote-embedding-stopping-point) records the exact runtime, manifest and receipts.
 
 ## Windows cache verified; one request failed before model loading
