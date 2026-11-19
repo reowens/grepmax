@@ -2,30 +2,20 @@
 type: doc
 status: active
 created: 2026-10-03T02:39:56Z
-updated: 2026-10-30
+updated: 2026-11-19
 audience: internal
-summary: "Real hybrid output validated; original client timeout retained, cleanup confirmed; post-run terminal corrections source-only."
+summary: "Normal Dell hybrid embedding completed on P3. The remote embedding plan owns the receipts."
 ---
 
 # Future Sessions
 
 ## Remote embedding stopping point
 
-**Stopped; no live work or automatic next batch.** The [owning stopping point](plans/gmax-remote-background-embedding.md#remote-embedding-stopping-point)
-connects source contracts, worker boundaries, native procedures, actual validation
-and the saved continuation. Windows preparation is verified and one real matching
-hybrid artifact is validated; normal client/terminal handover remains unproved.
-All owned cleanup is reconciled. Post-run terminal/deadline/evidence corrections
-are committed source-only. Release/activation/Mac/MLX remain unselected.
-The18 fake passes and prior compile retain their original source coverage.
+The normal P3 client received Granite Small and ColBERT vectors from the Dell on November 19 UTC. Both hosts confirmed cleanup. The [owning plan](plans/gmax-remote-background-embedding.md#remote-embedding-stopping-point) identifies the verified cache, request and terminal receipts.
 
 ### Saved continuation
 
-When the user later selects it, reuse verified unchanged e025/DC7/7d2 assets and
-committed terminal fixes for one normal bounded client completion, exact result
-and cleanup. Preserve the existing180s/resource limits; no default full install,
-passing-test/compiler rerun or new profile. No work is running or queued now.
-The owning stopping point contains the exact cross-references and limits.
+The October continuation was completed with a new cache matching P3's current embedding generation. The operational notes below retain the earlier attempts.
 
 ## Windows cache verified; one request failed before model loading
 
