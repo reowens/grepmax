@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-11-05T17:30:00Z
-updated: 2026-11-19T01:51:35Z
+updated: 2026-11-20T02:22:50Z
 surfaces:
   - daemon
   - watcher
@@ -29,7 +29,7 @@ related_plans:
 current_state: >
   The P3 runs 0.26.118. The four November 18 performance changes shipped with qualified Linux x64 and Darwin arm64 helpers. Both monitored P3 projects returned search results after handover. The earlier 24-hour observation on 0.26.117 measured 52.9% row retention across platform edits (compaction step 5, item 12).
 next_step: >
-  The 0.26.118 P3 handover is complete. Owner answers to Q2 and Q9 remain open.
+  Trace the recurring HTML requeue identified by the completed November 20 production comparison. Owner answers to Q2 and Q9 remain open.
 summary: "Catch-up embeds 1 file per batch because the 2 s background window cuts every slow batch and the pool admits 1 background file at 2 CPUs; Q1 sets the CPU and search trade-off."
 ---
 
@@ -444,3 +444,55 @@ The release includes performance commit `bf53a762` at tag `v0.26.118` (`2aeb209a
 The release workflow succeeded and the package was published on November 19 at 01:48:23 UTC. The canonical npm tarball URL initially returned HTTP 404. A cache-busted registry request supplied an archive whose SHA-256 matched the approved release, `871941ab76cab618d019f9faa090b8fc84be5af43597777b55557e97d7dd599d`. [Publication workflow](https://github.com/reowens/grepmax/actions/runs/44438534495) · [Release](https://github.com/reowens/grepmax/releases/tag/v0.26.118)
 
 P3 installed the verified archive through the npm/systemd handover. The daemon restarted on 0.26.118 at 01:50:41 UTC. Searches returned results from both `platform` and `gmax`. Both projects reported native watcher coverage, zero pending files and zero failed files. Production CPU and write savings remain unmeasured.
+
+### 24-hour production comparison
+
+The pre-release baseline covers November 18, 01:48:45 UTC through November 19, 01:48:45 UTC (end exclusive). The watcher journal recorded 5,622 file-processing events covering 355,163 chunks, with 189,803 rows kept and 165,360 written. The search handler logged 38 completions. The same window included the first full index of the Gmax checkout and an age-triggered daemon recycle. The watcher totals omit the initial full-index work, which still contributed to service CPU.
+
+Post-release collection began November 19 at 02:20:57 UTC, about 30 minutes after handover. The sampler reads service CPU and invocation ID, daemon-process I/O, whole-device counters, watcher state and the latest bounded-maintenance receipt once per minute. At 02:22 UTC the unit was running and its first two samples contained no collection errors. P3 evidence is in `~/.local/state/gmax-handover/perf-026118-H1Wmgy/` (`before.log.gz`, `samples.jsonl` and `observe.py`).
+
+The observation closed November 20 at 02:20:57 UTC. **The two days do not establish release-attributable CPU or disk savings.** The post window processed 379 watcher file events against 5,622 before. Its platform batch p95 increased from 5.8 to 56.3 seconds even as per-file embedding p95 decreased from 3.2 to 2.7 seconds.
+
+1. **Window and recovery.** Both comparisons use half-open 24-hour UTC windows. Pre uses the saved pre-install journal above. Post starts at the collector epoch (02:20:57.905 UTC). The intervening install, restart and initial post-install catch-up are outside both windows. Pre contains 20,105 journal entries, matching the archived baseline count; post has 2,288 entries across two boots. The last pre and post service messages precede their boundaries by 64 and 108 seconds. Journal silence is not an idle-time measurement. The user manager stopped the transient observer at 08:06:13 UTC during host shutdown. The new boot started Gmax at 08:06:55, but did not resume the observer. The 346 successful samples span 02:20:57.910–08:05:57.922, 345 one-minute intervals (23.96% of elapsed time; maximum spacing 60.163 seconds). No sample or IPC errors; one sampled boot, PID and invocation. The remaining 18 h 15 min have no comparable minute samples. Do not subtract counters across the reboot.
+
+2. **Invocation CPU.** Values below are service-wide systemd CPU-seconds. Exit records use `USER_INVOCATION_ID` and `CPU_USAGE_NSEC`, including exited workers. Pre invocation `1702d69526d04857963b24aac5665a5a` exited at 23:12:57 UTC with **31,010.671 s** accumulated since November 17 23:09, before the window. Successor `4db08180939e4789989bfe5f08320651` exited with **1,034.926 s** at November 19 01:50:41, 116 seconds after the pre boundary. Their sum, 32,045.597 s, is an upper bound, not pre-window usage. Post invocation `82f10ed8327e4c9cb5b00412c78489e1` had 314.141 s at the first sample and 1,689.333 s at the last (measured delta **1,375.192 s**); its exit counter was 1,691.174 s, recovering **1,377.033 s** since the first sample. The reboot successor `9836f5cb723c424ea97e5092ec437a9b` had **11,381.931 s** at 02:22:50 UTC, 113 seconds past the cutoff. Thus the first-sample-to-cutoff interval used **at most 12,758.964 s**, up to rounding, excluding the unsampled first 5 ms. No exact full-window counter in either arm; no CPU percentage saved or CPU-per-edit comparison follows from these bounds.
+
+3. **Startup and indexing.** Pre included an age recycle and the checkout's first index: 0 cached files, 713 walked, 712 newly embedded, 0 failed, 7.6 minutes elapsed. That time is not CPU; full indexing is additional to the watcher rows below. Post logged no full index. After reboot the daemon initially watched 0 of 4 registered projects under its lease policy. The post journal recorded 75 file embeddings and two searches before shutdown, 304 and two after startup. Service CPU also includes search, startup, workers and background maintenance.
+
+4. **Per-repository workload.** Each row counts watcher `Embedded` completions, including repeated edits. Kept + written = chunks; reused embeddings can still require row writes. None/partial/all classify events by rows kept and do not infer Git add/modify/delete.
+
+| Window / repo | File events | Chunks | Embeddings reused | Rows kept | Rows written | None / partial / all kept | Median / p95 file s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Pre platform | 5,607 | 354,500 | 311,877 | 189,615 | 164,885 | 1,484 / 4,113 / 10 | 0.3 / 3.2 |
+| Pre gmax | 15 | 663 | 312 | 188 | 475 | 8 / 7 / 0 | 1.3 / 8.6 |
+| Post platform | 379 | 23,193 | 20,646 | 13,201 | 9,992 | 104 / 275 / 0 | 0.2 / 2.7 |
+| Post gmax | 0 logged | — | — | — | — | — | — |
+
+5. **Edit mix and normalization.** Platform pre → post event counts by extension family: Markdown 1,926 → 188, Swift 1,613 → 102, JS/TS 1,447 → 61, other 621 → 28. Gmax pre had 13 TS and two Rust events. Across repos, rows kept / chunks rose 53.44% → 56.92%; reuse was 87.90% → 89.02%; rows written per completed file fell 29.41 → 26.36. Post Markdown accounted for 16,255 of 23,193 chunks and kept 11,227. This is a different mix and volume of edits; a logical row written is not a measured byte count.
+
+6. **Watcher and catch-up.** Pre platform logged 30 catch-up notices (449 changed, 16 deleted); post logged four (22 changed, zero deletions reported). Pre platform's 3,447 batch completions recorded 5,991 settled, 5,575 reindexed and 671 requeued; pre gmax had 7 completions, 15/15/0. Post platform's 332 completions recorded 455/378/68. Requeues count attempts. Platform batch median/p95 was 0.7/5.8 s pre and 0.5/56.3 s post. All 56 post batches of at least 50 s included `set-method-model.html` by basename and requeued work; 32 reported zero reindexed. These completions clustered November 20 01:22–02:19 UTC. No successful embedding line for that basename appears in the window. The batch messages do not identify which member caused the delay. All 346 minute samples reported native watcher mode for platform, zero failed files, zero overflows; pending files were 0 in 344 and 1 in two. The last reported catch-up duration of 16.463 s was one repeated prior scan, not 346 scans. Across the full journals, pending-file snapshot median/p95/max was 0/1/9 (289 pre snapshots) and 0/0/11 (287 post).
+
+7. **Search latency.** Milliseconds, median / nearest-rank p95. Each cell uses the count shown for its column. Handler includes work outside the reported search timer. Rerank zero is a logged timing; four post completions make every post p95 the observed maximum.
+
+| Stage | Pre (n=38) | Post (n=4) |
+|---|---:|---:|
+| Encode | 11 / 601 | 10.5 / 40 |
+| Vector | 566.5 / 2,589 | 452 / 750 |
+| FTS | 331.5 / 793 | 244.5 / 347 |
+| Rerank | 0 / 28 | 0 / 0 |
+| Search total | 945 / 3,073 | 684 / 1,124 |
+| Handler | 946.5 / 3,076 | 685 / 1,130 |
+
+8. **Bounded maintenance writes.** Filter operation timestamps to the window, then count once per receipt ID. The 346 latest-receipt observations contained 261 distinct IDs; two polls repeated one receipt from before the start. The remaining **260 unique in-window receipts account for 972,293,161 reported bytes**. This is a lower bound on reported maintenance work, including during the sampled period because operations can finish between polls. The matching service journal does not supply missing receipt IDs or a pre-window ledger.
+
+| Operation | Unique n | Source B read | Data B written | Index B written | Metadata B written | Total B written | Median / p95 operation ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Index refresh | 109 | 1,643,212 | 0 | 103,671,606 | 29,600,805 | 133,272,411 | 843 / 1,244 |
+| Orphan reclamation | 65 | 0 | 0 | 0 | 10,128,782 | 10,128,782 | 677 / 815 |
+| Row relocation | 86 | 3,093,827,843 | 706,858,960 | 47,105,988 | 74,927,020 | 828,891,968 | 3,608 / 5,003 |
+
+The receipts report zero verification bytes written and 30,997 rows verified. Independently, full-window version-cleanup logs reported 286 pre / 288 post completed passes, 7,765 / 2,027 versions removed and 17,322,783,365 / 5,298,086,310 bytes reclaimed. Reclaimed bytes are not negative writes. Full-table compaction logged 3,277 pre / 290 post containment skips; this says nothing about bounded operations missed by polling.
+
+9. **Disk I/O and attribution.** During the 345 sampled minutes, same-PID `/proc/io` deltas were 4,162,936,832 B read and 1,260,834,816 B written (cancelled writes 1,351,680 B separately); these counters omit separately running workers/helpers. Same-boot NVMe sector deltas were 422,924,214,272 B read and 195,645,845,504 B written (512 B/sector), host-wide. For comparable longer coverage, integrate sysstat's rounded `rkB/s` and `wkB/s` over **only complete intervals** for `nvme0n1`: pre 143 intervals / 85,798 s, approximately **3,486.44 GiB read / 1,360.88 GiB written**; post 142 intervals / 85,200 s, **510.74 / 308.49 GiB**. These are measured-interval estimates across all host workloads, with boundary/reboot gaps excluded and no scaling to 24 hours. Service-wide I/O accounting was unavailable. The sampled receipt bytes, process I/O, host I/O and reclaimed bytes have different owners and cannot be added or converted into release write savings.
+
+10. **Decision and evidence.** **Recommendation: trace the repeated HTML requeue through the watcher before tuning embedding or storage.** The repeated filename and 56 slow batches provide a specific lead despite the workload mismatch. Existing read-only evidence in `~/.local/state/gmax-handover/perf-026118-H1Wmgy/` includes the pre archive, original samples, timestamped two-boot journal export (`journal-both.jsonl.gz`), service counter readback (`after-upper`), analysis (`analyze.py`) and its output (`metrics.txt`). No production change, benchmark or release was performed.
