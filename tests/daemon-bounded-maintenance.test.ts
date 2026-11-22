@@ -455,6 +455,9 @@ describe("daemon bounded deleted-row cleanup lifecycle", () => {
     await expect(
       d.operations.runShared("search", undefined, async () => "before tag"),
     ).resolves.toBe("before tag");
+    // A competing cleanup refused admission must leave the owner's pause intact.
+    await expect(daemon.runVersionCleanup()).rejects.toThrow("daemon busy");
+    expect(d.watcherManager.isPaused).toBe(true);
     d.vectorDb.cleanupDeletedRows.mockImplementationOnce(
       async (_runtime: unknown, readers: any) => {
         readers.open({
@@ -475,7 +478,7 @@ describe("daemon bounded deleted-row cleanup lifecycle", () => {
     );
     releaseQuiesce();
     await expect(cleanup).resolves.toEqual(completed);
-    expect(d.watcherManager.pauseAll).toHaveBeenCalledOnce();
+    expect(d.watcherManager.pauseAll).toHaveBeenCalledWith(30_000);
     expect(d.watcherManager.resumePaused).toHaveBeenCalledOnce();
     expect(d.watcherManager.isPaused).toBe(false);
     // Unsubscribing re-crawled the tree and walked it again on every attempt.

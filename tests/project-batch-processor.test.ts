@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectBatchProcessor } from "../src/lib/index/batch-processor";
 import { KeyedMutex } from "../src/lib/utils/keyed-mutex";
+import { OperationCoordinator } from "../src/lib/utils/operation-coordinator";
 import { EmbeddingBackendUnavailableError } from "../src/lib/workers/embedding-error";
 import { getWorkerPool } from "../src/lib/workers/pool";
 
@@ -331,6 +332,84 @@ describe("ProjectBatchProcessor", () => {
       await p.activeBatch;
       expect(pool.processFile).toHaveBeenCalledTimes(2);
       expect(p.forcedReprocess.size).toBe(0);
+    });
+
+    it("commits a slow file before maintenance and holds the next file until resume", async () => {
+      const [slow, next] = makeFiles(2);
+      const operations = new OperationCoordinator();
+      const p = scheduled({
+        runOperation: (fn, signal) =>
+          operations.runShared("watch-batch", signal, fn),
+      });
+      const result = {
+        ...makeWorkerResult(slow),
+        vectors: [{ id: "slow", path: slow }],
+      };
+      pool.processFile.mockImplementationOnce(
+        (_input: unknown, signal: AbortSignal) =>
+          new Promise((resolve, reject) => {
+            const timer = setTimeout(() => resolve(result), 81_000);
+            signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+              },
+              { once: true },
+            );
+          }),
+      );
+      p.handleFileEvent("change", slow);
+      p.handleFileEvent("change", next);
+      await advance(p, 60_000);
+      expect(pool.processFile).toHaveBeenCalledOnce();
+      const maintenance = vi.fn(async () => {
+        expect(vectorDb.insertBatch).toHaveBeenCalledWith(result.vectors);
+        expect(meta.has(slow)).toBe(true);
+        expect(meta.has(next)).toBe(false);
+        expect(p.progress.pendingFiles).toBe(1);
+      });
+      const cleanup = operations.runExclusive(
+        "version-cleanup",
+        () => p.pause(30_000),
+        maintenance,
+      );
+      await advance(p, 1);
+      expect(maintenance).not.toHaveBeenCalled();
+      await advance(p, 23_000);
+      await cleanup;
+      expect(maintenance).toHaveBeenCalledOnce();
+      expect(pool.processFile).toHaveBeenCalledOnce();
+      p.resume();
+      await advance(p, 2000);
+      await p.activeBatch;
+      expect(meta.has(next)).toBe(true);
+      expect(pool.processFile).toHaveBeenCalledTimes(2);
+    });
+
+    it("cancels a stuck file at the maintenance deadline and preserves its retry budget", async () => {
+      const p = scheduled();
+      let workerSignal!: AbortSignal;
+      pool.processFile.mockImplementationOnce(
+        (_input: unknown, signal: AbortSignal) =>
+          new Promise((_resolve, reject) => {
+            workerSignal = signal;
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          }),
+      );
+      p.handleFileEvent("change", filePath);
+      await advance(p, 2000);
+      const pause = p.pause(30_000);
+      await advance(p, 29_999);
+      expect(workerSignal.aborted).toBe(false);
+      await advance(p, 1);
+      await pause;
+      expect(workerSignal.aborted).toBe(true);
+      expect(p.progress.pendingFiles).toBe(1);
+      expect(p.retryCount.size).toBe(0);
+      expect(meta.has(filePath)).toBe(false);
     });
 
     it("preserves save timestamps while paused and the resume scheduling floor", async () => {

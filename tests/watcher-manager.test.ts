@@ -992,12 +992,13 @@ describe("WatcherManager.unwatchProject", () => {
     void wm.runCatchup("/p/busy", busy);
     await Promise.resolve();
 
-    const roots = await wm.pauseAll();
+    const roots = await wm.pauseAll(30_000);
 
     expect(new Set(roots)).toEqual(new Set(["/p/busy", "/p/idle", "/p/quiet"]));
     expect(scanAborted).toBe(true);
     for (const p of [busy, idle, quiet]) {
       expect(p.pause).toHaveBeenCalledOnce();
+      expect(p.pause).toHaveBeenCalledWith(30_000);
       expect(p.close).not.toHaveBeenCalled();
     }
     expect(subscription.detach).not.toHaveBeenCalled();
