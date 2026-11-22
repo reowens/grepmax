@@ -146,6 +146,7 @@ describe("daemon automatic version cleanup", () => {
     expect(d.vectorDb.cleanupVersions).toHaveBeenCalledOnce();
     expect(prepareVersionCleanup).toHaveBeenCalledOnce();
     expect(d.watcherManager.pauseAll).toHaveBeenCalledOnce();
+    expect(d.watcherManager.pauseAll).toHaveBeenCalledWith(30_000);
     expect(d.watcherManager.resumePaused).toHaveBeenCalledOnce();
     expect(d.watcherManager.quiesceAll).not.toHaveBeenCalled();
     expect(daemon.operationStatus()).toBe("open");

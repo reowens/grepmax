@@ -227,6 +227,8 @@ const MAINTENANCE_DEFERRING_OPERATIONS = [
   ...BULK_INDEX_OPERATIONS,
   "fts-build",
 ];
+// Leave time for maintenance within its existing admission/operation deadlines.
+const WATCHER_MAINTENANCE_GRACE_MS = 30_000;
 
 const BOUNDED_OPERATIONS: readonly BoundedOperation[] = [
   "cleanup",
@@ -1518,6 +1520,7 @@ export class Daemon {
     const isRead = (name: string) =>
       getReadVerb(name) !== undefined ||
       ["search", "keyword-search", "documents", "project-stats"].includes(name);
+    let pausedWatchers = false;
     try {
       return await this.operations.runExclusive(
         "bounded-maintenance",
@@ -1526,7 +1529,10 @@ export class Daemon {
           this.assertHeavyOperationAdmission("bounded-maintenance");
           // A paused processor is enough to exclude watcher writes. Detaching
           // made every attempt re-subscribe the whole tree and walk it again.
-          await this.watcherManager.pauseAll();
+          pausedWatchers = true;
+          await this.watcherManager.pauseAll(
+            action === "auto" ? WATCHER_MAINTENANCE_GRACE_MS : 0,
+          );
         },
         async (signal) => {
           this.assertHeavyOperationAdmission("bounded-maintenance");
@@ -1552,7 +1558,7 @@ export class Daemon {
         },
       );
     } finally {
-      if (this.watcherManager.isPaused) {
+      if (pausedWatchers && this.watcherManager.isPaused) {
         if (!this.shuttingDown && this.ready && this.pausedReason === null)
           this.watcherManager.resumePaused();
         // A service paused meanwhile keeps the detached state it had before.
@@ -1576,21 +1582,23 @@ export class Daemon {
         Date.now() - this.lastCleanupAttempt < interval
       )
         return;
-      void this.runVersionCleanup().catch((error) => {
-        dlog(
-          "daemon",
-          `Version cleanup deferred: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
+      void this.runVersionCleanup(WATCHER_MAINTENANCE_GRACE_MS).catch(
+        (error) => {
+          dlog(
+            "daemon",
+            `Version cleanup deferred: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        },
+      );
     }, 60_000);
     this.cleanupInterval.unref();
   }
 
-  runVersionCleanup(): Promise<CompactionResult> {
+  runVersionCleanup(watcherGraceMs = 0): Promise<CompactionResult> {
     if (this.cleanupPromise) return this.cleanupPromise;
     this.lastCleanupAttempt = Date.now();
     this.cleanupRetrySoon = false;
-    const run = this.performVersionCleanup().then(
+    const run = this.performVersionCleanup(watcherGraceMs).then(
       (result) => {
         this.cleanupFailures = 0;
         return result;
@@ -1607,7 +1615,9 @@ export class Daemon {
     return tracked;
   }
 
-  private async performVersionCleanup(): Promise<CompactionResult> {
+  private async performVersionCleanup(
+    watcherGraceMs: number,
+  ): Promise<CompactionResult> {
     if (
       !this.vectorDb ||
       !this.ready ||
@@ -1632,6 +1642,7 @@ export class Daemon {
     const runtime = await prepareVersionCleanup(PATHS.lancedbDir, deadline);
     // Runtime setup yields: a bulk index can start before exclusive intent.
     if (bulkIndexingActive()) return deferForIndexing();
+    let pausedWatchers = false;
     try {
       return await this.operations.runExclusive(
         "version-cleanup",
@@ -1640,13 +1651,15 @@ export class Daemon {
           this.assertHeavyOperationAdmission("version-cleanup");
           // Hold watcher writes but keep subscriptions attached: detaching
           // forced a full catchup walk of every watched root on each run.
-          await this.watcherManager.pauseAll();
+          pausedWatchers = true;
+          await this.watcherManager.pauseAll(watcherGraceMs);
         },
         async (signal) => {
           this.assertHeavyOperationAdmission("version-cleanup");
           // The deadline bounds setup and admission only. A backlog prune
           // deletes files at the helper's rate limit and has its own bound;
           // cutting it at 60 s left every pass after a compaction uncertain.
+          deadline.throwIfAborted();
           const result = await this.vectorDb!.cleanupVersions(
             runtime,
             signal,
@@ -1679,7 +1692,7 @@ export class Daemon {
         },
       );
     } finally {
-      if (this.watcherManager.isPaused) {
+      if (pausedWatchers && this.watcherManager.isPaused) {
         if (!this.shuttingDown && this.ready && this.pausedReason === null)
           this.watcherManager.resumePaused();
         // A service paused meanwhile keeps the detached state it had before.

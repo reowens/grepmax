@@ -1088,18 +1088,20 @@ export class WatcherManager {
    * `resumePaused()` needs no full catchup walk — only roots whose scan was
    * interrupted or requested meanwhile are scanned again.
    */
-  async pauseAll(): Promise<string[]> {
+  async pauseAll(graceMs = 0): Promise<string[]> {
     this.paused = true;
     const active = [...this.catchups.entries()];
     for (const [root, catchup] of active) {
       this.pausedCatchups.add(root);
       catchup.controller.abort();
     }
-    await Promise.allSettled(active.map(([, catchup]) => catchup.promise));
     const roots = [...this.deps.processors.keys()];
-    await Promise.all(
-      [...this.deps.processors.values()].map((processor) => processor.pause()),
-    );
+    await Promise.all([
+      ...Array.from(this.deps.processors.values(), (processor) =>
+        processor.pause(graceMs),
+      ),
+      Promise.allSettled(active.map(([, catchup]) => catchup.promise)),
+    ]);
     return roots;
   }
 

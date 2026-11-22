@@ -386,14 +386,30 @@ export class ProjectBatchProcessor {
    * Events keep queuing in `pending`; an interrupted batch requeues its
    * unfinished files exactly as on close. A pending timer is kept, since it
    * may carry a corruption or disk-pressure backoff; it starts nothing while
-   * paused. `resume()` recalculates the backlog's readiness deadline.
+   * paused. Routine maintenance can give already dispatched files a grace
+   * period. Explicit pauses cancel immediately. Both wait for writes to settle.
    */
-  async pause(): Promise<void> {
+  async pause(graceMs = 0): Promise<void> {
     this.paused = true;
-    this.batchStartAc?.abort();
-    this.currentBatchAc?.abort();
-    if (this.activeBatch) {
+    const batch = this.currentBatchAc;
+    if (!batch || graceMs <= 0) {
+      // A batch waiting for the project lock cannot make progress here.
+      this.batchStartAc?.abort();
+      batch?.abort();
       await this.activeBatch;
+      return;
+    }
+    const timer = setTimeout(() => {
+      log(
+        this.wtag,
+        `Maintenance grace expired after ${graceMs}ms; cancelling watcher work`,
+      );
+      batch.abort();
+    }, graceMs);
+    try {
+      await this.activeBatch;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -956,7 +972,7 @@ export class ProjectBatchProcessor {
       };
 
       for (const [absPath, event] of batch) {
-        if (batchAc.signal.aborted || stopDispatch) break;
+        if (this.paused || batchAc.signal.aborted || stopDispatch) break;
         // Background work yields to a waiting live edit once a file has
         // settled; the files in flight finish and the rest are requeued. A
         // single fairness file still runs during continuous live traffic.
