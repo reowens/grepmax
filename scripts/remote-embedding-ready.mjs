@@ -19,26 +19,28 @@ try {
   const {windowsPowerShell,windowsResult,WINDOWS_DIR,WINDOWS_JOB_ACCOUNT,WINDOWS_JOB_CLASS,WINDOWS_JOB_CODE}=await import(pathToFileURL(join(platform,'scripts/lib/worker-windows.mjs')).href);
   const helperSourceSha256=createHash('sha256').update(WINDOWS_JOB_CODE,'utf8').digest('hex');
   const worker=operationSshWorker(readRoster().workers.find(w=>w.name==='dell-win'));
-  const {emitGmaxEmbeddingVerification}=await import(pathToFileURL(join(platform,'scripts/lib/gmax-embedding-verify.mjs')).href);
+  const {emitGmaxEmbeddingVerification,gmaxPreparedTarget}=await import(pathToFileURL(join(platform,'scripts/lib/gmax-embedding-verify.mjs')).href);
   // Preserve the existing native controller and absolute deadline. Only
   // the fixed child emitter is shared; no model or worker process starts here.
   const owned=String.raw`${WINDOWS_DIR}\jobs\run\gmax-ready-${readyId}`;
-  let correction='', runtimeRepair;
+  let correction='', runtimeRepair, preparedTarget;
   if(repairFile){
     if(statSync(repairFile).size>131072)throw Error('Runtime repair specification exceeds bound');
-    const {preparedManifestRead,prepareRuntimeRepair}=(await import('./remote-embedding-runtime-repair.mjs')).runtimeRepair(WINDOWS_JOB_ACCOUNT,WINDOWS_DIR);
+    const spec=JSON.parse(readFileSync(repairFile,'utf8'));
+    // The specification names the preparation it corrects; the verifier binds the same cache.
+    preparedTarget=spec.preparedTarget;
+    const {preparedManifestRead,prepareRuntimeRepair}=(await import('./remote-embedding-runtime-repair.mjs')).runtimeRepair(WINDOWS_JOB_ACCOUNT,WINDOWS_DIR,gmaxPreparedTarget(preparedTarget).cacheKey);
     // Necessary input metadata inside this ONE overall170s operation; no native
     // verifier/model has started, and the deadline is never reset.
     const metadata=windowsPowerShell(worker,preparedManifestRead,{sshOpts:sshOpts(worker),timeoutMs:Math.max(1,deadline-Date.now()-8000)});
     if(metadata.code!==0)throw Error('Pinned manifest acquisition failed: '+metadata.err.slice(-500));
     const encoded=metadata.out.trim();const before=Buffer.from(encoded,'base64');
     if(before.length>8388608||before.toString('base64')!==encoded)throw Error('Invalid bounded manifest metadata');
-    const repair=prepareRuntimeRepair(JSON.parse(readFileSync(repairFile,'utf8')),before,commit,originalManifest,owned);
+    const repair=prepareRuntimeRepair(spec,before,commit,originalManifest,owned);
     correction="[IO.File]::WriteAllText('${owned}.progress.json','{\"phase\":\"runtime-input-repair\"}',[Text.UTF8Encoding]::new($false));".replace('${owned}',owned)+repair.source;expectedManifest=repair.expectedManifest;runtimeRepair=repair.proof;
     writeFileSync(receipt+'.manifest-before.json',before,{flag:'wx',mode:0o600});
     writeFileSync(receipt+'.manifest-after.json',repair.manifest,{flag:'wx',mode:0o600});
   }
-  let preparedTarget;
   if (usePreparedResult) {
     // Pair the owned worker's successful prepare receipt with the selected commit.
     // Resolve the generation independently, using the same code as the sender.
@@ -69,8 +71,6 @@ try {
     const lock = spawnSync('git', ['-C', root, 'show', commit + ':pnpm-lock.yaml'], { maxBuffer: 8 * 1024 * 1024 });
     if (lock.status !== 0) throw Error('Cannot read selected commit dependency lock');
     const lockSha256 = createHash('sha256').update(lock.stdout).digest('hex');
-    const cacheRoot = win32.join('C:/Users', WINDOWS_JOB_ACCOUNT, 'gmax-cache', `${lockSha256}-win32-x64-${result.nodeVersion}`);
-    if (result.preparation.cacheRoot !== cacheRoot) throw Error('Prepared cache path differs from the committed lock');
     const { tsImport } = await import('tsx/esm/api');
     const generationModule = await tsImport('../src/lib/index/embedding-generation.ts', import.meta.url);
     const { resolveEmbeddingGeneration } = generationModule.default ?? generationModule;
@@ -79,6 +79,8 @@ try {
       throw Error('The staged generation differs from the sender');
     preparedTarget = { lockSha256, nodeVersion: result.nodeVersion, fingerprint: generation.fingerprint,
       markerSha256: result.preparationSha256 };
+    const cacheRoot = win32.join('C:/Users', WINDOWS_JOB_ACCOUNT, 'gmax-cache', gmaxPreparedTarget(preparedTarget).cacheKey);
+    if (result.preparation.cacheRoot !== cacheRoot) throw Error('Prepared cache path differs from the committed lock');
   }
   const {source,requirements}=emitGmaxEmbeddingVerification({commit,expectedManifest,ownedStem:owned,deadlineMs:deadline-8000,preparedTarget});
   const payload=`$ErrorActionPreference='Stop';try{${correction}$answer=& {${source}};[IO.File]::WriteAllText('${owned}.json',[string]$answer,[Text.UTF8Encoding]::new($false));exit 0}catch{[IO.File]::WriteAllText('${owned}.error',$_.Exception.Message,[Text.UTF8Encoding]::new($false));exit 75}`;

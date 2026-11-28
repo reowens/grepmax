@@ -3,8 +3,10 @@ import {createHash} from 'node:crypto';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 
 // The prepared cache and owned job paths sit under the bridge's Windows job account and root.
-export function runtimeRepair(account, dir) {
-const PREPARED_CACHE = `C:/Users/${account}/gmax-cache/7d2a762dbf95a7c04cb0046072440ab6b07ddb0db59440c3f2c8897441be1801-win32-x64-22.23.1`;
+// cacheKey is the one the caller resolved for the selected preparation (Platform gmaxPreparedTarget).
+export function runtimeRepair(account, dir, cacheKey) {
+if(!/^[a-f0-9]{64}-win32-x64-\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(cacheKey??''))throw Error('Runtime repair needs the prepared cache key');
+const PREPARED_CACHE = `C:/Users/${account}/gmax-cache/${cacheKey}`;
 const preparedManifestRead = `$p='${PREPARED_CACHE}/embedding/manifest.json';$f=[IO.File]::Open($p,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);try{if($f.Length -gt 8388608){throw 'Manifest exceeds bound'};$m=[IO.MemoryStream]::new();$f.CopyTo($m);[Convert]::ToBase64String($m.ToArray())}finally{$f.Dispose()}`;
 function prepareRuntimeRepair(repair, before, commit, oldManifestSha, ownedStem) {
   const stemPrefix=dir+'\\jobs\\run\\gmax-ready-';
