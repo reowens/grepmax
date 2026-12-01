@@ -81,4 +81,23 @@ describe("policy changes during native subscription", () => {
     expect(result.wanted).toContain("scratch/**");
     await result.subscription.unsubscribe();
   });
+  it("names inotify on every Linux subscribe and leaves macOS on Parcel's default", async () => {
+    const root = await fixture();
+    const file = path.join(root, ".gmaxignore");
+    await fs.writeFile(file, "scratch/**\n");
+    let calls = 0;
+    vi.mocked(watcher.subscribe).mockImplementation(async () => {
+      calls++;
+      await fs.writeFile(file, calls % 2 ? "other/**\n" : "scratch/**\n");
+      return { unsubscribe: vi.fn(async () => {}) };
+    });
+    await subscribeWithNativeExclusions(root, () => {}, undefined, "linux");
+    const linux = vi.mocked(watcher.subscribe).mock.calls;
+    expect(linux).toHaveLength(3);
+    for (const call of linux) expect(call[2]?.backend).toBe("inotify");
+    vi.mocked(watcher.subscribe).mockClear();
+    await subscribeWithNativeExclusions(root, () => {}, undefined, "darwin");
+    for (const call of vi.mocked(watcher.subscribe).mock.calls)
+      expect(call[2]?.backend).toBeUndefined();
+  });
 });
