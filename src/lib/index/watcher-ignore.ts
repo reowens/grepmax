@@ -180,6 +180,17 @@ export interface NativeSubscription {
   wanted: string;
 }
 
+/** Parcel's default backend first probes for watchman through `popen`, and
+ * when watchman is absent the probe throws before `pclose`, leaving a zombie
+ * `sh` on every subscribe that creates a fresh backend. Linux names inotify so
+ * the probe never runs. */
+function nativeSubscribeOptions(
+  ignore: Array<string | RegExp>,
+  platform: NodeJS.Platform,
+): watcher.Options {
+  return platform === "linux" ? { ignore, backend: "inotify" } : { ignore };
+}
+
 /** A policy edit during subscribe has no event listener yet. Check again after
  * attaching so an old directory exclusion cannot permanently hide newly
  * re-included source. Sustained policy churn falls back to the default globs,
@@ -193,9 +204,11 @@ export async function subscribeWithNativeExclusions(
   let ignores =
     initialIgnores ?? (await readNativeWatcherIgnores(root, platform));
   for (let attempt = 0; attempt < 2; attempt++) {
-    const subscription = await watcher.subscribe(root, callback, {
-      ignore: ignores,
-    });
+    const subscription = await watcher.subscribe(
+      root,
+      callback,
+      nativeSubscribeOptions(ignores, platform),
+    );
     let verified: Array<string | RegExp>;
     try {
       verified = await verifyNativeWatcherIgnores(root, ignores, platform);
@@ -211,7 +224,11 @@ export async function subscribeWithNativeExclusions(
   }
   const fallback = [...WATCHER_IGNORE_GLOBS];
   return {
-    subscription: await watcher.subscribe(root, callback, { ignore: fallback }),
+    subscription: await watcher.subscribe(
+      root,
+      callback,
+      nativeSubscribeOptions(fallback, platform),
+    ),
     policy: watcherIgnoreIdentity(fallback),
     wanted: watcherIgnoreIdentity(ignores),
   };
