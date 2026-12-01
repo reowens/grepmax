@@ -96,7 +96,7 @@ owns remaining work. No other plan or saved prompt was archived.
 
 ## Archived
 
-Archived docs are indexed by the CLI/JSON output. Showing 8 recent or high-signal highlights out of 22 archived docs:
+Archived docs are indexed by the CLI/JSON output. Recent or high-signal highlights:
 
 | Doc | Status Snapshot |
 |-----|-----------------|
