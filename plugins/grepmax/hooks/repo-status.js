@@ -221,7 +221,7 @@ function formatRepoContext(status) {
     );
   else if (status.indexState === "indexed")
     lines.push(
-      `Registry reports indexed${status.cachedChunks === null ? "" : ` (${status.cachedChunks} cached chunks)`}; freshness and embedding compatibility are unverified.`,
+      `Registry reports indexed${status.cachedChunks === null ? "" : ` (${status.cachedChunks} cached chunks)`}.`,
     );
   else
     lines.push(
@@ -240,7 +240,7 @@ function formatRepoContext(status) {
     );
   if (status.cliHint)
     lines.push(
-      `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first (requires gmax on PATH), then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files; explicit query limits and model/startup restrictions still apply.`,
+      `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files.`,
     );
   return lines.join("\n");
 }

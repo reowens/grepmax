@@ -131,6 +131,13 @@ const NOT_A_PATTERN_SEARCH = new Set([
 // Logs, data and output are filtered with a search, not explored with one.
 const NOT_SOURCE =
   /\.(log|ndjson|jsonl|json|csv|txt)$|(^|\/)(logs?|tmp)(\/|$)|\$/;
+// A search kept to docs or plans is reading prose, not looking for code.
+const DOCS_PATH = /(^|\/)(docs?|plans)(\/|$)/;
+const FILE_FILTER_FLAGS = new Set(["-g", "--glob", "-t", "--type", "--include"]);
+const isMarkdownFilter = (value) =>
+  typeof value === "string" &&
+  !value.startsWith("!") &&
+  /^(md|markdown)$|\.mdx?$/.test(value);
 
 // The command's words and control operators, with quotes removed.
 function shellTokens(command) {
@@ -172,6 +179,7 @@ function shellTokens(command) {
 function searchPattern(head, args, cwd) {
   const positional = [];
   let pattern = null;
+  const fileFilters = [];
   let recursive = head === "rg";
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -185,11 +193,17 @@ function searchPattern(head, args, cwd) {
       if (name === "--recursive") recursive = true;
       if (name === "--regexp")
         pattern ??= arg.includes("=") ? arg.slice(9) : args[++i];
-      else if (VALUE_FLAGS.has(name) && !arg.includes("=")) i++;
+      else if (VALUE_FLAGS.has(name)) {
+        const value = arg.includes("=") ? arg.slice(name.length + 1) : args[++i];
+        if (FILE_FILTER_FLAGS.has(name)) fileFilters.push(value);
+      }
     } else if (arg.startsWith("-") && arg.length > 1) {
       if (arg.length === 2 && VALUE_FLAGS.has(arg)) {
-        i++;
-      } else if (!VALUE_FLAGS.has(arg.slice(0, 2))) {
+        const value = args[++i];
+        if (FILE_FILTER_FLAGS.has(arg)) fileFilters.push(value);
+      } else if (VALUE_FLAGS.has(arg.slice(0, 2))) {
+        if (FILE_FILTER_FLAGS.has(arg.slice(0, 2))) fileFilters.push(arg.slice(2));
+      } else {
         if (/[Ff]/.test(arg)) return null;
         if (head !== "rg" && /[rR]/.test(arg)) recursive = true;
         if (arg.endsWith("e")) pattern ??= args[++i];
@@ -200,6 +214,9 @@ function searchPattern(head, args, cwd) {
   }
   if (!recursive) return null;
   if (pattern === null) pattern = positional.shift();
+  if (fileFilters.length && fileFilters.every(isMarkdownFilter)) return null;
+  if (positional.length && positional.every((path) => DOCS_PATH.test(path)))
+    return null;
   for (const path of positional) {
     if (NOT_SOURCE.test(path) || /\.\w+$/.test(path)) return null;
     if ((path.startsWith("/") && !path.startsWith(cwd)) || path.startsWith("~"))
@@ -231,6 +248,31 @@ function shellSearchPatterns(command, cwd) {
   return patterns;
 }
 
+// A Grep tool call kept to docs or plans, by its path, glob or type.
+function grepIsDocsOnly(input) {
+  const { path, glob, type } = input ?? {};
+  return (
+    (typeof path === "string" && DOCS_PATH.test(path)) ||
+    isMarkdownFilter(glob) ||
+    isMarkdownFilter(type)
+  );
+}
+
+// The searched words as a gmax query: the phrase, or the plain words of a
+// guessed alternation with its fuzz turned into spaces (keep.?alive is keep alive).
+function queryFromPattern(pattern) {
+  const body = pattern
+    .trim()
+    .replace(/^\(\?i\)/, "")
+    .replace(/^\((.*)\)$/, "$1");
+  const words = body
+    .replace(WORD_FUZZ, " ")
+    .split(/[|\s]+/)
+    .filter((word) => /^[A-Za-z][A-Za-z0-9-]*$/.test(word))
+    .filter((word) => !CODE_KEYWORDS.test(word));
+  return [...new Set(words)].slice(0, 8).join(" ");
+}
+
 const BASH_HINT_INTERVAL_MS = 30 * 60 * 1000;
 
 // A Bash hint shows at most once per 30 minutes per session. A hint that repeats is noise.
@@ -258,15 +300,21 @@ async function main() {
     ? shellSearchPatterns(input.tool_input?.command, cwd)
     : [input.tool_input?.pattern];
 
-  if (!patterns.some(isConceptualQuery)) return;
+  const conceptual = patterns.find(isConceptualQuery);
+  if (!conceptual) return;
+  if (!isBash && grepIsDocsOnly(input.tool_input)) return;
   const status = readRepoStatus(cwd);
   if (!status.cliHint) return;
   if (isBash && !bashHintIsDue(input.session_id)) return;
+  const query = queryFromPattern(conceptual);
+  const command = query
+    ? `${status.cliHint.replace("<concept>", query)} -m 5`
+    : status.cliHint.replace("<concept>", "<question in plain words>");
 
   const response = {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      additionalContext: `This repo has a semantic index: when you are guessing names for a behavior, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first (requires gmax on PATH), then Read the file:line pointers it returns. Use ${isBash ? "rg" : "Grep"} for exact names and honor explicit query/startup limits.`,
+      additionalContext: `This repo has a semantic index: when you are guessing names for a behavior, run ${command} first, then Read the file:line pointers it returns. Use ${isBash ? "rg" : "Grep"} for exact names and honor explicit query/startup limits.`,
     },
   };
   process.stdout.write(JSON.stringify(response));
