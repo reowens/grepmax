@@ -9,7 +9,7 @@ allowed-tools: "Bash(gmax:*), Read"
 
 - **Know the exact string/symbol?** → `Grep` tool (fastest, zero overhead)
 - **Know the file already?** → `Read` tool directly
-- **Searching by concept/behavior in an indexed repo?** → run `Bash(gmax "<question in plain words>" --agent)` first when CLI use is permitted, then `Read` the returned file:line pointers
+- **Searching by concept/behavior in an indexed repo?** → run `Bash(gmax "<question in plain words>" --agent)` first, then `Read` the returned file:line pointers
 - **New to the codebase?** → `Bash(gmax audit --agent)` (god nodes, hubs, cycles in one pass)
 - **Need full function body?** → `Bash(gmax extract <symbol>)` (complete source with line numbers)
 - **Quick symbol overview?** → `Bash(gmax peek <symbol>)` (signature + callers + callees)
@@ -27,10 +27,8 @@ bounded metadata and optionally pings the daemon without opening the index or
 starting services. `not_registered` applies to this repo; another indexed project
 does not make it searchable. Preserve pending, error, offline and unknown states.
 
-Ordinary permitted semantic retrieval is tool use, not a test/benchmark invocation.
-Specific query limits, STOP instructions, host/model limits and service-startup
-restrictions still apply. Use `rg` for literal text/files. Do not run setup,
-reindexing, repair or model loads merely to make a retrieval suggestion work.
+A search is ordinary tool use. Use `rg` for literal text/files. Do not run setup,
+reindexing, repair or model loads merely to make a search work.
 
 Use `--agent` for the most token-efficient output (one line per result with signature hints).
 

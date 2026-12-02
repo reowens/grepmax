@@ -415,6 +415,7 @@ function repoContext(
 async function preGrep(
   pattern: unknown,
   cliHint: string | null = "gmax \"<concept>\" --root '/project' --agent",
+  extra: Record<string, unknown> = {},
 ) {
   const write = vi.fn();
   const readRepoStatus = vi.fn(() => ({ cliHint }));
@@ -437,7 +438,7 @@ async function preGrep(
   );
   stdin.emit(
     "data",
-    JSON.stringify({ cwd: "/project", tool_input: { pattern } }),
+    JSON.stringify({ cwd: "/project", tool_input: { pattern, ...extra } }),
   );
   stdin.emit("end");
   await context.done;
@@ -458,13 +459,11 @@ describe("Claude semantic discovery guidance", () => {
     );
     expect(text).toContain("then Read the file:line pointers");
     expect(text).toContain("Use Grep for exact names");
-    expect(text).toContain(
-      "freshness and embedding compatibility are unverified",
-    );
     expect(text).toContain("does not register an MCP server");
-    expect(text).toContain(
-      "explicit query limits and model/startup restrictions still apply",
-    );
+    // Caveats that sent agents back to rg are gone.
+    expect(text).not.toContain("freshness and embedding compatibility");
+    expect(text).not.toContain("model/startup restrictions");
+    expect(text).not.toContain("requires gmax on PATH");
     expect(text).not.toContain("suggest an advertised");
   });
 
@@ -495,19 +494,25 @@ describe("Claude semantic discovery guidance", () => {
   });
 
   it.each([
-    "where authentication happens",
-    "heartbeat|ping|keepalive",
-    "(?i)reconnect|resubscribe|restore",
-    "dosdevices|sandbox|wine",
+    ["where authentication happens", "where authentication happens"],
+    ["heartbeat|ping|keepalive", "heartbeat ping keepalive"],
+    ["(?i)reconnect|resubscribe|restore", "reconnect resubscribe restore"],
+    ["dosdevices|sandbox|wine", "dosdevices sandbox wine"],
     // Patterns an agent actually grepped while guessing at a behavior.
-    "(?i)keep.?alive|NoOp|heartbeat|ping",
-    "(?i)reconnect|resubscribe|re-?login|restore",
-    "(?i)(dry.?run|confirm|read.?only|allow.?write|safe)",
-    "keep.?alive|heartbeat|ping",
-    "(heartbeat|ping|keepalive)",
+    ["(?i)keep.?alive|NoOp|heartbeat|ping", "keep alive NoOp heartbeat ping"],
+    [
+      "(?i)reconnect|resubscribe|re-?login|restore",
+      "reconnect resubscribe re login restore",
+    ],
+    [
+      "(?i)(dry.?run|confirm|read.?only|allow.?write|safe)",
+      "dry run confirm read only allow write safe",
+    ],
+    ["keep.?alive|heartbeat|ping", "keep alive heartbeat ping"],
+    ["(heartbeat|ping|keepalive)", "heartbeat ping keepalive"],
   ])(
     "adds informational context for %s without blocking or modifying Grep",
-    async (pattern) => {
+    async (pattern, query) => {
       const { write, readRepoStatus } = await preGrep(pattern);
       expect(readRepoStatus).toHaveBeenCalledWith("/project");
       expect(write).toHaveBeenCalledTimes(1);
@@ -519,7 +524,7 @@ describe("Claude semantic discovery guidance", () => {
       ]);
       expect(output.hookSpecificOutput.hookEventName).toBe("PreToolUse");
       expect(output.hookSpecificOutput.additionalContext).toBe(
-        "This repo has a semantic index: when you are guessing names for a behavior, run gmax \"<question in plain words>\" --root '/project' --agent first (requires gmax on PATH), then Read the file:line pointers it returns. Use Grep for exact names and honor explicit query/startup limits.",
+        `This repo has a semantic index: when you are guessing names for a behavior, run gmax "${query}" --root '/project' --agent -m 5 first, then Read the file:line pointers it returns. Use Grep for exact names and honor explicit query/startup limits.`,
       );
     },
   );
@@ -551,6 +556,32 @@ describe("Claude semantic discovery guidance", () => {
       const { write, readRepoStatus } = await preGrep(pattern);
       expect(write).not.toHaveBeenCalled();
       expect(readRepoStatus).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { path: "docs/plans" },
+    { path: "/project/docs" },
+    { glob: "*.md" },
+    { type: "md" },
+  ])("stays quiet for a Grep kept to docs or plans: %j", async (extra) => {
+    const { write } = await preGrep(
+      "heartbeat|ping|keepalive",
+      undefined,
+      extra,
+    );
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each([{ path: "src" }, { glob: "!*.md" }, { type: "ts" }])(
+    "still suggests for a Grep outside docs: %j",
+    async (extra) => {
+      const { write } = await preGrep(
+        "heartbeat|ping|keepalive",
+        undefined,
+        extra,
+      );
+      expect(write).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -616,6 +647,9 @@ describe("Claude semantic discovery guidance on shell searches", () => {
     'rg -n "how are sessions renewed" packages',
     'grep -rE "retry\\|backoff\\|reconnect" src',
     'cd src && rg "login|session|token"',
+    'rg "login|session|token" src docs',
+    'rg -g "!*.md" "login|session|token"',
+    'rg -t ts "login|session|token"',
   ])("suggests gmax for %s", async (command) => {
     const write = await preBash(command, `yes-${command}`);
     expect(write).toHaveBeenCalledTimes(1);
@@ -638,8 +672,29 @@ describe("Claude semantic discovery guidance on shell searches", () => {
     'echo rg "login|session|token"',
     "rg --files",
     "git status",
+    'rg "login|session|token" docs/plans',
+    'rg -n "how are sessions renewed" docs',
+    'rg "login|session|token" docs plans',
+    'rg -t md "login|session|token"',
+    'rg -tmd "login|session|token"',
+    'rg --type=markdown "login|session|token"',
+    'rg -g "*.md" "login|session|token"',
+    'rg --glob=docs/**/*.md "login|session|token"',
+    'grep -r --include=*.md "login\\|session\\|token" .',
   ])("stays quiet for %s", async (command) => {
     expect(await preBash(command, `no-${command}`)).not.toHaveBeenCalled();
+  });
+
+  it("gives a runnable command built from the searched words", async () => {
+    const write = await preBash(
+      'rg -n "(?i)keep.?alive|heartbeat|ping" src',
+      "runnable",
+    );
+    expect(
+      JSON.parse(write.mock.calls[0][0]).hookSpecificOutput.additionalContext,
+    ).toContain(
+      "run gmax \"keep alive heartbeat ping\" --root '/project' --agent -m 5 first",
+    );
   });
 
   it("repeats a hint at most once per 30 minutes per session", async () => {
