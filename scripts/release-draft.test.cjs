@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process');
 const release = require('./release-draft.cjs');
 
 const repository = path.resolve(__dirname, '..');
-const toolchain = { node: '26.12.0', npm: '11.20.0', pnpm: '12.4.2' };
+const toolchain = { node: '26.13.1', npm: '11.20.0', pnpm: '12.4.2' };
 
 function git(cwd, ...args) {
   const result = spawnSync('git', ['-C', cwd, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], { encoding: 'utf8' });
@@ -36,7 +36,7 @@ function fixture(t) {
   const commit = git(root, 'rev-parse', 'HEAD').stdout.trim();
   const repoGit = (...args) => spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
   const check = (overrides = {}) => release.checkPreconditions({ root, nativeDir: native,
-    toolchain: { actual: { node: 'v26.12.1', npm: '11.20.0' }, expected: toolchain }, git: repoGit, ...overrides });
+    toolchain: { actual: { node: 'v26.13.2', npm: '11.20.0' }, expected: toolchain }, git: repoGit, ...overrides });
   return { base, root, native, origin, commit, repoGit, check };
 }
 
@@ -48,7 +48,7 @@ function stubExec({ gh = () => ({ status: 1, stdout: '', stderr: 'release not fo
       const result = spawnSync('git', args, { encoding: 'utf8', ...options });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     }
-    if (command === 'node') return { status: 0, stdout: 'v26.12.1\n', stderr: '' };
+    if (command === 'node') return { status: 0, stdout: 'v26.13.2\n', stderr: '' };
     if (command === 'npm') return { status: 0, stdout: `${args[0] === 'exec' ? toolchain.pnpm : npm}\n`, stderr: '' };
     if (command === 'gh') { calls.push(args); return gh(args); }
     throw new Error(`unexpected command ${command}`);
@@ -75,7 +75,7 @@ test('release.yml pins are read in either quote style', (t) => {
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.mkdirSync(path.join(root, '.github/workflows'), { recursive: true });
     fs.writeFileSync(path.join(root, '.github/workflows/release.yml'), [
-      `          node-version: ${quote}26.12.0${quote}`,
+      `          node-version: ${quote}26.13.1${quote}`,
       '        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413',
       `          version: ${quote}12.4.2${quote}`,
       '          npm install --global npm@11.20.0 --ignore-scripts',
@@ -85,10 +85,10 @@ test('release.yml pins are read in either quote style', (t) => {
 });
 
 test('npm must match exactly; node may differ only by a patch release', () => {
-  assert.equal(release.toolchainRefusal({ node: 'v26.12.1', npm: '11.20.0' }, toolchain), null);
-  assert.equal(release.toolchainRefusal({ node: 'v26.12.0', npm: '11.20.0' }, toolchain), null);
-  assert.match(release.toolchainRefusal({ node: 'v26.12.1', npm: '11.21.0' }, toolchain), /^npm 11\.21\.0 differs/);
-  assert.match(release.toolchainRefusal({ node: 'v26.13.0', npm: '11.20.0' }, toolchain), /^node v26\.13\.0 differs/);
+  assert.equal(release.toolchainRefusal({ node: 'v26.13.2', npm: '11.20.0' }, toolchain), null);
+  assert.equal(release.toolchainRefusal({ node: 'v26.13.0', npm: '11.20.0' }, toolchain), null);
+  assert.match(release.toolchainRefusal({ node: 'v26.13.2', npm: '11.21.0' }, toolchain), /^npm 11\.21\.0 differs/);
+  assert.match(release.toolchainRefusal({ node: 'v26.14.0', npm: '11.20.0' }, toolchain), /^node v26\.14\.0 differs/);
   assert.match(release.toolchainRefusal({ node: 'v27.12.0', npm: '11.20.0' }, toolchain), /^node v27\.12\.0 differs/);
 });
 
@@ -105,7 +105,7 @@ test('each precondition refuses with 1 plain line', t => {
   assert.equal(line(), `Qualified native artifacts missing in ${native}: gmax-bounded-maintenance-linux-x64`);
   fs.writeFileSync(path.join(native, 'gmax-bounded-maintenance-linux-x64'), 'restored');
 
-  assert.match(line({ toolchain: { actual: { node: 'v26.12.1', npm: '10.9.0' }, expected: toolchain } }), /^npm 10\.9\.0 differs from release\.yml's npm 11\.20\.0/);
+  assert.match(line({ toolchain: { actual: { node: 'v26.13.2', npm: '10.9.0' }, expected: toolchain } }), /^npm 10\.9\.0 differs from release\.yml's npm 11\.20\.0/);
 
   fs.appendFileSync(path.join(root, 'package.json'), ' ');
   assert.match(line(), /^The working tree has uncommitted changes/);
