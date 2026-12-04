@@ -334,7 +334,13 @@ describe("ProjectBatchProcessor", () => {
       expect(p.forcedReprocess.size).toBe(0);
     });
 
-    it("commits a slow file before maintenance and holds the next file until resume", async () => {
+    it("commits a slow file before maintenance and holds the next file until resume", async ({
+      onTestFinished,
+    }) => {
+      const journal = vi.spyOn(process.stderr, "write");
+      onTestFinished(() => {
+        journal.mockRestore();
+      });
       const [slow, next] = makeFiles(2);
       const operations = new OperationCoordinator();
       const p = scheduled({
@@ -378,6 +384,9 @@ describe("ProjectBatchProcessor", () => {
       expect(maintenance).not.toHaveBeenCalled();
       await advance(p, 23_000);
       await cleanup;
+      expect(journal).toHaveBeenCalledWith(
+        expect.stringContaining("reasons: maintenance-pause=1"),
+      );
       expect(maintenance).toHaveBeenCalledOnce();
       expect(pool.processFile).toHaveBeenCalledOnce();
       p.resume();
@@ -387,7 +396,13 @@ describe("ProjectBatchProcessor", () => {
       expect(pool.processFile).toHaveBeenCalledTimes(2);
     });
 
-    it("cancels a stuck file at the maintenance deadline and preserves its retry budget", async () => {
+    it("cancels a stuck file at the maintenance deadline and preserves its retry budget", async ({
+      onTestFinished,
+    }) => {
+      const journal = vi.spyOn(process.stderr, "write");
+      onTestFinished(() => {
+        journal.mockRestore();
+      });
       const p = scheduled();
       let workerSignal!: AbortSignal;
       pool.processFile.mockImplementationOnce(
@@ -406,6 +421,9 @@ describe("ProjectBatchProcessor", () => {
       expect(workerSignal.aborted).toBe(false);
       await advance(p, 1);
       await pause;
+      expect(journal).toHaveBeenCalledWith(
+        expect.stringContaining("reasons: maintenance-grace-expired=1"),
+      );
       expect(workerSignal.aborted).toBe(true);
       expect(p.progress.pendingFiles).toBe(1);
       expect(p.retryCount.size).toBe(0);
@@ -519,7 +537,13 @@ describe("ProjectBatchProcessor", () => {
     expect(processor.progress.queue.oldestLiveEditAgeMs).toBeNull();
   });
 
-  it("commits the current background file then yields to a newly arrived live edit", async () => {
+  it("commits the current background file then yields to a newly arrived live edit", async ({
+    onTestFinished,
+  }) => {
+    const journal = vi.spyOn(process.stderr, "write");
+    onTestFinished(() => {
+      journal.mockRestore();
+    });
     const files = makeFiles(10);
     const fresh = path.join(tmpDir, "fresh.ts");
     fs.writeFileSync(fresh, "export const fresh = 1;\n");
@@ -542,6 +566,9 @@ describe("ProjectBatchProcessor", () => {
     makeSavesReady(processor);
     finish(makeWorkerResult(files[0]));
     await background;
+    expect(journal).toHaveBeenCalledWith(
+      expect.stringContaining("reasons: live-edit-yield=9"),
+    );
     expect(pool.processFile).toHaveBeenCalledOnce();
     expect(meta.has(files[0])).toBe(true);
     expect(processor.progress.queue).toMatchObject({
