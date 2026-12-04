@@ -55,6 +55,14 @@ export interface BatchProcessorOptions {
   concurrency?: number;
 }
 
+const MAINTENANCE_GRACE_EXPIRED = new DOMException(
+  "Maintenance grace expired",
+  "AbortError",
+);
+const WATCHDOG_EXPIRED = new DOMException(
+  "Watcher watchdog expired",
+  "AbortError",
+);
 const DEBOUNCE_MS = 2000;
 const MAX_RETRIES = 5;
 const MAX_BATCH_SIZE = 50;
@@ -115,7 +123,7 @@ export class ProjectBatchProcessor {
   private activeBatch: Promise<void> | null = null;
   private processing = false;
   private closed = false;
-  private paused = false;
+  private pauseReason: "maintenance-pause" | "watcher-paused" | null = null;
   private currentBatchAc: AbortController | null = null;
   // Lets close/pause cancel a batch still queued behind the project lock;
   // a caller holding that lock while it closes would otherwise wait forever.
@@ -390,7 +398,7 @@ export class ProjectBatchProcessor {
    * period. Explicit pauses cancel immediately. Both wait for writes to settle.
    */
   async pause(graceMs = 0): Promise<void> {
-    this.paused = true;
+    this.pauseReason = graceMs > 0 ? "maintenance-pause" : "watcher-paused";
     const batch = this.currentBatchAc;
     if (!batch || graceMs <= 0) {
       // A batch waiting for the project lock cannot make progress here.
@@ -404,7 +412,7 @@ export class ProjectBatchProcessor {
         this.wtag,
         `Maintenance grace expired after ${graceMs}ms; cancelling watcher work`,
       );
-      batch.abort();
+      batch.abort(MAINTENANCE_GRACE_EXPIRED);
     }, graceMs);
     try {
       await this.activeBatch;
@@ -414,13 +422,13 @@ export class ProjectBatchProcessor {
   }
 
   resume(): void {
-    if (!this.paused) return;
-    this.paused = false;
+    if (!this.pauseReason) return;
+    this.pauseReason = null;
     this.schedulePendingBatch();
   }
 
   private scheduleBatch(delayMs = DEBOUNCE_MS): void {
-    if (this.closed || this.paused) return;
+    if (this.closed || this.pauseReason) return;
     // Keep the project's original batching floor while recalculating the
     // per-path quiet deadlines, which can move either earlier or later.
     if (!this.activeBatch && !this.debounceTimer)
@@ -447,7 +455,7 @@ export class ProjectBatchProcessor {
       this.debounceDueMs = 0;
       return; // Keep pending events; never spin or silently run document models locally.
     }
-    if (this.closed || this.paused) return;
+    if (this.closed || this.pauseReason) return;
     const now = Date.now();
     if (defaultDelayMs > 0)
       this.batchNotBeforeMs = Math.max(
@@ -482,7 +490,7 @@ export class ProjectBatchProcessor {
   }
 
   private startBatch(): void {
-    if (this.activeBatch || this.paused) return;
+    if (this.activeBatch || this.pauseReason) return;
     const execute = (signal: AbortSignal) => this.processBatch(signal);
     const startAc = new AbortController();
     this.batchStartAc = startAc;
@@ -506,7 +514,7 @@ export class ProjectBatchProcessor {
   private async processBatch(operationSignal: AbortSignal): Promise<void> {
     if (
       this.closed ||
-      this.paused ||
+      this.pauseReason ||
       this.processing ||
       this.pending.size === 0
     )
@@ -584,7 +592,7 @@ export class ProjectBatchProcessor {
           this.wtag,
           `Batch made no progress for ${this.batchTimeoutMs}ms, aborting`,
         );
-        batchAc.abort();
+        batchAc.abort(WATCHDOG_EXPIRED);
       }, this.batchTimeoutMs);
     };
     armBatchTimeout();
@@ -653,7 +661,21 @@ export class ProjectBatchProcessor {
         this.enqueueWork(absPath, event, batchWork.get(absPath)!);
       };
 
-      let stopDispatch = false;
+      let stopDispatch: string | undefined;
+      const fileDeferrals = new Map<string, string>();
+      // Keep the batch summary bounded regardless of the number of paths.
+      const requeueReasons = new Map<string, number>();
+      const countRequeue = (reason: string) => {
+        requeued++;
+        requeueReasons.set(reason, (requeueReasons.get(reason) ?? 0) + 1);
+      };
+      const cancellationReason = () => {
+        if (batchAc.signal.reason === MAINTENANCE_GRACE_EXPIRED)
+          return "maintenance-grace-expired";
+        if (batchAc.signal.reason === WATCHDOG_EXPIRED)
+          return "watchdog-expired";
+        return "cancelled";
+      };
 
       const markSucceeded = (absPath: string) => {
         const processedForce = batchForceGenerations.get(absPath);
@@ -723,7 +745,7 @@ export class ProjectBatchProcessor {
         const taken = takeSettled();
         commitChain = commitChain.then(() => writeSettled(taken));
         commitChain.catch(() => {
-          stopDispatch = true;
+          stopDispatch = "write-failure";
         });
       };
       const processOne = async (
@@ -757,6 +779,7 @@ export class ProjectBatchProcessor {
           const stats = classification.stat;
 
           if (diskPressure === "critical") {
+            fileDeferrals.set(absPath, "disk-pressure");
             return;
           }
 
@@ -907,11 +930,15 @@ export class ProjectBatchProcessor {
           reindexed++;
           completed.add(absPath);
         } catch (err) {
-          if (batchAc.signal.aborted) return;
+          if (batchAc.signal.aborted) {
+            fileDeferrals.set(absPath, cancellationReason());
+            return;
+          }
           const code = (err as NodeJS.ErrnoException)?.code;
           if (isEmbeddingBackendUnavailable(err)) {
             backendUnavailable = true;
-            stopDispatch = true;
+            fileDeferrals.set(absPath, "embedding-backend-unavailable");
+            stopDispatch = "embedding-backend-unavailable";
             return;
           }
           if (code === "ENOENT") {
@@ -925,7 +952,8 @@ export class ProjectBatchProcessor {
               console.error(
                 `[${this.wtag}] Worker pool unhealthy, aborting batch`,
               );
-              stopDispatch = true;
+              fileDeferrals.set(absPath, "worker-pool-unhealthy");
+              stopDispatch = "worker-pool-unhealthy";
               return;
             }
             retryFailures.add(absPath);
@@ -971,8 +999,14 @@ export class ProjectBatchProcessor {
         }
       };
 
+      let dispatchYield: string | undefined;
       for (const [absPath, event] of batch) {
-        if (this.paused || batchAc.signal.aborted || stopDispatch) break;
+        if (this.pauseReason || batchAc.signal.aborted || stopDispatch) {
+          dispatchYield = batchAc.signal.aborted
+            ? cancellationReason()
+            : (this.pauseReason ?? stopDispatch);
+          break;
+        }
         // Background work yields to a waiting live edit once a file has
         // settled; the files in flight finish and the rest are requeued. A
         // single fairness file still runs during continuous live traffic.
@@ -981,8 +1015,10 @@ export class ProjectBatchProcessor {
           settled > 0 &&
           !fairBackground &&
           this.hasReadyLiveWork()
-        )
+        ) {
+          dispatchYield = "live-edit-yield";
           break;
+        }
         await schedule(() => processOne(absPath, event));
       }
       await Promise.allSettled(activeTasks);
@@ -1013,6 +1049,7 @@ export class ProjectBatchProcessor {
           continue;
         }
         completed.delete(absPath);
+        fileDeferrals.set(absPath, "delete-recheck");
         batch.set(absPath, "change");
         if (current.status === "error") retryFailures.add(absPath);
       }
@@ -1021,8 +1058,12 @@ export class ProjectBatchProcessor {
       // file whose worker was in flight when the batch was aborted.
       for (const [absPath, event] of batch) {
         if (!completed.has(absPath)) {
-          requeued++;
-          requeuePath(absPath, event, retryFailures.has(absPath));
+          const failed = retryFailures.has(absPath);
+          countRequeue(
+            fileDeferrals.get(absPath) ??
+              (failed ? "file-retry" : (dispatchYield ?? "unfinished")),
+          );
+          requeuePath(absPath, event, failed);
         }
       }
       if (diskPressure === "critical" && this.pending.size > 0) {
@@ -1043,6 +1084,7 @@ export class ProjectBatchProcessor {
             authoritativeMetaDeletes.delete(absPath);
             completed.delete(absPath);
             batch.set(absPath, "change");
+            countRequeue("delete-recheck");
             requeuePath(absPath, "change", current.status === "error");
           }
           return deletes.filter(
@@ -1072,9 +1114,12 @@ export class ProjectBatchProcessor {
         this.recentBatches.shift();
       }
       const remaining = this.pending.size;
+      const reasons = [...requeueReasons]
+        .map(([reason, count]) => `${reason}=${count}`)
+        .join(", ");
       log(
         this.wtag,
-        `Batch complete: ${settled} settled, ${reindexedTotal()} reindexed, ${requeued} requeued (${(duration / 1000).toFixed(1)}s)${remaining > 0 ? ` — ${remaining} remaining` : ""}`,
+        `Batch complete: ${settled} settled, ${reindexedTotal()} reindexed, ${requeued} requeued (${(duration / 1000).toFixed(1)}s)${remaining > 0 ? ` — ${remaining} remaining` : ""}${reasons ? ` — reasons: ${reasons}` : ""}`,
       );
       for (const absPath of completed) markSucceeded(absPath);
 
