@@ -110,7 +110,7 @@ jobs:
 
       - name: Match npm packer and install locked build tools
         run: |
-          npm install --global npm@11.20.0 --ignore-scripts --no-audit --no-fund
+          npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
           node --version
           npm --version
           pnpm install --frozen-lockfile --ignore-scripts
