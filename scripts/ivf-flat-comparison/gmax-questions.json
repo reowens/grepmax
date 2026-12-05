@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "seed": 92801413,
+  "sourceRevisions": {
+    "gmax": "d6ba39063ea058a9046537ed34926e4ab4a15a09"
+  },
+  "questions": [
+    {
+      "id": "gmax-01", "project": "gmax",
+      "text": "How do we merge vector and keyword results before rerank?",
+      "expectedPath": "src/lib/search/searcher.ts",
+      "support": {"lines": [816, 851], "excerpt": "const fused = Array.from(candidateScores.entries())"}
+    },
+    {
+      "id": "gmax-02", "project": "gmax",
+      "text": "Where do we dedupe overlapping vector and FTS candidates?",
+      "expectedPath": "src/lib/search/searcher.ts",
+      "support": {"lines": [832, 845], "excerpt": "if (!docMap.has(key)) docMap.set(key, doc);"}
+    },
+    {
+      "id": "gmax-03", "project": "gmax",
+      "text": "How do we boost functions and downweight tests or docs?",
+      "expectedPath": "src/lib/search/searcher.ts",
+      "support": {"lines": [420, 455], "excerpt": "if (isDocOrData(record) && !preference?.documentation)"}
+    },
+    {
+      "id": "gmax-04", "project": "gmax",
+      "text": "What controls the pre-rerank candidate fanout?",
+      "expectedPath": "src/lib/search/searcher.ts",
+      "support": {"lines": [665, 669], "excerpt": "Math.max(finalLimit * 5, 500)"}
+    },
+    {
+      "id": "gmax-05", "project": "gmax",
+      "text": "How do we filter searches to a path prefix?",
+      "expectedPath": "src/lib/search/searcher.ts",
+      "support": {"lines": [109, 118], "excerpt": "pathStartsWith(normalizePath(pathPrefix))"}
+    },
+    {
+      "id": "gmax-06", "project": "gmax",
+      "text": "How do we apply ColBERT rerank scoring to candidates?",
+      "expectedPath": "src/lib/workers/orchestrator.ts",
+      "support": {"lines": [521, 528], "excerpt": "return rerankColbert(input, this.generation.colbertModel);"}
+    },
+    {
+      "id": "gmax-07", "project": "gmax",
+      "text": "ColBERT maxSim scoring implementation",
+      "expectedPath": "src/lib/workers/colbert-math.ts",
+      "support": {"lines": [89, 106], "excerpt": "totalScore += maxDotProduct;"}
+    },
+    {
+      "id": "gmax-08", "project": "gmax",
+      "text": "Why are ONNX workers child processes instead of threads?",
+      "expectedPath": "src/lib/workers/pool.ts",
+      "support": {"lines": [1, 4], "excerpt": "to ensure the ONNX Runtime segfaults do not crash the main process."}
+    },
+    {
+      "id": "gmax-09", "project": "gmax",
+      "text": "How do we timeout and restart stuck worker tasks?",
+      "expectedPath": "src/lib/workers/pool.ts",
+      "support": {"lines": [919, 937], "excerpt": "this.retireWorker(worker, `timeout (${reason})`);"}
+    },
+    {
+      "id": "gmax-10", "project": "gmax",
+      "text": "Which script does the worker pool fork at runtime?",
+      "expectedPath": "src/lib/workers/pool.ts",
+      "support": {"lines": [202, 218], "excerpt": "const jsWorker = path.join(__dirname, \"process-child.js\");"}
+    }
+  ]
+}
