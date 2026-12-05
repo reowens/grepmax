@@ -70,9 +70,9 @@ and the fleet. This plan owns only the Gmax integration, not fleet repair.
 
 ### Worker acceptance matrix, December 5, 2026
 
-This is a local-record snapshot. The [platform roster](../../../../platform/scripts/worker-pool.tsv)
-defines requested lanes. The [Gmax task catalog](../../../../platform/scripts/lib/gmax-project.mjs)
-requires `typecheck` for `prepare` and `typecheck`, and `test` for `unit`,
+This snapshot uses the locally inspected platform worker roster and Gmax task
+catalog. The roster defines each machine's lanes. The catalog requires
+`typecheck` for `prepare` and `typecheck`, and `test` for `unit`,
 `compatibility`, `package` and `native-build`. Reachability, live admission and
 current prepared inputs were unverified during this snapshot. The rows are
 selection options or recorded limits. No acceptance campaign is queued.
@@ -92,9 +92,8 @@ The current dispatcher refuses enrolled or unconfirmed Linux Gmax routes, and
 the pool also refuses legacy SSH to an installed Linux Worker. The earlier P3
 receipt still covers its selected commit. A user-selected direct Mac checkout
 can run normal `pnpm typecheck` or a selected `pnpm test`, with its own evidence.
-That would leave named Mac worker acceptance open. Pool changes belong to the
-[platform worker plan](../../../../platform/docs/plans/machine-pool-workers.md)
-and [Mac plan](../../../../platform/docs/plans/machine-pool-mac.md).
+That would leave named Mac worker acceptance open. The locally inspected
+platform worker and Mac planning records document pool policy and ownership.
 
 ### Evidence required for a selected worker task
 
