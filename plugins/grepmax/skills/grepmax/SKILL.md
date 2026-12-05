@@ -74,6 +74,14 @@ Output: `file:line symbol [ROLE] — signature_hint` (one line per result). When
 
 All search flags: `--agent --plain -m <n> --per-file <n> --min-score <n> --root <dir> --file <name> --exclude <prefix> --lang <ext> --role <role> --symbol --imports --name <regex> -C <n> --compact --content --scores --skeleton --explain --history --context-for-llm --budget <tokens>`
 
+#### Reading compact results
+
+- Higher `s=` scores and lower `d=` distances rank better. Scores are normalized within each query. A score near 1.0 marks a top hit and gives no absolute confidence estimate.
+- `[DEFI]` means definition, `[ORCH]` orchestration, `[IMPL]` implementation, and `[DOCS]` documentation. `C:n` gives complexity.
+- `<-` marks a caller and `->` a callee. `(not indexed)` means the graph has no indexed definition for that symbol, as with some external or built-in calls.
+- `dep:` lists outbound file dependencies and `rev:` lists inbound dependencies. The count tallies symbol matches.
+- For test links, `direct` means the test calls the symbol, `N-hop` gives the call distance, and `via-import` means the test references the symbol without a resolved call. `test via=X,Y` lists caller symbols inside the test file, which may be helpers.
+
 #### When `--agent` isn't enough
 
 If you need more context than the one-line hint, use `--skeleton` instead:
