@@ -1,16 +1,6 @@
 import * as fs from "node:fs";
-import {
-  Binary,
-  Bool,
-  Field,
-  FixedSizeList,
-  Float32,
-  Float64,
-  Int32,
-  List,
-  Schema,
-  Utf8,
-} from "apache-arrow";
+import type { Schema as ArrowSchema } from "apache-arrow";
+
 import {
   CONFIG,
   DISK_CRITICAL_BYTES,
@@ -171,6 +161,21 @@ export function isMissingTableError(err: unknown): boolean {
   if (isLanceCorruptionError(err)) return false;
   return false;
 }
+
+// LanceDB checks Arrow Field identity with instanceof in addColumns. Match
+// its CommonJS entry point even when this file runs through an ESM loader.
+const {
+  Binary,
+  Bool,
+  Field,
+  FixedSizeList,
+  Float32,
+  Float64,
+  Int32,
+  List,
+  Schema,
+  Utf8,
+}: typeof import("apache-arrow") = require("apache-arrow");
 
 const TABLE_NAME = "chunks";
 
@@ -1093,7 +1098,7 @@ export class VectorDB {
     return fields;
   }
 
-  private buildSchema(): Schema {
+  private buildSchema(): ArrowSchema {
     return new Schema([
       new Field("id", new Utf8(), false),
       new Field("path", new Utf8(), false),
@@ -1177,12 +1182,12 @@ export class VectorDB {
         this.markWriteCommitted();
         log("db", `Added ${field.name} column to existing table`);
       } catch (err) {
-        // Lost a race with another writer that already added it, or a transient
-        // commit conflict — the next ensureTable() re-checks and no-ops.
-        debug(
-          "vectordb",
-          `evolveSchema ${field.name} skipped: ${(err as Error).message}`,
-        );
+        // A concurrent writer may have completed this addition. Otherwise
+        // propagate the failure instead of returning an incompatible table.
+        const schema = await table.schema();
+        if (!schema.fields.some((column) => column.name === field.name)) {
+          throw err;
+        }
       }
     }
   }
