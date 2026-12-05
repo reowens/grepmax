@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-11-10T05:11:53Z
-updated: 2026-12-05T15:37:26Z
+updated: 2026-12-05T16:02:10Z
 surfaces:
   - daemon
   - watcher
@@ -24,9 +24,9 @@ related_plans:
   - docs/plans/gmax-archived-doc-ranking.md
 related_docs:
 current_state: >
-  Phases 1–4 shipped in v0.26.114. P3 served that release and the Pro package was installed. Full installed watcher acceptance remains open.
+  Phases 1–4 shipped in v0.26.114. On December 5, the ready P3 daemon on v0.26.121 returned committed rows and exact content matches for all 16 eligible files in the two original Platform directories. Disposable fixtures, continuous 24-hour coverage and live Pro acceptance remain open.
 next_step: >
-  Use the installed build for the remaining watcher acceptance. Verify original paths, owned nested and ignore fixtures, and active-lease coverage. Confirm Pro daemon behavior separately.
+  Run the selected disposable P3 nested and ignore fixtures. Observe 24 hours of native Platform coverage after the final planned P3 restart and verify the live Pro daemon separately.
 ---
 
 # Gmax watcher correctness
@@ -86,14 +86,32 @@ CPU is not the issue: the watcher thread used about 0.9% of a core on 0.26.113.
 ## Phase 5: release and live check
 
 - [x] Phases 1–4 shipped in `v0.26.114`. P3 served that version on November 13 and the Pro package was installed. The P3 install is recorded in [catch-up throughput](gmax-catchup-throughput.md#installs-on-the-p3).
+- [x] On P3, verify that the files eligible for indexing in both original Platform directories are indexed and retrievable by content.
+- [ ] On P3, use disposable data to verify new nested folders, later edits in those folders, and native exclusion of gitignored directories.
+- [ ] After the final planned P3 restart, observe 24 continuous hours of native Platform attachment under an active lease and check for polling fallback.
 - [ ] Confirm live Pro daemon behavior on the selected installed version.
-- [ ] On the P3: the 2 unwatched folders' files are searchable, a new `mkdir -p` folder's files are indexed within the quiet window, gitignored folders are no longer watched, and the journal shows no poll-mode fall for 24 hours.
 
 ### P3 retained watcher evidence, December 5, 2026
 
 The journal query covered the prior 72 hours. Its retained service entries ran from December 3 at 19:14:42 PST through December 5 at 07:38:39 PST. Platform had one complete watch-to-unwatch interval within that evidence. PID 3150158 logged attachment on December 3 at 22:24:35 PST and removal when its last lease ended on December 4 at 02:21:40 PST. During those **3 h 57 min 05 s**, Platform completed 13 watcher batches with zero reported requeues. No poll-mode entry or re-subscription was logged during that interval. The previous process's attach record falls outside the retained journal, and that process logged two re-subscriptions. The December 5 socket read found the daemon ready on 0.26.121 with zero watched projects and zero leases. Count neither the unbracketed earlier activity nor later idle daemon uptime toward the 24-hour check.
 
-November 18 journal evidence separately records native watcher recovery and catch-up after new-folder re-subscriptions. The older November 19–20 production window sampled native Platform coverage for 5 h 45 min before a reboot stopped the observer. Those observations do not establish a continuous 24-hour watcher interval. Both original target directories still exist in the Platform checkout. This pass did not query their indexed content, create nested or ignored test files, or check the Pro daemon. The original-path, fixture, 24-hour coverage, and Pro live acceptance remain open. See the [production and watcher recovery records](gmax-catchup-throughput.md).
+November 18 journal evidence records native watcher recovery and catch-up after new-folder re-subscriptions. The November 19–20 production window sampled native Platform coverage for 5 h 45 min before a reboot stopped the observer. Both intervals stand on their own. See the [production and watcher recovery records](gmax-catchup-throughput.md).
+
+### P3 original Platform directories, December 5, 2026
+
+Read-only IPC between 08:00:17 and 08:00:18 PST reached the ready `0.26.121` daemon at `~/.gmax/daemon.sock` (PID 2976, resource generation 1, active service mode). The opening and closing `status` replies both showed zero watched projects, zero leases and one worker. Two `rows.locate` requests each constrained the search to one original directory, used exact file paths and `contentLike` matchers, and limited responses to two rows per matcher with only path and line bounds selected. The current Markdown headings and HTML titles were used as the literal queries. This establishes retrieval of committed content while Platform was unwatched. Hybrid ranking and live event delivery were outside this check.
+
+| Platform directory | Indexed paths and content matches | Excluded files |
+|---|---|---|
+| `docs/plans/assets/session-discipline-gates/stops-20261109` | 3 of 3 Markdown files. Each current first heading matched its expected file. For example, `Stops from hooks, guards, refusals, prompts and approval waits` returned `3-hooks.md`, lines 1–11. | `9e-sample-20261109.tsv` returned zero rows. `.tsv` is outside the index extension allowlist. |
+| `docs/plans/assets/marquee-live-menus/board-mockups/project` | 13 of 13 `.dc.html` files. Each current title matched its expected file. For example, `<title>Menu board, closed for the day</title>` returned `Closed.dc.html`, lines 1–13. | `canvas.json` returned zero rows for both the path and the `createdOnFiles` key. Platform's root `.gmaxignore` excludes `/docs/plans/assets/**/*.json`. |
+
+### Remaining watcher checks
+
+- **P3 nested directory.** In an approved local window, use the selected installed package with a new disposable checkout and isolated home and store. Begin with a native subscription and a completed startup scan. In one shell action run `mkdir -p nested/level-one/level-two` and immediately write a small Markdown file with a unique marker to the deepest directory. Log the final save, first dispatch, first committed marker result and watcher state. Check quiet-window eligibility after two quiet seconds, with the ten-second bound for repeated saves, and require the first new content to be retrievable before the five-minute re-subscription starts. Eligibility and durable publication have separate timestamps. Record the coalesced re-subscription, completed catch-up and restored native status. Change the deepest file after recovery, then confirm the new marker replaces the old one without a manual scan.
+- **P3 ignored directory.** Before attachment in the disposable checkout, create `scope/git-ignored/` and `scope/gmax-ignored/` with scoped rules `/git-ignored/` in `scope/.gitignore` and `/gmax-ignored/` in `scope/.gmaxignore`. Keep `scope/visible/` as the positive control. Record the attached policy fingerprint and literal count. Match the directory inodes and devices against the owned Linux watcher's inotify marks in `/proc/<pid>/fdinfo`. The visible directory must have a mark and both ignored directories must lack one. Write distinct Markdown markers in all three directories. Check that only the visible file enters the queue and returns a committed row. Compare watcher state before and after changing an ignore file inside an already excluded directory to confirm it does not trigger a re-subscription.
+- **P3 observation.** Start after the final planned release or maintenance restart, when the Platform journal reports attachment and the status reply for the same PID confirms a live lease, `watcherMode: "native"` and `watcherRecovery.exclusions.attached: true`. Capture the unit invocation and journal cursor, then retain the uninterrupted unit journal and timestamped read-only `ping` and `status` snapshots once per minute for a full 24 hours. Record lease coverage, detaches and re-subscriptions, polling transitions, overflow and recovery counters, and any observation gaps. A coverage interruption starts a new continuous interval after native reattachment. Keep shorter intervals with their actual endpoints. The restart time and lease window still need to be selected.
+- **Pro daemon.** On the Mac Pro, resolve the installed package version and use direct `ping` and `status` against its already-running local daemon. Record the serving version and PID, a root with an active lease, native mode, and attached exclusions. For the selected live check, use an authorized disposable checkout and isolated store with the same installed build on macOS. Before the disposable subscription attaches, put `/ignored/` in the disposable root's `.gitignore` and create that directory. Once the startup scan drains, create `nested/child/pro-watch.md` containing `pro-watch-original` and `ignored/pro-watch.md` containing `pro-watch-ignored`. Use `rows.locate` to confirm the original marker and zero rows for the ignored path. Save `pro-watch-updated` through an atomic rename over the visible file and confirm the updated marker replaces the original. Delete the visible file and confirm zero rows for its path. Retain status samples and the local FSEvents watcher log from attachment through drained queues, including any gaps or fallback. A model-free package harness run provides fixture evidence. Live acceptance requires observations from the serving daemon.
 
 ## Execution
 
