@@ -2,7 +2,7 @@
 type: plan
 status: partial
 created: 2026-10-29T13:06:23Z
-updated: 2026-12-05T15:40:42Z
+updated: 2026-12-05T16:05:59Z
 surfaces:
 modules:
   - src/lib/workers/orchestrator.ts
@@ -15,9 +15,9 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  Offline rank stability screened all 16 saved document probes. Pro MLX changed 4 dense, 8 pooled and 3 token-MaxSim top-1 results against P3. The Dell November control and the warm Pro MLX repeat were exact. The Dell Node 26.13.1 smoke succeeded. Production stays local.
+  The 94-file Gmax corpus and 32 source-checked labeled questions are pinned, with model identities, query capture format and the ranking decision rule. Query features and multi-file document vectors await a selected P3/Pro window. The private inputs for the separate 81-file Mac ColBERT indexing comparison are documented and unavailable in this Linux checkout. Production routes locally.
 next_step: >
-  Keep background indexing local. If Pro rollout remains a goal, freeze same-generation P3 query features and labeled answers across a representative multi-file corpus for a paired retrieval-quality comparison. Establish a warm local-worker baseline separately before claiming steady-state speed.
+  If Pro retrieval quality is selected, capture one fixed set of same-generation P3 query features and the three document-vector arms over the frozen 94-file corpus. Apply the recorded decision rule. Establish a warm local-worker baseline separately before comparing steady-state speed.
 summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements completed. Production routes locally."
 ---
 
@@ -62,6 +62,119 @@ Top-1 changes count probes out of 16. Shared top-3 and top-5 count candidate ove
 The screen ran on P3 from saved files without model inference or a service call. One file's document neighborhoods provide a diagnostic for mixed-host vector changes. User-query relevance remains open. Before considering offload, compare fixed, same-generation P3 query features against both candidate arms across a representative multi-file corpus with labeled answers. Capture per-query ranks, top-k losses and gains, and MRR at a fixed cutoff. A steady-state speed claim still requires a warm local-worker baseline. Production routes locally.
 
 Private P3 evidence is under `~/.local/state/gmax-remote-source/saved-rank-20261205-8fnhQzb6/`. The replay script and receipt record input hashes, source chunk ranges, every per-probe ranking and top-1 margin. SHA-256 of `rankings.json` is `111b0146495213b625d9f5d6b6376a5c9b82eb6a888eed615fae78f5646e096e`. The November Dell exact control and December 2 Node smoke retain their separate evidence above.
+
+### Pro retrieval-quality comparison preparation, December 5 UTC
+
+The [question and model manifest](assets/pro-embedding-query-quality-20261205/cases.json)
+contains 32 labeled Gmax searches with answers in 32 files. It includes 26
+natural-language code questions, two exact-symbol controls, and four
+documentation questions. Every answer span was read from the pinned
+`d6ba39063ea058a9046537ed34926e4ab4a15a09` source. The 94-file candidate
+corpus also includes related code and documentation that can compete with the
+labeled answers. The fixture SHA-256 is
+`19881958767e9a454e0f47470a50af01772762c910b718a260f7c6401e2c8b91`.
+Query features and multi-file document outputs are pending capture.
+
+#### Freeze the inputs before scoring
+
+1. Materialize the manifest's complete set of tracked TypeScript files and
+   additional paths from its Git commit in a disposable checkout. Hash the
+   concatenated UTF-8 lines sorted by path. Each line contains the
+   repository-relative path, a tab, lowercase SHA-256 of the Git blob bytes,
+   and a newline. Verify each answer span SHA-256 against the original
+   inclusive lines with their line terminators.
+2. Prepare all chunks once with the pinned Gmax chunker, grammar bytes and
+   normal prepared text, using one fixed logical root in embedded paths.
+   Freeze each row's stable ID, relative path, inclusive lines, chunk index,
+   anchor flag, exact embedded-text SHA-256 and ranking metadata. Before
+   inference, verify each answer span appears intact in at least one
+   non-anchor candidate row and record the matching IDs. Use the full row set
+   in every arm. Record identical batch boundaries, ordered text digests,
+   and request partitioning within the existing byte and row limits.
+3. Capture each exact query once on P3 with CPU Granite Small and ONNX ColBERT
+   using the pinned generation and normal query encoder. Preserve its
+   single-query dense preprocessing and the ColBERT query entry point with
+   the 32-token query expansion. Freeze `query-features.json` with
+   `schemaVersion`, `fixtureSha256`, `sourceCommit`,
+   `generationFingerprint`, and an ordered `queries` array. Each entry has
+   `id`, `querySha256` of the exact UTF-8 query, the encoder's `dense`,
+   `pooled_colbert_48d`, `colbert` and `colbertDim`, plus the exact
+   ColBERT `input_ids` and `attention_mask`. Check one entry per question,
+   finite values, 384 dense values, 48 pooled values, and 32 rows of 48 token
+   values with 32 integer IDs and 32 attended mask entries. Hash the complete
+   artifact after writing. Reuse the same bytes for every search arm.
+4. Check the exact ONNX weights including Granite's external data, tokenizer
+   and config files, and ColBERT skip list against the manifest. Check Pro
+   MLX's Granite revision and snapshot inventory digest using the existing
+   Pro MLX snapshot verifier. Record the actual source, lockfile, model
+   inventory and native runtime digests on each host. The generation
+   fingerprint establishes compatibility across backends. The file digests
+   establish the input bytes. The manifest values come from the saved P3
+   preparation and Pro readiness receipts under
+   `~/.local/state/gmax-remote-source/`.
+5. Collect P3 ONNX, Pro ONNX, and Pro MLX document vectors for the identical
+   chunk texts. All arms use ONNX ColBERT. Verify coverage, finite dense and
+   pooled vectors, exact document token ID sequence, valid scales and
+   signed-int8 lengths, and bind every output row to the frozen input ID.
+   Save the dense, pooled, packed token, scale and token-ID artifacts with
+   digests. Keep ranking metadata and lexical content fixed in disposable
+   tables. The earlier 16 saved document probes are an independent
+   diagnostic.
+
+#### Quality decision
+
+Use the same pinned Gmax `Searcher`, lexical index coverage and native
+scorer on P3 for all arms. Supply the saved encoder return values through
+the searcher's injectable worker and call the existing model-free
+`rerankColbert` when its normal policy activates. Use exact vector search,
+the normal automatic rerank policy, a limit of 10, a maximum of three hits
+per file, and the same disposable project scope with no seeds or extra
+filters. Record the resolved ranking knobs and verify matching lexical
+retrieval across the arms. The document vectors are the intended change.
+Record actual rerank activation and stage outcomes. Missing inputs, degraded
+searches or conflicting provenance leave the comparison incomplete.
+
+An answer earns the rank of the first returned non-anchor chunk whose exact
+relative path and inclusive range contain its frozen evidence span. A miss
+is recorded as null and scores zero reciprocal rank. Report rank per query,
+gains and losses at ranks 1, 3, 5 and 10, and mean reciprocal rank (MRR) at
+10 for the combined set and each case group. Retain the returned top-10 IDs
+and inspect every newly missed answer against the saved stage membership.
+
+The P3 baseline must retrieve at least 24 of 32 answers at rank 10 or
+better, including at least two of the four documentation answers. Below
+that floor the screen is inconclusive. Compare each Pro arm independently
+with P3. A candidate passes this screen only if it loses zero baseline
+top-10 hits and its MRR@10 falls by at most 0.02 overall and at most 0.05
+within either the code or documentation subset. Improvements elsewhere
+cannot offset a newly missed top-10 answer. This is a small within-repo
+screen. Retain local routing when the screen is incomplete or fails.
+A pass supports subsequent evaluation. Steady-state speed requires its own
+warm local-worker baseline and selected resource window.
+
+#### Separate 81-file Mac ColBERT indexing experiment
+
+The committed [Mac harness](../../scripts/colbert-eval/index-screen.cjs)
+expects `docs/measurements/colbert-backend-wave1-20261023/bundle-v4/sources.json`
+and its `sources/gmax/` tree. It uses the 81 entries marked `candidate` and
+checks the source-file hashes before execution. The historical
+[corrected bundle receipt](colbert-backend-evaluation.md#wave-2-independent-review)
+records SHA-256
+`67add9647140e2b4843d79e9b1153fab1b9079fc4a05561ca1d9c1ff454e100b`
+for its `result-manifest.json`.
+
+The run root recorded in the [Mac experiment notes](../../scripts/colbert-eval/MAC-SMOKE.md)
+is `docs/measurements/colbert-mac-smoke-20261023/`. Expected inputs include
+`venv/bin/python`, `requirements.lock`, `inputs.json`, `model/`,
+`index-models/`, `index-grammars/`, and `index-host.json`.
+The prior Mac record confirms preparation and a stopped attempt. The two
+private roots are absent from this Linux checkout and a bounded local
+lookup found no alternate copies. Present availability on the Mac remains
+unverified. The [ColBERT plan](colbert-backend-evaluation.md#current-disposition--deferredunselected)
+keeps the experiment deferred. It compares ONNX CPU with MPS ColBERT on
+released v0.26.96 indexing code, holding Granite CPU fixed. It has no
+completed warmup or timed indexing pass and supplies no result for the
+Pro Granite backend comparison above.
 
 ### Apple Silicon server comparison design
 
