@@ -2,7 +2,7 @@
 type: plan
 status: planned
 created: 2026-11-10T06:36:57Z
-updated: 2026-12-05T15:37:26Z
+updated: 2026-12-05T15:40:36Z
 surfaces:
   - search
   - mcp
@@ -33,9 +33,9 @@ related_plans:
 related_docs:
   - docs/known-limitations.md
 current_state: >
-  Phase 1 shipped in v0.26.114 and has accepted focused test evidence. Installed ranking receipts for the named pairs remain open. Phase 2 remains unimplemented.
+  Archive-folder ranking shipped in 0.26.114. The December 5 check on P3 0.26.121 confirmed archive demotion and history waivers on the current Platform index, with the historical code control retired.
 next_step: >
-  Check the existing installed build against the archived/successor pairs, history waiver and controls. Prepare Phase 2 frontmatter status separately before any live refresh.
+  Implement Phase 2 frontmatter status, the additive schema, and a restart-safe Markdown refresh against disposable fixtures. Phase 2 production migration and release are separate from the delivered folder ranking.
 ---
 
 # Gmax archived doc ranking
@@ -188,7 +188,7 @@ The waiver is recorded in search diagnostics as `historyRequested`, next to `doc
 
 - [x] Phase 1 (`14d030fd`) shipped with watcher correctness in `v0.26.114`. Use the existing installed release for the remaining ranking checks.
 - [ ] Phase 2 ships in a later release, with its own go.
-- [ ] The live after-ranks in Verification are recorded in this plan.
+- [x] Record the live P3 rankings, history controls and coverage limits.
 
 ## Verification
 
@@ -219,6 +219,21 @@ The waiver is recorded in search diagnostics as `historyRequested`, next to `doc
 - `--history` on P3 restores today's order.
 
 **Not scheduled:** a recall or MRR eval. One would load models through the eval runner, so it needs the owner's yes and is not part of this plan's checks.
+
+### P3 installed-build check, December 5, 2026
+
+At 07:39 PST, the existing P3 daemon reported ready on `0.26.121`. The Platform checkout was at `fe0b67fec8efdc666ac0da99d3a77ed22f11c0af`. Six direct Unix-socket searches used the existing Platform index and the documented docs scope, limits and per-file overrides. Every response reported native watcher mode, zero pending and failed files, and no warnings. The daemon PID and version matched before and after. These rankings describe the current indexed results. The pricing document changed since the November 9 baseline, including the revision in Platform commit `27d9a3dd47c`, so the historical reference to line 127 cannot identify the same chunk today.
+
+| Pair | Best successor rank and score | Best archived predecessor rank and score |
+| --- | --- | --- |
+| P1 pricing | 14 at 0.590286 | 33 at 0.355144 |
+| P2 Wallet access | 5 at 0.879920 | Outside the 20 returned rows |
+| P3 comms data model | 8 at 0.625878 | 15 at 0.520611 |
+| P3b messaging handoffs | 1 at 1.000000 | Outside the 20 returned rows |
+
+The best successor outranked the archived predecessor where both appeared. P2 and P3b confirmed the current document was present, with no direct score comparison for the omitted predecessors. All 26 archived rows returned by the four regular queries carried `docStatus: archived`, a factor of 0.5 and a boost of about 0.3. With explicit history on the same P3 query, the archived predecessor moved to rank 1 and the successor to rank 16. Adding “archived” to the P1 query placed the predecessor at ranks 1–3. Both history searches kept the archived status and reported a factor of 1 on every archived result.
+
+This check read structured status from IPC. The existing format tests cover the rendered label. Platform removed the legacy `seed-la-pilot.ts` code control in `6970ffff9b0`, so its live comparison was unavailable. The existing unit case covers code under an archive folder. Phase 2 remains open for frontmatter-based ranking and a targeted refresh.
 
 ## Fit with other plans
 
