@@ -1,8 +1,8 @@
 ---
 type: plan
-status: planned
+status: active
 created: 2026-11-10T06:36:57Z
-updated: 2026-12-05T15:40:36Z
+updated: 2026-12-05T16:11:32Z
 surfaces:
   - search
   - mcp
@@ -33,9 +33,9 @@ related_plans:
 related_docs:
   - docs/known-limitations.md
 current_state: >
-  Archive-folder ranking shipped in 0.26.114. The December 5 check on P3 0.26.121 confirmed archive demotion and history waivers on the current Platform index, with the historical code control retired.
+  Archive-folder ranking shipped in 0.26.114. Header-status source and a durable, targeted Markdown refresh are implemented. December 5 disposable checks passed for parsing, restart and row replacement. The legacy-table search and migration assertions remain unverified.
 next_step: >
-  Implement Phase 2 frontmatter status, the additive schema, and a restart-safe Markdown refresh against disposable fixtures. Phase 2 production migration and release are separate from the delivered folder ranking.
+  Confirm the corrected legacy-table and ranking fixture when a new focused invocation is approved. Production migration and release have a separate authorization.
 ---
 
 # Gmax archived doc ranking
@@ -172,17 +172,14 @@ The waiver is recorded in search diagnostics as `historyRequested`, next to `doc
 
 ## Phase 2: frontmatter status column
 
-- [ ] **Refresh mechanism (settled, checked first against the merged watcher module).** Catch-up calls `reconcileMetaEntry` (`src/lib/index/cache-coherence.ts:27-68`) on every indexable file before its mtime and hash skip (`src/lib/daemon/watcher-manager.ts:764-786`, then `:787-825`). A `MetaEntry` whose `hashVersion` is not current returns `reprocess` (`cache-coherence.ts:46-51`), and catch-up queues it with `forceReprocess: true` (`watcher-manager.ts:772-776`). The standalone path also treats such an entry as not cached (`src/lib/index/watcher-batch.ts:83-88`). The refresh uses that path:
-  - a one-shot step at daemon start, after `evolveSchema`, reads the frontmatter of each Markdown file in each project (6,404 head reads in <repo>) and marks the entries of the retired ones with a non-current `hashVersion` in `MetaCache` (`src/lib/store/meta-cache.ts:11-17`), then records that it ran so it runs once;
-  - the next catch-up reprocesses those files with no watcher-file edit.
-  - **Cost:** a forced reprocess turns off embedding reuse (`src/lib/index/batch-processor.ts:773-777`), so those files are re-embedded in full. Keeping reuse would need a new reconciliation action handled in `watcher-manager.ts`, a file `gmax-watcher-correctness.md` phase 1 rewrites; this plan does not take that route.
-- [ ] `VectorRecord` (`src/lib/store/types.ts:7-47`) and the table schema (`src/lib/store/vector-db.ts:1076-1141`) gain a nullable Utf8 `doc_status`. `evolveSchema` (`vector-db.ts:1152-1181`) adds list columns only today; it is extended to add this scalar column in place, with no full reindex.
-- [ ] The chunker reads `status` from the leading `---` block of each Markdown file once (next to `buildAnchorChunk`, `src/lib/index/chunker.ts:184-200`) and stores `archived`, `deprecated` or `outdated` on every chunk of the file, or null. Reuse copies embeddings only (`orchestrator.ts:379-449`), so every rewritten row carries the current status.
-- [ ] The searcher reads `doc_status` with the candidate columns. The archive factor applies when the path rule or `doc_status` holds, and `docStatus` reports the frontmatter value when present, so `[DEPRECATED]` and `[OUTDATED]` appear.
-- [ ] **Refresh scope:** reprocess only Markdown files whose frontmatter status is one of the 3 values: 1,158 files in <repo> today (1,093 archived, 34 deprecated, 31 outdated). All other rows read null, which correctly means no retired status. This is not a re-chunk of all 6,404 Markdown files.
-- [ ] **No `CHUNKER_VERSION` bump.** `src/config.ts:149-153` reserves a bump for changes that need a full reindex, and `gmax doctor` flags every project below it (`src/commands/doctor.ts:755`). The refresh completes the column without one.
-- [ ] **Store timing:** the schema change and the refresh both write to the live store. They run only after the regrowth record ends at 2026-11-11 16:00 UTC (`gmax-catchup-throughput.md:320`, step 7) and after `gmax-watcher-correctness.md` phase 1 lands. Table version, fragment count, live rows and deleted rows are recorded from `gmax status --json` before and after.
-- [ ] Tests: frontmatter parsing (quoted values, no frontmatter, `status:` in the body ignored), `evolveSchema` on a fixture table, the one-shot step marking only retired files and running once, and a `deprecated` doc outside an archive folder demoted and labelled.
+- [x] `VectorRecord` and the LanceDB table gain a nullable Utf8 `doc_status`. The schema evolution adds it in place. Read-only search can still project the older schema.
+- [x] Chunk preparation reads a top-level `status` from the leading delimiter block of each Markdown or MDX file. All rows, including anchors, carry `archived`, `deprecated`, `outdated`, or null. Stored-row retention compares that value so embedding reuse cannot keep a stale label when the header changes or clears.
+- [x] Candidate retrieval reads the status when the column exists. Header status takes precedence over the archive-folder label. The same demotion and history waiver apply to either source.
+- [x] The first daemon or standalone reconciliation of a project, or a direct incremental sync, refreshes its legacy Markdown rows after confirming the schema. It reads short file heads and falls back to a full contained read for an incomplete header. Markdown rows already written by the new code skip refresh.
+- [x] The project marker and per-file work commit together in LMDB. A restart before commit retries discovery. A restart after commit sees pending paths before the usual mtime and hash skips. A successful row replacement clears pending work. Active indexed files skip reprocessing. Previously indexed paths that are unavailable or excluded follow ordinary removal and retain the pending flag if re-included before removal commits.
+- [x] The targeted refresh retains the existing `CHUNKER_VERSION`. Forced reprocessing uses the existing catch-up path, which embeds each selected file again. The November 9 Platform inventory found 1,158 retired Markdown files out of 6,404. Production counts still need a new observation.
+- [ ] Complete the disposable legacy-table and ranking fixture. The December 5 focused invocation ran 211 tests across 10 files, with 210 passing. The passing cases include header and boundary parsing, a missing-column refusal, interruption before the metadata commit, reopening after commit, successful replacement, and setting and clearing status on reused chunks. The legacy-table case created an old-schema fixture but stopped before its search and evolution assertions because its synthetic query declared ColBERT width 0. The fixture now uses the configured width, with those assertions still unverified. The run used the installed LanceDB 0.41.0 SDK and disposable data. The batch's single focused invocation is spent.
+- [ ] Record table version, fragment count, live rows and deleted rows from `gmax status --json` before and after separately approved production migration. No production schema evolution, refresh, restart, or release ran for this assignment.
 
 ## Phase 3: release and live check
 
@@ -254,3 +251,9 @@ This check read structured status from IPC. The existing format tests cover the 
 - **Phase 2:** 1 agent, after the regrowth record ends and watcher phase 1 lands, under its own go.
 - **Phase 3:** the main session, inside the watcher plan's phase 5 release.
 - **Proposed total:** 3 agents (2 for Phase 1, 1 for Phase 2). None is started by this plan.
+
+## Version History
+
+- **2026-12-05T16:11:32Z** Status: partial → active — Source and disposable fixture work is recorded. The corrected legacy-table and ranking fixture and production migration remain open.
+- **2026-12-05T16:10:59Z** Status: in-session → partial.
+- **2026-12-05T15:58:54Z** Started (planned → in-session).

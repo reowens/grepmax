@@ -1,5 +1,5 @@
-import * as path from "node:path";
 import type { MetaEntry } from "../store/meta-cache";
+import { isMarkdownFile } from "../utils/file-utils";
 
 export const CURRENT_META_HASH_VERSION = 1;
 
@@ -9,9 +9,9 @@ type Reconciliation =
   | { action: "reprocess"; mustRewriteVectors: boolean };
 
 function usesLegacyMarkdownHash(filePath: string, entry: MetaEntry): boolean {
-  if (entry.hashVersion === CURRENT_META_HASH_VERSION) return false;
-  const extension = path.extname(filePath).toLowerCase();
-  return extension === ".md" || extension === ".mdx";
+  return (
+    entry.hashVersion !== CURRENT_META_HASH_VERSION && isMarkdownFile(filePath)
+  );
 }
 
 export function isMetaEntryCacheCurrent(
@@ -20,7 +20,8 @@ export function isMetaEntryCacheCurrent(
 ): entry is MetaEntry & { hashVersion: number; hasVectors: boolean } {
   return (
     entry?.hashVersion === CURRENT_META_HASH_VERSION &&
-    typeof entry.hasVectors === "boolean"
+    typeof entry.hasVectors === "boolean" &&
+    entry.docStatusRefresh !== "pending"
   );
 }
 
@@ -31,6 +32,10 @@ export function reconcileMetaEntry(
 ): Reconciliation {
   if (!entry) {
     return { action: "reprocess", mustRewriteVectors: vectorPresent };
+  }
+
+  if (entry.docStatusRefresh === "pending") {
+    return { action: "reprocess", mustRewriteVectors: true };
   }
 
   const explicitVectorState = typeof entry.hasVectors === "boolean";

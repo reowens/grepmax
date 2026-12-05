@@ -724,8 +724,9 @@ export class ProjectBatchProcessor {
           { records: taken.vectors, keptIds: taken.keptIds },
           taken.deletes,
         );
+        const replaced = new Set(taken.deletes);
         for (const [p, entry] of taken.meta) {
-          this.metaCache.put(p, entry);
+          this.metaCache.put(p, entry, replaced.has(p));
           completed.delete(p);
           batch.delete(p);
           markSucceeded(p);
@@ -785,18 +786,20 @@ export class ProjectBatchProcessor {
 
           const cached = this.metaCache.get(absPath);
           const forceReprocess = batchForceGenerations.has(absPath);
-          if (
-            !forceReprocess &&
-            isMetaEntryCacheCurrent(cached, absPath) &&
-            isFileCached(cached, stats)
-          ) {
+          const cacheCurrent = isMetaEntryCacheCurrent(cached, absPath);
+          if (!forceReprocess && cacheCurrent && isFileCached(cached, stats)) {
             completed.add(absPath);
             return;
           }
 
           // Fast path: if only mtime changed but size matches and we have a hash,
           // verify in-process instead of dispatching to a worker (~220ms saved).
-          if (!forceReprocess && cached?.hash && cached.size === stats.size) {
+          if (
+            !forceReprocess &&
+            cached?.docStatusRefresh !== "pending" &&
+            cached?.hash &&
+            cached.size === stats.size
+          ) {
             const snapshot = await readFileSnapshot(absPath, {
               projectRoot: this.projectRoot,
             });
@@ -906,7 +909,7 @@ export class ProjectBatchProcessor {
 
           if (
             !forceReprocess &&
-            isMetaEntryCacheCurrent(cached, absPath) &&
+            cacheCurrent &&
             cached.hash === result.hash &&
             cached.hasVectors === result.vectors.length > 0
           ) {
@@ -1096,8 +1099,9 @@ export class ProjectBatchProcessor {
       );
 
       // Update MetaCache
+      const replaced = new Set(deletes);
       for (const [p, entry] of metaUpdates) {
-        this.metaCache.put(p, entry);
+        this.metaCache.put(p, entry, replaced.has(p));
       }
       for (const p of authoritativeMetaDeletes) {
         this.metaCache.delete(p);

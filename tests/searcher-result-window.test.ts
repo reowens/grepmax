@@ -124,6 +124,7 @@ function makeTable(records: VectorRecord[]) {
     takeRowIds,
     version: async () => 1,
     checkout: async () => {},
+    schema: async () => ({ fields: [] }),
     close: () => {},
     store,
     read,

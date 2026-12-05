@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { CONFIG } from "../../config";
 import { getLanguageByExtension } from "../core/languages";
+import type { DocStatus } from "../store/types";
 import { GRAMMARS_DIR } from "./grammar-loader";
 
 // web-tree-sitter ships a CommonJS build
@@ -73,6 +74,7 @@ export type ChunkWithContext = Chunk & {
   chunkIndex?: number;
   isAnchor?: boolean;
   imports?: string[];
+  docStatus?: DocStatus | null;
 };
 
 export interface FileMetadata {

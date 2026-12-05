@@ -72,15 +72,10 @@ owns remaining work. No other plan or saved prompt was archived.
 | Doc | Status |
 |-----|--------|
 | [Future Sessions](future-sessions.md) | Active |
+| [Gmax archived doc ranking](plans/gmax-archived-doc-ranking.md) | Active |
 | [Catch-up throughput and daemon startup on the P3](plans/gmax-catchup-throughput.md) | Active |
 | [Gmax status](plans/gmax-delivery.md) | Active |
 | [Gmax watcher correctness](plans/gmax-watcher-correctness.md) | Active |
-
-## Planned
-
-| Doc | Status |
-|-----|--------|
-| [Gmax archived doc ranking](plans/gmax-archived-doc-ranking.md) | Planned |
 
 ## Reference
 

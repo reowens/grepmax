@@ -24,7 +24,7 @@ export function hasNullByte(buffer: Buffer, sampleLength = 1024): boolean {
 
 export async function readFileSnapshot(
   filePath: string,
-  options: { projectRoot?: string } = {},
+  options: { projectRoot?: string; maxBytes?: number } = {},
 ): Promise<{ buffer: Buffer; mtimeMs: number; size: number }> {
   const resolved = options.projectRoot
     ? resolveContainedPath(options.projectRoot, filePath, {
@@ -42,14 +42,15 @@ export async function readFileSnapshot(
       throw new Error("File exceeds maximum allowed size");
     }
     const size = before.size;
-    const buffer = size > 0 ? Buffer.allocUnsafe(size) : Buffer.alloc(0);
-    if (size > 0) {
+    const bytesToRead = Math.min(size, options.maxBytes ?? size);
+    const buffer = Buffer.allocUnsafe(bytesToRead);
+    if (bytesToRead > 0) {
       let offset = 0;
-      while (offset < size) {
+      while (offset < bytesToRead) {
         const { bytesRead } = await handle.read(
           buffer,
           offset,
-          size - offset,
+          bytesToRead - offset,
           offset,
         );
         if (bytesRead <= 0) {
@@ -158,6 +159,11 @@ export function isIndexableFile(filePath: string, size?: number): boolean {
 
 export function isIndexablePath(filePath: string): boolean {
   return isIndexableFile(filePath);
+}
+
+export function isMarkdownFile(filePath: string): boolean {
+  const extension = extname(filePath).toLowerCase();
+  return extension === ".md" || extension === ".mdx";
 }
 
 // Markers that only ever appear in a codegen banner. Any one of these, on its

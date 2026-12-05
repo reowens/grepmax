@@ -1678,6 +1678,7 @@ describe("ProjectBatchProcessor", () => {
     expect(metaCache.put).toHaveBeenCalledWith(
       filePath,
       expect.objectContaining({ hash: "hash" }),
+      true,
     );
     expect(metaCache.delete).not.toHaveBeenCalled();
   });

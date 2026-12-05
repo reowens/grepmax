@@ -1,12 +1,13 @@
 import type { Table } from "@lancedb/lancedb";
 import { CONFIG } from "../../config";
 import { configureAnnVectorQuery } from "../store/ann-config";
-import type {
-  ChunkType,
-  DocStatus,
-  SearchFilter,
-  SearchResponse,
-  VectorRecord,
+import {
+  type ChunkType,
+  type DocStatus,
+  isDocStatus,
+  type SearchFilter,
+  type SearchResponse,
+  type VectorRecord,
 } from "../store/types";
 import type { VectorDB } from "../store/vector-db";
 import {
@@ -612,6 +613,7 @@ export class Searcher {
         scopedToArchive,
     };
     const docStatusOf = (record: Partial<VectorRecord>): DocStatus | null => {
+      if (isDocStatus(record.doc_status)) return record.doc_status;
       const path = record.path || "";
       const root = containingRoot(path, archiveRoots);
       return root && isDocOrData(record) && hasArchiveSegment(path, root)
@@ -711,6 +713,10 @@ export class Searcher {
       // loaded), so pull it into the lightweight path when symbols were seeded.
       const needDefinedSymbols =
         pagerankEnabled || symbolQuery !== null || seedCtx.symbols.size > 0;
+      // Read-only stores can still be on the earlier schema.
+      const hasDocStatus = (await table.schema()).fields.some(
+        (field) => field.name === "doc_status",
+      );
       const LIGHTWEIGHT_COLUMNS = [
         "id",
         "_rowid",
@@ -728,6 +734,7 @@ export class Searcher {
         "parent_symbol",
         "referenced_symbols",
         "pooled_colbert_48d",
+        ...(hasDocStatus ? ["doc_status"] : []),
         ...(needDefinedSymbols ? ["defined_symbols"] : []),
       ];
       // _distance is auto-added by vectorSearch, _score by FTS — include each
