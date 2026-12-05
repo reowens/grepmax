@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-11-05T17:30:00Z
-updated: 2026-11-20T02:22:50Z
+updated: 2026-12-05T00:51:27Z
 surfaces:
   - daemon
   - watcher
@@ -27,9 +27,9 @@ related_plans:
   - docs/plans/gmax-watcher-correctness.md
   - docs/plans/gmax-archived-doc-ranking.md
 current_state: >
-  The P3 runs 0.26.118. The four November 18 performance changes shipped with qualified Linux x64 and Darwin arm64 helpers. Both monitored P3 projects returned search results after handover. The earlier 24-hour observation on 0.26.117 measured 52.9% row retention across platform edits (compaction step 5, item 12).
+  Watcher grace is live on P3 0.26.121. Requeue reason logging passed local regression checks and awaits release. The December 4 read-only resource check found no immediate resource issue.
 next_step: >
-  Design a bounded handoff that lets an in-flight watcher file finish before routine maintenance takes the write gate. Owner answers to Q2 and Q9 remain open.
+  At the next approved release and P3 handover, verify requeue labels during natural watcher activity. Owner answers to Q2 and Q9 remain open.
 summary: "Catch-up embeds 1 file per batch because the 2 s background window cuts every slow batch and the pool admits 1 background file at 2 CPUs; Q1 sets the CPU and search trade-off."
 ---
 
@@ -524,3 +524,9 @@ The next diagnostic is to record the reason for yielding or requeuing before cha
 Implemented the diagnostic in the watcher batch completion log. The existing summary now appends bounded reason counts when work is requeued, including maintenance pauses, grace expiration, live-edit yields, disk pressure, worker or backend failures, and file retries. Storage failures that prevent batch completion still use the existing error and backoff logs. Added assertions for the three maintenance and live-edit labels to the existing regression cases. On December 4, all three selected Vitest cases passed in one local invocation against `d748366e` (495 ms, 73 cases outside the filter). The batch summaries reported `maintenance-pause=1`, `maintenance-grace-expired=1`, and `live-edit-yield=9` in their respective fixtures. Production observation remains pending.
 
 On December 4 at 14:05 PST, a read-only socket ping confirmed P3 was ready on 0.26.121. The release tag still has the old batch summary and no local release tag contains `d748366e`. The journal therefore cannot verify the new labels on P3. The three passing local cases complete the selected verification. Production verification requires a release containing the diagnostic and a P3 handover.
+
+### P3 resource check, December 4, 2026 PST
+
+At about 14:07 PST, Gmax 0.26.121 was ready with one worker and disk pressure reported as OK. The service cgroup held 1.77 GiB of memory and zero swap. Over 10 seconds it used 1.328 CPU-seconds (0.13 cores on average), with zero throttled periods. Processes present at both sample endpoints recorded no disk reads or writes in their per-PID counters. Service-wide I/O counters were unavailable, so this sample excludes short-lived processes and does not establish total service I/O.
+
+The prior two hours of service journal showed 24 successful version cleanups, no watcher batch completions, and no matching error, overflow, or grace-expiration messages. The Gmax checkout was indexed, with zero active watch leases and zero watched projects service-wide at the status read. The latest bounded refresh completed with 73,814 rows awaiting search-index coverage and no recovery pending. These observations cover a quiet watcher period and provide no measurement of active indexing load.
