@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-10-10T06:45:25Z
-updated: 2026-11-19T02:54:44Z
+updated: 2026-12-05T15:36:44Z
 surfaces:
   - store
   - daemon
@@ -26,13 +26,31 @@ related_plans:
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  P3 received first and warm hybrid embedding responses from the M4 Pro. The warm MLX request completed in 0.353 seconds; dense output differs from P3.
+  P3 was ready on 0.26.121. The watcher requeue labels passed local checks and await release. The December 5 execution order records all remaining work and its decision points.
 next_step: >
-  Keep indexing local pending retrieval-quality evidence. The remote embedding plan records the completed Mac and Dell experiments.
+  Use the December 5 execution order and saved orchestration prompts. Reuse existing checks, finish the selected shipping source, then run one release and P3 handover.
 summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Production indexing stays local."
 ---
 
 # Gmax Delivery Plan
+
+## December 5 execution order
+
+The working baseline for this coordination pass is `aa098e06`. P3 was ready on `0.26.121` in the December 4 check. The watcher grace change shipped in `0.26.119`; the locally verified requeue labels at `d748366e` still await release. Watcher correctness and archive-folder ranking phase 1 both first shipped in `0.26.114`. Keep their installed verification distinct from new source work and reuse their existing test receipts.
+
+| Work | Owner brief | Completion |
+|---|---|---|
+| Release and watcher verification | `subagent-gmax-watcher-delivery` | One release owner batches selected shipping source, publishes once, hands over P3 and verifies the installed version. Record active watcher coverage and naturally occurring requeue labels. Check Pro runtime only within the selected host scope. |
+| Archived-document ranking | `subagent-gmax-ranking-delivery` | Check the archived/successor pairs on the installed build and record scope controls. Specify phase 2 frontmatter schema and targeted refresh separately before a live migration. |
+| Remote embedding and ColBERT | `subagent-gmax-embedding-delivery` | Reuse saved P3 and Pro responses for a bounded rank-stability screen. Real retrieval relevance needs frozen query features and a labeled candidate corpus. Keep the old ColBERT complete-indexing retry separate from saved-output analysis. |
+| P3 container | `subagent-gmax-container-delivery` | Decide whether to distribute the verified historical prototype or qualify a current image. Record the exact destination and artifact digest for any transfer. Live cutover has separate host requirements. |
+| Session-start hint and worker readiness | `subagent-gmax-hint-worker-delivery` | Fill the result-notation gap in the skill and reconcile the already-trimmed hook. Worker readiness checks are already accepted and apply to selected jobs. |
+| IVF-flat and throughput decisions | `subagent-gmax-ivf-throughput` | Prepare a disposable-only comparison using frozen inputs and document quality, latency, and storage costs. Settle worker quota behavior and path portability separately from ANN. |
+
+Run the independent source, evidence and planning lanes in parallel. Assign a single release owner after selected shipping changes and their focused checks are complete. Ranking phase 1 checks can use the already-installed release. Schedule bounded experiments and live service operations so the same host does not serve as a competing workload. Capture each lane’s source, evidence and remaining limits in its owning plan.
+
+Use `resume-gmax-backlog-orchestration` for the current handoff. The individual prompts are local Runlist records. Existing prompts retain the context of their original sessions.
+
 
 ## Dependency versions: every dependency at its latest release
 
