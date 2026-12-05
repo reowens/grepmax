@@ -50,6 +50,21 @@ The startup help source passed its selected test. Release and installed plugin r
 
 The coordinator prompt is `resume-gmax-backlog-orchestration`. Its six linked briefs contain evidence paths and checks. One owner handles the release and P3 install once all code selected for that release is ready.
 
+### Agent readiness review, December 5
+
+Use six GPT-6.2-Sol agents on high reasoning when the work is assigned. The earlier ranking and watcher agents were interrupted. Start their assignments from committed evidence. The following instructions update the December 5 handoff briefs.
+
+| Owner | First assignment | What must happen before completion |
+|---|---|---|
+| Document search | Implement the header-status feature on disposable data. Cover old tables, setting and clearing a status, and restart during the refresh. Include status in the stored-row comparison so a status-only edit updates every affected row. | Record fixture results before scheduling a release that changes the live store. Only mark a project refreshed after its work is durably recorded. |
+| File watching | Check the two original folders on the installed P3 build. Specify the disposable nested and ignored folder checks and the exact Pro check. | Schedule the continuous 24-hour observation after the last planned P3 restart. Record attachment, fallback events and gaps. The earlier 3 h 57 min interval stands on its own. |
+| Release | Prepare the exact source and package list for the tested requeue logs and startup help, including the release toolchain change. The existing ranking plan places the header-status change in a later release. Confirm the selected batch before tagging. | One owner publishes, verifies package identity, installs on P3, checks the running version, and refreshes the installed plugin. Record a natural requeue with its reason when one occurs. |
+| Container and workers | List each outstanding worker check by machine, task and expected artifact. Reuse the P3 and Dell receipts. Record which Mac workers are available. | Select the image version and private destination before transfer. The qualified read-only prototype is 0.26.110. A current image needs its own qualification. Production cutover, rollback and conditional GPU work have separate requirements in the container plan. |
+| Mac embedding | Prepare real search questions with labeled answers across multiple files and fixed query features for the same model version. Establish a quality decision rule before measuring. Locate the prepared Mac inputs for the separate 81-file indexing comparison. | Run comparisons only with the inputs, host and resource window selected. Report ranking changes and indexing time separately. A warm P3 baseline is needed for a steady-state speed comparison. |
+| Search speed | Prepare the disposable-only comparison tool and its 20-question input list for 35 paired searches. Validate paths, filters, expected answers and model version against the snapshot. | A consistent writable copy of the shared table, fixed vectors and a selected resource window are needed before running the comparison. Record latency, missed answers, index coverage and disk cost under the existing plan's decision rules. |
+
+The coordinator owns the two open policy decisions about worker limits and embedded file paths. Neither decision blocks source preparation. Keep heavy P3 measurements and release handover in separate windows. The focused test allowance is shared across the selected batch. Record unverified cases explicitly and keep each plan open until its remaining work is finished.
+
 ## Dependency versions: every dependency at its latest release
 
 Owner ruling: gmax uses the latest version of each dependency, and no fix is
