@@ -89,6 +89,12 @@ CPU is not the issue: the watcher thread used about 0.9% of a core on 0.26.113.
 - [ ] Confirm live Pro daemon behavior on the selected installed version.
 - [ ] On the P3: the 2 unwatched folders' files are searchable, a new `mkdir -p` folder's files are indexed within the quiet window, gitignored folders are no longer watched, and the journal shows no poll-mode fall for 24 hours.
 
+### P3 retained watcher evidence, December 5, 2026
+
+The journal query covered the prior 72 hours. Its retained service entries ran from December 3 at 19:14:42 PST through December 5 at 07:38:39 PST. Platform had one complete watch-to-unwatch interval within that evidence. PID 3150158 logged attachment on December 3 at 22:24:35 PST and removal when its last lease ended on December 4 at 02:21:40 PST. During those **3 h 57 min 05 s**, Platform completed 13 watcher batches with zero reported requeues. No poll-mode entry or re-subscription was logged during that interval. The previous process's attach record falls outside the retained journal, and that process logged two re-subscriptions. The December 5 socket read found the daemon ready on 0.26.121 with zero watched projects and zero leases. Count neither the unbracketed earlier activity nor later idle daemon uptime toward the 24-hour check.
+
+November 18 journal evidence separately records native watcher recovery and catch-up after new-folder re-subscriptions. The older November 19–20 production window sampled native Platform coverage for 5 h 45 min before a reboot stopped the observer. Those observations do not establish a continuous 24-hour watcher interval. Both original target directories still exist in the Platform checkout. This pass did not query their indexed content, create nested or ignored test files, or check the Pro daemon. The original-path, fixture, 24-hour coverage, and Pro live acceptance remain open. See the [production and watcher recovery records](gmax-catchup-throughput.md).
+
 ## Execution
 
 Phases 1 to 4 edit the same files, so they run 1 at a time: 1 agent per phase, 4 in all, each checked by the main session against its phase before the next starts. Phase 5 runs in the main session. The live store's second regrowth record (`gmax-catchup-throughput.md` step 7) runs to 2026-11-11 16:00 UTC; phase 5 checks that step before it restarts the daemon.
