@@ -112,7 +112,7 @@ The source is integrated locally, unreleased and not production-activated.
   request, offline cache, factory and P3/worker division of responsibility.
 - Source integration and commit map (private record)
   connects the protocol, sender, executor, model cache roots and worker adapters.
-  [Local worker tasks](gmax-local-workers.md) covers developer build/test/package
+  [Local worker tasks](../archived/gmax-local-workers.md) covers developer build/test/package
   tasks, not authorization for production embedding or a new inference budget.
 - [Linux operational guard procedure](../../CLAUDE.md#guarded-local-operational-commands)
   and revision 5 source/evidence (private record)
@@ -711,7 +711,7 @@ No new backend experiment, release, service or worker activation is queued.
 
 User selected planning on October 29, then selected source implementation. The
 source boundaries below are implemented locally; they are not activated-host evidence. The
-[delivery plan](gmax-delivery.md) owns shipped state; [local-worker integration](gmax-local-workers.md#source-checkpoint-and-limits)
+[delivery plan](gmax-delivery.md) owns shipped state; [local-worker integration](../archived/gmax-local-workers.md#source-checkpoint-and-limits)
 owns the existing named-machine transport. The separate cooling owner owns fan
 and power settings. No cooling, worker, model, service or client setting changes
 are part of this documentation batch.
@@ -746,7 +746,7 @@ roster and its pinned-host/authentication procedure remain authoritative.
 Implementation boundary in the separate Platform repository:
 
 - `scripts/worker-pool.tsv:40` lists `dell-win` enabled for named tasks;
-  [accepted Gmax Windows source/cache tasks](gmax-local-workers.md#short-windows-cache-and-selected-unit-acceptance)
+  [accepted Gmax Windows source/cache tasks](../archived/gmax-local-workers.md#short-windows-cache-and-selected-unit-acceptance)
   establish an existing route, not current idle capacity or inference readiness.
 - `scripts/gmax-worker.mjs:49-74` sends an exact frozen packet and fetches named,
   hashed artifacts with `allowFallback:false`; uncertain completion refuses.
