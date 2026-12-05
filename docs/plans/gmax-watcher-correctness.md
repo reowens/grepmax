@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-11-10T05:11:53Z
-updated: 2026-11-10T05:11:53Z
+updated: 2026-12-05T15:37:26Z
 surfaces:
   - daemon
   - watcher
@@ -23,8 +23,10 @@ related_plans:
   - docs/plans/gmax-catchup-throughput.md
   - docs/plans/gmax-archived-doc-ranking.md
 related_docs:
-current_state: "The P3 runs gmax 0.26.113 under gmax.service. Its journal since 2026-11-09 16:31 PST shows 0 poll-mode falls and 0 re-watch loops, but folders created after the subscribe get no watch (2 folders, 16 files missing from the index), Linux inotify overflow is dropped without a signal, and the subscription keeps its own ignore list (33,091 watches, 356 of them in gitignored folders)."
-next_step: "Phase 5: after the regrowth record ends 2026-11-11 16:00 UTC, release, install on the P3 and the Pro, and run the live checks."
+current_state: >
+  Phases 1–4 shipped in v0.26.114. P3 served that release and the Pro package was installed. Full installed watcher acceptance remains open.
+next_step: >
+  Use the installed build for the remaining watcher acceptance. Verify original paths, owned nested and ignore fixtures, and active-lease coverage. Confirm Pro daemon behavior separately.
 ---
 
 # Gmax watcher correctness
@@ -83,7 +85,8 @@ CPU is not the issue: the watcher thread used about 0.9% of a core on 0.26.113.
 
 ## Phase 5: release and live check
 
-- [ ] Release through `release.yml` and install on the P3 and the Pro (`scripts/postrelease.sh --install`).
+- [x] Phases 1–4 shipped in `v0.26.114`. P3 served that version on November 13 and the Pro package was installed. The P3 install is recorded in [catch-up throughput](gmax-catchup-throughput.md#installs-on-the-p3).
+- [ ] Confirm live Pro daemon behavior on the selected installed version.
 - [ ] On the P3: the 2 unwatched folders' files are searchable, a new `mkdir -p` folder's files are indexed within the quiet window, gitignored folders are no longer watched, and the journal shows no poll-mode fall for 24 hours.
 
 ## Execution

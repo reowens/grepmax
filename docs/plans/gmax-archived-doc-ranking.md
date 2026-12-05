@@ -2,7 +2,7 @@
 type: plan
 status: planned
 created: 2026-11-10T06:36:57Z
-updated: 2026-11-10T06:36:57Z
+updated: 2026-12-05T15:37:26Z
 surfaces:
   - search
   - mcp
@@ -32,8 +32,10 @@ related_plans:
   - docs/plans/gmax-catchup-throughput.md
 related_docs:
   - docs/known-limitations.md
-current_state: "The ruling in gmax-delivery.md § Archived and superseded docs is not built. Every Markdown or /docs/ chunk takes the same 0.6 factor (src/lib/search/searcher.ts:427-439), so in <repo> 1,097 indexed docs under an archive or archived folder compete as equals with current docs. On 0.26.113, re-run 2026-11-09, the current comms.md sits at score rank 15 of 38 behind its deprecated predecessor at rank 1. Proposed; no build started."
-next_step: "Phase 3: ship phase 1 in the gmax-watcher-correctness release and re-run the archived-versus-successor pairs on the installed build; phase 2 waits for the regrowth record to end and its own go."
+current_state: >
+  Phase 1 shipped in v0.26.114 and has accepted focused test evidence. Installed ranking receipts for the named pairs remain open. Phase 2 remains unimplemented.
+next_step: >
+  Check the existing installed build against the archived/successor pairs, history waiver and controls. Prepare Phase 2 frontmatter status separately before any live refresh.
 ---
 
 # Gmax archived doc ranking
@@ -184,9 +186,7 @@ The waiver is recorded in search diagnostics as `historyRequested`, next to `doc
 
 ## Phase 3: release and live check
 
-- [ ] Phase 1 ships in the same release as `gmax-watcher-correctness.md` phase 5 (`release.yml`, `scripts/postrelease.sh --install`), using that release's single daemon restart.
-  - `<gmax>/AGENTS.md:42-53` requires every change in the batch to be finished first, so the release waits for both plans.
-  - The restart is a model reload. It needs the owner's yes and comes after 2026-11-11 16:00 UTC.
+- [x] Phase 1 (`14d030fd`) shipped with watcher correctness in `v0.26.114`. Use the existing installed release for the remaining ranking checks.
 - [ ] Phase 2 ships in a later release, with its own go.
 - [ ] The live after-ranks in Verification are recorded in this plan.
 

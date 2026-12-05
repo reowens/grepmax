@@ -25,6 +25,8 @@ summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements comple
 
 ## Remote embedding stopping point
 
+The December 2 UTC Dell Node 26.13.1 handover returned one validated hybrid result and confirmed terminal cleanup. The request returned 384 dense dimensions, 48 pooled dimensions, and 25 ColBERT tokens. That check had no paired local output. The November timing and parity comparison below remains the evidence for the local-routing decision. The run and launcher repair are recorded in the Platform dependency refresh plan.
+
 ### M4 Pro reusable hybrid server results, November 19 UTC
 
 The private Apple Silicon server returned both first and warm hybrid results on the same process using MLX Granite Small on Metal and ONNX ColBERT on CPU. P3 received every row through the private tunnel. Four requests were submitted across two server windows; three complete responses reached P3. Production routes locally.
