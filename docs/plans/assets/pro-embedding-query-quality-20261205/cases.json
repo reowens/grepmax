@@ -1,0 +1,587 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "d6ba39063ea058a9046537ed34926e4ab4a15a09",
+  "corpus": {
+    "trackedTypeScriptUnder": [
+      "src/lib/daemon/",
+      "src/lib/index/",
+      "src/lib/search/",
+      "src/lib/store/",
+      "src/lib/workers/"
+    ],
+    "additionalPaths": [
+      "README.md",
+      "docs/cli-error-guidance.md",
+      "docs/embedding-layout-decision.md",
+      "docs/known-limitations.md",
+      "docs/remote-embedding-worker.md",
+      "docs/runbooks/p3-fts-catch-up.md",
+      "docs/search-degradation.md",
+      "src/config.ts",
+      "src/embedding-batch.ts"
+    ],
+    "fileCount": 94,
+    "orderedPathAndFileSha256": "3bae72bb10821d2d4279ec61415e055133a33718b1b2d695326d1c13ae249047"
+  },
+  "generation": {
+    "tier": "small",
+    "vectorDim": 384,
+    "onnxModel": "onnx-community/granite-embedding-small-english-r2-ONNX",
+    "mlxModel": "ibm-granite/granite-embedding-small-english-r2",
+    "colbertModel": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8",
+    "onnxProfile": "dense=model_quantized.onnx;colbert=1-per-call",
+    "fingerprint": "8e2958f019e85b3201906cbb2ae8dc35ef1d8bbc2787b0c8350ffe45c12717e4"
+  },
+  "colbertDim": 48,
+  "onnxArtifacts": [
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/config.json",
+      "bytes": 1526,
+      "sha256": "1a1710c20911da8c96179716bf44058e54cca6fa7952cce77be83ef05edae3ee"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/tokenizer.json",
+      "bytes": 2128614,
+      "sha256": "feeb83348dcb033bc6b9d2e1f7906ca9eb2d122845000c9416d894d7c2927149"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/tokenizer_config.json",
+      "bytes": 20839,
+      "sha256": "ce06781b38bb393db68c9e0709bddd31ef5d88f2c6fbb3fd9f369778fb85e451"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/onnx/model_quantized.onnx",
+      "bytes": 598902,
+      "sha256": "a3fad524afc3f060216a8ddbb1ac89c9b6498fba8995b5718bde879076a2e9ba"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/onnx/model_quantized.onnx_data",
+      "bytes": 51885568,
+      "sha256": "1f4cf47e4adec7f7ae09db03d071ba8667e07f9a4203142c7efa8d37fe453597"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/config.json",
+      "bytes": 1343,
+      "sha256": "69f36f1a2c14ed309d3f7f7197d7123153a3053c2f73c9387a9dd7e135b3761b"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/tokenizer.json",
+      "bytes": 3583588,
+      "sha256": "594291000b476c98ed600cbb1914ff128c79642a9433aac86213c7a5562d7c1a"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/tokenizer_config.json",
+      "bytes": 21177,
+      "sha256": "b90169fbc9d84d112cce181ca326b0a46515e155ff9987e04d2b55ec282c3798"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/skiplist.json",
+      "bytes": 120,
+      "sha256": "2dc13c564fbf6f9e4cd9229600da6f6a75a35da1768be25ae4a6654d4223bbd5"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/onnx/model_int8.onnx",
+      "bytes": 56371702,
+      "sha256": "bf220582767b501f17fc8a9b484f92f43c7756908ea87f7ac5053682be495ded"
+    }
+  ],
+  "proMlxDenseSnapshot": {
+    "revision": "2ab6fa8ea2d674564defd37171ae19079b864b33",
+    "snapshotDigest": "ead103a0cc80e4c3fe9f440a496a9bcf2181d0031230dae20bc58031926dc2f1"
+  },
+  "historicalReceipts": {
+    "preparedAssetsSha256": "7aa0e9c61e73617c459face68c5084a72fb135473dca5ad3078f783ed4f8bbb0",
+    "proMlxReadySha256": "785af5068261a95a3a61a45888762e4d082b4bac1d54e61da2decd2e466d4e78"
+  },
+  "queryFeatures": {
+    "state": "pending-capture",
+    "backend": "P3 CPU ONNX Granite and ColBERT",
+    "artifact": "query-features.json",
+    "denseDim": 384,
+    "colbertRows": 32,
+    "colbertDim": 48,
+    "encoding": "JSON UTF-8"
+  },
+  "cases": [
+    {
+      "id": "archive-root",
+      "group": "search",
+      "query": "Can a checkout under an archive folder on my disk accidentally mark every result as archived?",
+      "answer": "Only directory segments below the project root count. The file name and ancestors of the root are outside that check.",
+      "expected": [
+        {
+          "path": "src/lib/search/archive.ts",
+          "anchor": "hasArchiveSegment",
+          "startLine": 35,
+          "endLine": 39,
+          "spanSha256": "e5ef36b6ceeb78c6f9215e3f5206000c21b180e439ae717b190c3b5356fb9fb3"
+        }
+      ]
+    },
+    {
+      "id": "definition-boost",
+      "group": "search",
+      "query": "Why can a class definition outrank its own methods when I search for just the class name?",
+      "answer": "The score is multiplied for a row that defines the bare queried symbol.",
+      "expected": [
+        {
+          "path": "src/lib/search/searcher.ts",
+          "anchor": "Searcher.search",
+          "startLine": 1226,
+          "endLine": 1233,
+          "spanSha256": "a7c830f860c490789bb1d6259e8fba9bfc74f3592ac90a1a5331bb87c1cf6998"
+        }
+      ]
+    },
+    {
+      "id": "artifact-intent",
+      "group": "search",
+      "query": "When does a search mentioning a document actually ask for documentation results?",
+      "answer": "Documentation intent requires explicit documentation terms or contextual uses of guide and manual. Document alone is insufficient.",
+      "expected": [
+        {
+          "path": "src/lib/search/artifact-preference.ts",
+          "anchor": "artifactPreference",
+          "startLine": 15,
+          "endLine": 22,
+          "spanSha256": "a89488bf9f6f27a83c095f363e1d153b08622f3b142058c8d5ad1d4b96b3b157"
+        }
+      ]
+    },
+    {
+      "id": "seed-cutoff",
+      "group": "search",
+      "query": "What prevents a file I have open from boosting a result that was far down the retrieval lists?",
+      "answer": "Seed bonuses only apply within the configured ceiling on the best rank across retrievers.",
+      "expected": [
+        {
+          "path": "src/lib/search/seed-weight.ts",
+          "anchor": "seedBoost",
+          "startLine": 192,
+          "endLine": 197,
+          "spanSha256": "3ccf7f73a03f97dddb463db89d65947f1a09ef30368d8cb18258efb20e14288b"
+        }
+      ]
+    },
+    {
+      "id": "lexical-warning",
+      "group": "search",
+      "query": "How do we tell a failed keyword query apart from a missing full-text index in search warnings?",
+      "answer": "The warning chooses separate reasons using the recorded failure and missing-index state.",
+      "expected": [
+        {
+          "path": "src/lib/search/degradation.ts",
+          "anchor": "lexicalSearchWarning",
+          "startLine": 52,
+          "endLine": 57,
+          "spanSha256": "5f6071b0d557f7bac92b45b6e3fc9d3f15359ce082645b2fa21bd2111925926f"
+        }
+      ]
+    },
+    {
+      "id": "per-file-definition",
+      "group": "search",
+      "query": "validateMaxPerFile",
+      "answer": "The optional limit must be a positive safe integer when supplied.",
+      "expected": [
+        {
+          "path": "src/lib/search/per-file.ts",
+          "anchor": "validateMaxPerFile",
+          "startLine": 2,
+          "endLine": 6,
+          "spanSha256": "614ee2ac8e3093900c23a22c0d69539dcda530a81e6c2fdbce3841ea015e5fc9"
+        }
+      ]
+    },
+    {
+      "id": "shared-parse",
+      "group": "indexing",
+      "query": "How do chunk extraction and file skeleton generation avoid parsing the same file twice?",
+      "answer": "The initial chunking parse is borrowed for chunks and its tree is supplied to the skeletonizer.",
+      "expected": [
+        {
+          "path": "src/lib/index/prepared-chunks.ts",
+          "anchor": "chunkSourceWithSkeleton",
+          "startLine": 58,
+          "endLine": 65,
+          "spanSha256": "6aba778344b191b060712cf93ac0b9eb8123d45fd8fe0dcd9e93a6501169da64"
+        }
+      ]
+    },
+    {
+      "id": "reuse-text",
+      "group": "indexing",
+      "query": "What exactly is hashed to decide whether an unchanged chunk can reuse its embedding?",
+      "answer": "The key is SHA-256 of the exact prepared input text sent to the model.",
+      "expected": [
+        {
+          "path": "src/lib/index/embedding-reuse.ts",
+          "anchor": "embeddingReuseKey",
+          "startLine": 23,
+          "endLine": 26,
+          "spanSha256": "d5b9c804cbf98e21cc25f3c49c9281ad246e966fab1bf24852ffe8ad78853c36"
+        }
+      ]
+    },
+    {
+      "id": "replace-rows",
+      "group": "indexing",
+      "query": "When a file is reindexed, how are new and unchanged rows protected during deletion of old rows?",
+      "answer": "New rows are inserted first and the later delete excludes the inserted and retained IDs.",
+      "expected": [
+        {
+          "path": "src/lib/index/kept-rows.ts",
+          "anchor": "writeRows",
+          "startLine": 133,
+          "endLine": 138,
+          "spanSha256": "3293a46534944f5524e13a7b1ff844348c2daa265382a4643ef717d88e72aaa9"
+        }
+      ]
+    },
+    {
+      "id": "stale-generation",
+      "group": "indexing",
+      "query": "How does Gmax decide whether a project was built with an older embedding generation?",
+      "answer": "A stored fingerprint, or the resolved legacy fingerprint, is compared with the configured fingerprint.",
+      "expected": [
+        {
+          "path": "src/lib/index/embedding-generation.ts",
+          "anchor": "compareEmbeddingGeneration",
+          "startLine": 194,
+          "endLine": 200,
+          "spanSha256": "4a60e20e5a118cf97785ee6ff906b23889aa52efdfc382fd292dfc0de35f02f1"
+        }
+      ]
+    },
+    {
+      "id": "contextual-text",
+      "group": "indexing",
+      "query": "Do the text sent for embedding and the text prepared for display both include code breadcrumbs?",
+      "answer": "The embedding content is the assembled rich display text, including breadcrumbs.",
+      "expected": [
+        {
+          "path": "src/lib/index/chunker.ts",
+          "anchor": "formatChunkText",
+          "startLine": 183,
+          "endLine": 186,
+          "spanSha256": "9d5ee3a7dd3af5a87a59252c2ae22b931562bdb3968b449c53a30c758cc28751"
+        }
+      ]
+    },
+    {
+      "id": "missing-vector-rows",
+      "group": "indexing",
+      "query": "What does catch-up do when the metadata cache says a file has embeddings but the table has no rows for it?",
+      "answer": "A mismatch between recorded and present rows requires reprocessing with a vector rewrite.",
+      "expected": [
+        {
+          "path": "src/lib/index/cache-coherence.ts",
+          "anchor": "reconcileMetaEntry",
+          "startLine": 36,
+          "endLine": 42,
+          "spanSha256": "39946fefd96f7057aeb1f244f396bdfe465bb66d2d49545d4c551f269b57971d"
+        }
+      ]
+    },
+    {
+      "id": "ignore-change",
+      "group": "watching",
+      "query": "What does the native watcher fall back to if ignore rules keep changing during subscribe?",
+      "answer": "After the retry loop it subscribes using the built-in watcher ignore globs and records the wanted policy separately.",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-ignore.ts",
+          "anchor": "subscribeWithNativeExclusions",
+          "startLine": 225,
+          "endLine": 233,
+          "spanSha256": "ccc6a764bdce42267eaaca08cdaf6b4d6aae404cf6e4b3ba2538d9a38898f871"
+        }
+      ]
+    },
+    {
+      "id": "gap-during-scan",
+      "group": "watching",
+      "query": "Does a completed catch-up scan cover a watcher gap that happened after the scan started?",
+      "answer": "The completed scan advances coverage to the gap and terminal-error counts captured at scan start.",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-recovery.ts",
+          "anchor": "WatcherRecoveryTracker.finishScan",
+          "startLine": 77,
+          "endLine": 86,
+          "spanSha256": "42077e6c569348155c265228c73952e22cadb4724c89ef9b96b6d2eb05aa595e"
+        }
+      ]
+    },
+    {
+      "id": "watch-retry-cap",
+      "group": "watching",
+      "query": "Where is the upper limit on exponential delay for retrying a failed file event?",
+      "answer": "The per-path exponential backoff is limited to 30,000 milliseconds.",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-batch.ts",
+          "anchor": "computePathRetry",
+          "startLine": 161,
+          "endLine": 165,
+          "spanSha256": "9d83bca0350c9f97ccacf72a52ce186baf8a28118d68523fa645021e487f124c"
+        }
+      ]
+    },
+    {
+      "id": "dead-lease",
+      "group": "watching",
+      "query": "When does the daemon stop considering a client lease a reason to keep a project watched?",
+      "answer": "A lease is inactive if it expires or its recorded PID is no longer alive.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/watch-leases.ts",
+          "anchor": "WatchLeases.isLive",
+          "startLine": 99,
+          "endLine": 103,
+          "spanSha256": "c0772e5209bf1dc6a2fce9f903466c25aa7cc27e65ef5f472ea6730c39ed7df6"
+        }
+      ]
+    },
+    {
+      "id": "poll-exit",
+      "group": "watching",
+      "query": "What has to happen before the daemon can stop polling after reattaching FSEvents?",
+      "answer": "The subscription must get through one health window without a terminal failure.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/watcher-manager.ts",
+          "anchor": "WatcherManager.probePollModeRecovery",
+          "startLine": 692,
+          "endLine": 706,
+          "spanSha256": "27fa25fe98c4e03aa9c157b29388d45bcb072ddd23c503c70d6c49e3411c9103"
+        }
+      ]
+    },
+    {
+      "id": "paused-read",
+      "group": "watching",
+      "query": "Which requests can the daemon still handle while full service is paused?",
+      "answer": "The allowlist includes keyword search, specific row and graph reads, unwatch and LLM stop.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/paused-reads.ts",
+          "anchor": "isPausedRead",
+          "startLine": 29,
+          "endLine": 37,
+          "spanSha256": "f54833ba74c70a8d26f9d29dde8e7c6805688ace544934f80b27b7e394826954"
+        }
+      ]
+    },
+    {
+      "id": "reader-liveness",
+      "group": "storage",
+      "query": "When can an exclusive store operation remove a reader marker left behind by an old process?",
+      "answer": "A marker is removed for a dead owner or a reused PID. Other owners still block acquisition.",
+      "expected": [
+        {
+          "path": "src/lib/store/store-lease.ts",
+          "anchor": "StoreLease.liveReaders",
+          "startLine": 707,
+          "endLine": 712,
+          "spanSha256": "cc8f39e4b8f74c69232135a3330a40b0a695c92b36d558bb62b943d3e6d13454"
+        }
+      ]
+    },
+    {
+      "id": "fts-lease-order",
+      "group": "storage",
+      "query": "Does the FTS refresh try to take the exclusive store lease before preparing its helper runtime?",
+      "answer": "The exclusive lease is acquired before runtime setup so a live daemon causes an early refusal.",
+      "expected": [
+        {
+          "path": "src/lib/store/fts-refresh.ts",
+          "anchor": "refreshFtsStore",
+          "startLine": 293,
+          "endLine": 300,
+          "spanSha256": "d844bdaf26f8379afa2138076885a0b1922bd9b63a562b4e5129b59fd2e8b522"
+        }
+      ]
+    },
+    {
+      "id": "rollback-meta",
+      "group": "storage",
+      "query": "After rolling back damaged storage, how do we identify cache entries whose current vectors disappeared?",
+      "answer": "A cache entry promising vectors is marked when the table has no row with its cached path and hash.",
+      "expected": [
+        {
+          "path": "src/lib/store/torn-store.ts",
+          "anchor": "reconcileMetaWithTable",
+          "startLine": 495,
+          "endLine": 502,
+          "spanSha256": "a1a20e07d2f65ff790fd76c4a929a336c837cb845ec3ad95f8ea6b97f8852822"
+        }
+      ]
+    },
+    {
+      "id": "disk-admission",
+      "group": "storage",
+      "query": "What happens to a store write if free disk space is unknown at the point of admission?",
+      "answer": "The fresh disk check throws on a nonfinite reading and on space below the critical limit.",
+      "expected": [
+        {
+          "path": "src/lib/store/maintenance-policy.ts",
+          "anchor": "assertFreshDiskMutationAllowed",
+          "startLine": 49,
+          "endLine": 53,
+          "spanSha256": "31e2e84dc0195fee10c25097b9d52d23bf8d3092068b5617889af7592dd703e0"
+        }
+      ]
+    },
+    {
+      "id": "ann-default",
+      "group": "storage",
+      "query": "How does a vector query stay exact when approximate nearest-neighbor search is disabled?",
+      "answer": "The query bypasses the vector index when ANN is disabled and that API is available.",
+      "expected": [
+        {
+          "path": "src/lib/store/ann-config.ts",
+          "anchor": "configureAnnVectorQuery",
+          "startLine": 21,
+          "endLine": 25,
+          "spanSha256": "8bc0bf4c28a6f24553d749a0346064e9d59056f11499888ff5056705d32733f6"
+        }
+      ]
+    },
+    {
+      "id": "copied-prune-state",
+      "group": "storage",
+      "query": "Does a cleanup receipt still count as completed after copying the store to a different path?",
+      "answer": "A receipt whose store identity differs from the resolved path is read as uncertain.",
+      "expected": [
+        {
+          "path": "src/lib/store/prune-state.ts",
+          "anchor": "readPruneState",
+          "startLine": 57,
+          "endLine": 62,
+          "spanSha256": "a59d755a066a15b602296a69dabc4da8ff5cae00fe4311ea2c8f635f78d9c83b"
+        }
+      ]
+    },
+    {
+      "id": "packed-definition",
+      "group": "embedding",
+      "query": "preparePackedMaxSim",
+      "answer": "Packed scoring is prepared for supported query shapes and is optional for others.",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-packed.ts",
+          "anchor": "preparePackedMaxSim",
+          "startLine": 9,
+          "endLine": 17,
+          "spanSha256": "70780553af51a0158cfd3de80a4474867c32d421360a809b5d8dedcdfa66aefb"
+        }
+      ]
+    },
+    {
+      "id": "query-padding",
+      "group": "embedding",
+      "query": "Do ColBERT query expansion tokens get masked out by the attention mask?",
+      "answer": "Queries are padded with MASK tokens and the attention mask remains all ones.",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-tokenizer.ts",
+          "anchor": "ColBERTTokenizer.encodeQuery",
+          "startLine": 77,
+          "endLine": 88,
+          "spanSha256": "aba94b16039379e5dce80a551b76519cafa1e10f019a368cad1e8518dab0f97f"
+        }
+      ]
+    },
+    {
+      "id": "skip-tokens",
+      "group": "embedding",
+      "query": "At what point does ColBERT drop ignored document tokens when scoring a query?",
+      "answer": "Document vectors are filtered by token ID once before the packed or pairwise MaxSim calculation.",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-math.ts",
+          "anchor": "createMaxSimScorer",
+          "startLine": 76,
+          "endLine": 86,
+          "spanSha256": "9e10abe91ae0f1067050cbfc47acb0d3822a6b2ec14a00c3fef7e85a8061ddef"
+        }
+      ]
+    },
+    {
+      "id": "artifact-change",
+      "group": "embedding",
+      "query": "How does the remote embedding worker catch a prepared model file changing during verification?",
+      "answer": "It compares the read length and SHA-256 against the receipt and checks size and timestamps against the opened file.",
+      "expected": [
+        {
+          "path": "src/lib/workers/remote-embedding-artifacts.ts",
+          "anchor": "verifyTree",
+          "startLine": 300,
+          "endLine": 308,
+          "spanSha256": "19f91c8eee3a415f9d4defbe64e7eda8bd9c3866066499f2d38f8fa84dfba118"
+        }
+      ]
+    },
+    {
+      "id": "remote-custody",
+      "group": "documentation",
+      "query": "Which docs explain why a cancelled embedding job cannot just be submitted again while cleanup is unknown?",
+      "answer": "The client retains unknown custody, waits for terminal cleanup evidence and avoids duplicate submission.",
+      "expected": [
+        {
+          "path": "docs/remote-embedding-worker.md",
+          "anchor": "Fixed input, cache and execution ownership",
+          "startLine": 45,
+          "endLine": 48,
+          "spanSha256": "be868d6ee6b63cb66ebfcd6a512d13f767ede690245f1a4b104a2967c6aa3bb4"
+        }
+      ]
+    },
+    {
+      "id": "search-failure-guide",
+      "group": "documentation",
+      "query": "Where does the search documentation say what to check if query embeddings are unavailable?",
+      "answer": "Search fails in this case. The guidance points to configuration, status and restoring the configured backend.",
+      "expected": [
+        {
+          "path": "docs/search-degradation.md",
+          "anchor": "Query embeddings unavailable or failed",
+          "startLine": 14,
+          "endLine": 20,
+          "spanSha256": "634840f7298fd424d4c38654d18810b8ad6764d624d1e7c991699117334b2e14"
+        }
+      ]
+    },
+    {
+      "id": "fts-complete",
+      "group": "documentation",
+      "query": "Which runbook describes the exact signal that a bounded full-text catch-up is complete?",
+      "answer": "The exclusive after snapshot must report zero unindexed rows and the durable receipt must be completed.",
+      "expected": [
+        {
+          "path": "docs/runbooks/p3-fts-catch-up.md",
+          "anchor": "Completion and batch limits",
+          "startLine": 22,
+          "endLine": 25,
+          "spanSha256": "ea372018db6135a80862718cfa59aba0d207f3da2e7f95c94dfe78633b1a458f"
+        }
+      ]
+    },
+    {
+      "id": "cli-startup-guide",
+      "group": "documentation",
+      "query": "What does the CLI guide suggest if a command arrives while the daemon is still starting?",
+      "answer": "Wait for startup, check status and retry the original command.",
+      "expected": [
+        {
+          "path": "docs/cli-error-guidance.md",
+          "anchor": "Initializing / not ready",
+          "startLine": 10,
+          "endLine": 11,
+          "spanSha256": "2afd98b67d163cd9e51d19c4bdc90fd4fb950211b1fefb979ec3a0ca86001247"
+        }
+      ]
+    }
+  ]
+}
