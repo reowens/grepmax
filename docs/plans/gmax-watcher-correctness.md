@@ -86,7 +86,7 @@ CPU is not the issue: the watcher thread used about 0.9% of a core on 0.26.113.
 ## Phase 5: release and live check
 
 - [x] Phases 1–4 shipped in `v0.26.114`. P3 served that version on November 13 and the Pro package was installed. The P3 install is recorded in [catch-up throughput](gmax-catchup-throughput.md#installs-on-the-p3).
-- [x] On P3, verify that the files eligible for indexing in both original Platform directories are indexed and retrievable by content.
+- [x] On P3, verify that the files eligible for indexing in both original directories are indexed and retrievable by content.
 - [ ] On P3, use disposable data to verify new nested folders, later edits in those folders, and native exclusion of gitignored directories.
 - [ ] After the final planned P3 restart, observe 24 continuous hours of native Platform attachment under an active lease and check for polling fallback.
 - [ ] Confirm live Pro daemon behavior on the selected installed version.
@@ -97,14 +97,14 @@ The journal query covered the prior 72 hours. Its retained service entries ran f
 
 November 18 journal evidence records native watcher recovery and catch-up after new-folder re-subscriptions. The November 19–20 production window sampled native Platform coverage for 5 h 45 min before a reboot stopped the observer. Both intervals stand on their own. See the [production and watcher recovery records](gmax-catchup-throughput.md).
 
-### P3 original Platform directories, December 5, 2026
+### P3 original directories, December 5, 2026
 
-Read-only IPC between 08:00:17 and 08:00:18 PST reached the ready `0.26.121` daemon at `~/.gmax/daemon.sock` (PID 2976, resource generation 1, active service mode). The opening and closing `status` replies both showed zero watched projects, zero leases and one worker. Two `rows.locate` requests each constrained the search to one original directory, used exact file paths and `contentLike` matchers, and limited responses to two rows per matcher with only path and line bounds selected. The current Markdown headings and HTML titles were used as the literal queries. This establishes retrieval of committed content while Platform was unwatched. Hybrid ranking and live event delivery were outside this check.
+Read-only IPC between 08:00:17 and 08:00:18 PST reached the ready `0.26.121` daemon at `~/.gmax/daemon.sock` (PID 2976, resource generation 1, active service mode). The opening and closing `status` replies both showed zero watched projects, zero leases and one worker. Two `rows.locate` requests each constrained the search to one original directory, used exact file paths and `contentLike` matchers, and limited responses to two rows per matcher with only path and line bounds selected. The current Markdown headings and HTML titles were used as the literal queries. This establishes retrieval of committed content while the project was unwatched. Hybrid ranking and live event delivery were outside this check.
 
-| Platform directory | Indexed paths and content matches | Excluded files |
+| Directory | Indexed paths and content matches | Excluded files |
 |---|---|---|
-| `docs/plans/assets/session-discipline-gates/stops-20261109` | 3 of 3 Markdown files. Each current first heading matched its expected file. For example, `Stops from hooks, guards, refusals, prompts and approval waits` returned `3-hooks.md`, lines 1–11. | `9e-sample-20261109.tsv` returned zero rows. `.tsv` is outside the index extension allowlist. |
-| `docs/plans/assets/marquee-live-menus/board-mockups/project` | 13 of 13 `.dc.html` files. Each current title matched its expected file. For example, `<title>Menu board, closed for the day</title>` returned `Closed.dc.html`, lines 1–13. | `canvas.json` returned zero rows for both the path and the `createdOnFiles` key. Platform's root `.gmaxignore` excludes `/docs/plans/assets/**/*.json`. |
+| Markdown directory | 3 of 3 Markdown files. Each current first heading matched its expected file. | One TSV file returned zero rows. `.tsv` is outside the index extension allowlist. |
+| HTML mockup directory | 13 of 13 `.dc.html` files. Each current title matched its expected file. | One JSON file returned zero rows for its path and content probe. The checkout's root `.gmaxignore` excludes JSON files in its plan assets tree. |
 
 ### Remaining watcher checks
 
