@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-10-10T06:45:25Z
-updated: 2026-12-05T15:36:44Z
+updated: 2026-12-05T15:41:29Z
 surfaces:
   - store
   - daemon
@@ -21,37 +21,34 @@ related_plans:
   - docs/plans/gmax-archived-doc-ranking.md
   - docs/plans/gmax-watcher-correctness.md
   - docs/plans/colbert-backend-evaluation.md
-  - docs/plans/session-start-hint-trim.md
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  P3 was ready on 0.26.121. The watcher requeue labels passed local checks and await release. The December 5 list records the work still open.
+  The worker setup, startup help source, and shipped performance work are closed. Installed archive-folder ranking passed its live checks. The saved Mac embedding comparison is recorded and P3 continues to embed locally.
 next_step: >
-  Use the December 5 execution order and saved orchestration prompts. Reuse existing checks, finish the selected shipping source, then run one release and P3 handover.
+  Use the table at the top for the remaining work. Finish the document-status source and collect the outstanding watcher evidence. Release the verified logging and help changes in their selected batch.
 summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Production indexing stays local."
 ---
 
-# Gmax Delivery Plan
+# Gmax status
 
 ## December 5 execution order
 
-The local worker setup is closed. P3 and Dell checks passed for the selected tasks. Any new worker check belongs to the specific task that needs it. [Recorded checks](../archived/gmax-local-workers.md#current-use-and-next-task)
+The local worker setup is closed. P3 and Dell passed the checks selected for them. New worker checks belong to the task that needs them. [Recorded checks](../archived/gmax-local-workers.md#current-use-and-next-task)
 
-The working baseline for this coordination pass is `aa098e06`. P3 was ready on `0.26.121` in the December 4 check. The watcher grace change shipped in `0.26.119`; the locally verified requeue labels at `d748366e` still await release. Watcher correctness and archive-folder ranking phase 1 both first shipped in `0.26.114`. Keep their installed verification distinct from new source work and reuse their existing test receipts.
+| Work | What still needs to happen |
+|---|---|
+| Release the new watcher logs and startup help | The requeue reasons and the result-reading key passed their focused tests. Include both in the next selected release, confirm the installed version on P3, and look for the new reasons during normal watcher activity. |
+| Finish checking file watching | The code shipped in 0.26.114. P3's journal shows 3 hours 57 minutes of watching without a logged fallback. The full 24-hour check and the original-folder, ignore and Pro checks are still open. |
+| Improve archived-document ranking | Installed folder-based ranking passed the named examples and history checks. Reading status from document headers still needs code and a safe refresh for affected documents. |
+| Check remote embedding quality | The saved Mac and P3 outputs produced different rankings for some probes from one file. A rollout decision needs labeled real queries and a wider candidate set. The Dell handover already passed and P3 continues to embed locally. |
+| Decide about the container | The read-only CPU prototype works and the tested archive is retained. Choose whether to publish that archive or qualify a current image, and name the destination. |
+| Decide about ColBERT indexing | The remaining indexing timing needs the prepared Mac inputs and its own run. Keep the existing backend while that is open. |
+| Decide about two settings | Keep the current worker cap and warning unless startup should refuse excess configuration. Keep absolute paths in indexed text unless checkout portability warrants a new embedding generation. |
 
-| Work | Owner brief | Completion |
-|---|---|---|
-| Release and watcher verification | `subagent-gmax-watcher-delivery` | One release owner batches selected shipping source, publishes once, hands over P3 and verifies the installed version. Record active watcher coverage and naturally occurring requeue labels. Check Pro runtime only within the selected host scope. |
-| Archived-document ranking | `subagent-gmax-ranking-delivery` | Check the archived/successor pairs on the installed build and record scope controls. Specify phase 2 frontmatter schema and targeted refresh separately before a live migration. |
-| Remote embedding and ColBERT | `subagent-gmax-embedding-delivery` | Reuse saved P3 and Pro responses for a bounded rank-stability screen. Real retrieval relevance needs frozen query features and a labeled candidate corpus. Keep the old ColBERT complete-indexing retry separate from saved-output analysis. |
-| P3 container | `subagent-gmax-container-delivery` | Decide whether to distribute the verified historical prototype or qualify a current image. Record the exact destination and artifact digest for any transfer. Live cutover has separate host requirements. |
-| Session-start hint and worker readiness | `subagent-gmax-hint-worker-delivery` | Fill the result-notation gap in the skill and reconcile the already-trimmed hook. Worker readiness checks are already accepted and apply to selected jobs. |
-| IVF-flat and throughput decisions | `subagent-gmax-ivf-throughput` | Prepare a disposable-only comparison using frozen inputs and document quality, latency, and storage costs. Settle worker quota behavior and path portability separately from ANN. |
+The startup help source plan is closed. The next release still needs to include the change. The completed performance plan is also closed. Gmax keeps exact search, and a new IVF-flat comparison would need fresh inputs. [Performance results](../archived/gmax-performance-followups.md)
 
-Run the independent source, evidence and planning lanes in parallel. Assign a single release owner after selected shipping changes and their focused checks are complete. Ranking phase 1 checks can use the already-installed release. Schedule bounded experiments and live service operations so the same host does not serve as a competing workload. Capture each lane’s source, evidence and remaining limits in its owning plan.
-
-Use `resume-gmax-backlog-orchestration` for the current handoff. The individual prompts are local Runlist records. Existing prompts retain the context of their original sessions.
-
+The coordinator prompt is `resume-gmax-backlog-orchestration`. Its six linked briefs contain evidence paths and checks. One owner handles the release and P3 install once all code selected for that release is ready.
 
 ## Dependency versions: every dependency at its latest release
 
@@ -1845,7 +1842,7 @@ scoped into metadata as a reference document before its archive operation.
 
 Needs an explicit disposition or carry-forward before archival:
 
-- [Session-start hint trim](session-start-hint-trim.md): `queued-after`, updated
+- [Session-start hint trim](../archived/session-start-hint-trim.md): `queued-after`, updated
   October 24 (created October 22). Discovery commit `dbdb188` supersedes the old
   unconditional startup survey and removes its duplicated fallback, but the
   plan also requires moving the complete notation/role key into the skill.
@@ -4399,7 +4396,7 @@ A documentation reconciliation does not start the next task or transfer a claim.
 | ColBERT GPU/model evaluation | [Backend evaluation](colbert-backend-evaluation.md#recenter--paired-run-completed) and the recovered Pro handoff retain the paired timing, question screen and prepared complete-index comparison. The October 28 read-only registration recovery cleared the older reconnection prerequisite; no complete-index timing or production backend promotion is accepted. No experiment is queued by this reconciliation. |
 | Installed P3 | Platform host receipt (private record) records installed0.26.99 and verified service/cgroup limits. Its host plan retains thermal/indexing ownership. |
 | Worker enrollment | The host's developer-setup plan owns the current operator sequence. Pool admission and enrollment remain separate from Gmax source integration. |
-| Startup text | The restored private [startup-text plan](session-start-hint-trim.md) retains its historical scope. No startup-text change is selected; its old 0.26.96 dependency is historical. |
+| Startup text | The restored private [startup-text plan](../archived/session-start-hint-trim.md) retains its historical scope. No startup-text change is selected; its old 0.26.96 dependency is historical. |
 
 The [repository execution policy](../../CLAUDE.md#local-checks-and-remote-execution)
 and [verification budget](../../AGENTS.md#review-and-verification-budget) apply to
