@@ -2,7 +2,7 @@
 type: plan
 status: partial
 created: 2026-10-29T13:06:23Z
-updated: 2026-11-19T02:54:44Z
+updated: 2026-12-05T15:40:42Z
 surfaces:
 modules:
   - src/lib/workers/orchestrator.ts
@@ -15,9 +15,9 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  The M4 Pro delivered a warm 16-chunk MLX Granite and ONNX ColBERT response in 0.353 seconds. First and warm results matched each other. Dense output differs from P3. The Dell one-shot route remains slower than local.
+  Offline rank stability screened all 16 saved document probes. Pro MLX changed 4 dense, 8 pooled and 3 token-MaxSim top-1 results against P3. The Dell November control and the warm Pro MLX repeat were exact. The Dell Node 26.13.1 smoke succeeded. Production stays local.
 next_step: >
-  Keep background indexing local. Compare retrieval rankings using the saved Pro outputs before considering a rollout. A warm local-worker measurement would be needed for a steady-state speed claim.
+  Keep background indexing local. If Pro rollout remains a goal, freeze same-generation P3 query features and labeled answers across a representative multi-file corpus for a paired retrieval-quality comparison. Establish a warm local-worker baseline separately before claiming steady-state speed.
 summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements completed. Production routes locally."
 ---
 
@@ -44,6 +44,24 @@ All 5,871 token IDs matched P3. Every returned MLX field was identical between f
 The first ONNX window shut down before P3 finished reading its second response. The server now keeps the tunnel endpoint available until an authenticated completion acknowledgement after the client validates both responses. The MLX pair exercised this fix. Its warm latency is promising for repeated work. Startup cost, the missing ONNX warm result, and the fresh-process local reference limit comparisons.
 
 Private P3 evidence: `~/.local/state/gmax-remote-source/pro-server-16-1Vo9PQRc/{onnx,mlx}/` contains the request receipts, outputs, agreement reports and host guards. The MLX directory also has both request timings. `~/.local/state/gmax-remote-source/pro-host-9btXcgrn/` contains the scoped launch procedure and host cleanup proof. The two windows used the prepared Granite Small and ColBERT models, frozen Python environment, Mac arm64 runtime and original 16 source chunks identified below.
+
+### Saved-output rank stability, December 5 UTC
+
+Rank stability differed across hosts even when token IDs matched. The offline screen used the 16 saved P3 ONNX document embeddings as fixed probes, with the same 15 other chunks in each candidate arm. All 16 chunks came from `src/lib/index/chunker.ts` at `eb6b11bc`. Each saved batch matched the source text digest and P3 token IDs. The screen used dense and pooled cosine, and direct token MaxSim on saved signed bytes dequantized by `scale / 127` with the verified ColBERT skip list. MaxSim used document-token probes and direct sums of maximum dot products. Ties used original chunk index.
+
+| Candidate comparison | Dense top-1 changes / shared top-3 / shared top-5 | Pooled top-1 changes / shared top-3 / shared top-5 | Token MaxSim top-1 changes / shared top-3 / shared top-5 |
+| --- | ---: | ---: | ---: |
+| P3 to Dell, November pair | 0 / 48 / 80 | 0 / 48 / 80 | 0 / 48 / 80 |
+| P3 to Pro ONNX | 3 / 45 / 66 | 8 / 34 / 59 | 3 / 44 / 66 |
+| P3 to Pro MLX | 4 / 41 / 65 | 8 / 34 / 59 | 3 / 44 / 66 |
+| Pro ONNX to Pro MLX, P3 probes fixed | 4 / 42 / 75 | 0 / 48 / 80 | 0 / 48 / 80 |
+| Pro MLX first to warm, P3 probes fixed | 0 / 48 / 80 | 0 / 48 / 80 | 0 / 48 / 80 |
+
+Top-1 changes count probes out of 16. Shared top-3 and top-5 count candidate overlap summed across probes, with maxima of 48 and 80. The Pro ONNX and MLX runs had identical pooled and token vectors. Their differences against P3 are therefore shared across both Pro configurations. For the four dense top-1 changes from P3 to Pro MLX, the baseline winner's lead over the runner-up ranged from 0.000055 to 0.008085 cosine.
+
+The screen ran on P3 from saved files without model inference or a service call. One file's document neighborhoods provide a diagnostic for mixed-host vector changes. User-query relevance remains open. Before considering offload, compare fixed, same-generation P3 query features against both candidate arms across a representative multi-file corpus with labeled answers. Capture per-query ranks, top-k losses and gains, and MRR at a fixed cutoff. A steady-state speed claim still requires a warm local-worker baseline. Production routes locally.
+
+Private P3 evidence is under `~/.local/state/gmax-remote-source/saved-rank-20261205-8fnhQzb6/`. The replay script and receipt record input hashes, source chunk ranges, every per-probe ranking and top-1 margin. SHA-256 of `rankings.json` is `111b0146495213b625d9f5d6b6376a5c9b82eb6a888eed615fae78f5646e096e`. The November Dell exact control and December 2 Node smoke retain their separate evidence above.
 
 ### Apple Silicon server comparison design
 
