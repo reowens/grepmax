@@ -18,7 +18,6 @@ domain: Complete storage/query repair, session resource reduction, document-sear
 audience: internal
 parent_plan:
 related_plans:
-  - docs/plans/gmax-local-workers.md
   - docs/plans/gmax-archived-doc-ranking.md
   - docs/plans/gmax-watcher-correctness.md
   - docs/plans/colbert-backend-evaluation.md
@@ -26,7 +25,7 @@ related_plans:
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  P3 was ready on 0.26.121. The watcher requeue labels passed local checks and await release. The December 5 execution order records all remaining work and its decision points.
+  P3 was ready on 0.26.121. The watcher requeue labels passed local checks and await release. The December 5 list records the work still open.
 next_step: >
   Use the December 5 execution order and saved orchestration prompts. Reuse existing checks, finish the selected shipping source, then run one release and P3 handover.
 summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Production indexing stays local."
@@ -35,6 +34,8 @@ summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Productio
 # Gmax Delivery Plan
 
 ## December 5 execution order
+
+The local worker setup is closed. P3 and Dell checks passed for the selected tasks. Any new worker check belongs to the specific task that needs it. [Recorded checks](../archived/gmax-local-workers.md#current-use-and-next-task)
 
 The working baseline for this coordination pass is `aa098e06`. P3 was ready on `0.26.121` in the December 4 check. The watcher grace change shipped in `0.26.119`; the locally verified requeue labels at `d748366e` still await release. Watcher correctness and archive-folder ranking phase 1 both first shipped in `0.26.114`. Keep their installed verification distinct from new source work and reuse their existing test receipts.
 
@@ -1852,7 +1853,7 @@ Needs an explicit disposition or carry-forward before archival:
   full key. Do not call the entire old plan completed. Decide whether to retain
   or carry forward that requirement before closing it as superseded; no new
   implementation or verification is selected by this inventory.
-- [Local workers](gmax-local-workers.md): `partial`, updated October 27. Recorded
+- [Local workers](../archived/gmax-local-workers.md): `partial`, updated October 27. Recorded
   P3/Windows typechecks and one Windows unit invocation cover their selected
   routes, not wider task/native/runtime/package or named Mac acceptance. Its
   completion-scope section explicitly retains those gaps. Keep the partial
@@ -4394,7 +4395,7 @@ A documentation reconciliation does not start the next task or transfer a claim.
 | Workstream | Owner and current boundary |
 | --- | --- |
 | Publication | [0.26.99 is complete](#publication-02699-complete--october-27-2026): exact rebuild, accepted publication and matching public bytes via verify-only recovery. No republish is queued. |
-| Local development jobs | [Local workers](gmax-local-workers.md#current-use-and-next-task) owns the commands, accepted P3/Windows typechecks and selected Windows unit file. Windows uses the shorter profile cache. Other task coverage and named Mac pool use remain open. |
+| Local development jobs | [Local workers](../archived/gmax-local-workers.md#current-use-and-next-task) owns the commands, accepted P3/Windows typechecks and selected Windows unit file. Windows uses the shorter profile cache. Other task coverage and named Mac pool use remain open. |
 | ColBERT GPU/model evaluation | [Backend evaluation](colbert-backend-evaluation.md#recenter--paired-run-completed) and the recovered Pro handoff retain the paired timing, question screen and prepared complete-index comparison. The October 28 read-only registration recovery cleared the older reconnection prerequisite; no complete-index timing or production backend promotion is accepted. No experiment is queued by this reconciliation. |
 | Installed P3 | Platform host receipt (private record) records installed0.26.99 and verified service/cgroup limits. Its host plan retains thermal/indexing ownership. |
 | Worker enrollment | The host's developer-setup plan owns the current operator sequence. Pool admission and enrollment remain separate from Gmax source integration. |
@@ -4407,9 +4408,9 @@ another verification round, remote builder, installation or runtime restart.
 
 ## Local-worker source integration
 
-[Gmax on the local worker pool](gmax-local-workers.md) owns the developer entry,
+[Gmax on the local worker pool](../archived/gmax-local-workers.md) owns the developer entry,
 named tasks, frozen Gmax inputs and result/artifact handling through existing
-local transports. Its [current-use table](gmax-local-workers.md#current-use-and-next-task)
+local transports. Its [current-use table](../archived/gmax-local-workers.md#current-use-and-next-task)
 links accepted P3/Windows typechecks and the selected Windows unit file, and
 distinguishes unrun task coverage.
 Earlier source-only receipts are dated evidence, not blanket passes for later

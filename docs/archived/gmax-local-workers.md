@@ -1,8 +1,8 @@
 ---
 type: plan
-status: partial
+status: archived
 created: 2026-10-24T03:25:08Z
-updated: 2026-10-27
+updated: 2026-12-05T15:39:14Z
 surfaces:
   - development
   - workers
@@ -12,9 +12,9 @@ modules:
   - scripts/prepare-bounded-runtime.cjs
 domain: Run selected Gmax development jobs on the existing user-owned worker pool
 audience: internal
-parent_plan: docs/plans/gmax-delivery.md
+parent_plan: ../plans/gmax-delivery.md
 related_plans:
-  - docs/plans/gmax-delivery.md
+  - ../plans/gmax-delivery.md
 related_docs:
   - CLAUDE.md
 current_state: "P3/Windows typecheck routes and one Windows unit file are accepted on their recorded sources. A shorter Windows-only cache root resolved the selected Vitest startup failure: fresh preparation succeeded and all 3 cases passed in 1 invocation with normal setup and unchanged versions. Native and dependency-link cleanup confirmed; wider task/OS coverage remains open."
@@ -35,7 +35,7 @@ The source integration is built. [P3 typecheck](#p3-first-live-typecheck) and
 [Windows typecheck](#windows-typecheck-and-preparation-layout-repair) have
 accepted live evidence on their recorded sources. That evidence covers the
 selected tasks and machines, not the entire task catalog.
-The [delivery session map](gmax-delivery.md#session-ownership-and-current-direction)
+The [delivery session map](../plans/gmax-delivery.md#session-ownership-and-current-direction)
 keeps publication, separate backend evaluation and P3 runtime ownership distinct.
 This plan adds no release gate,
 CI workflow, scheduled run, benchmark, enrollment replacement or model backend.
@@ -81,7 +81,7 @@ Normal `vitest.config.mts`, `tests/setup.ts` and `tests/global-setup.ts` applied
 without a setup bypass, test-config change or version upgrade. Use the worker
 commands for the next selected development task; no additional test is queued.
 
-[Backend evaluation](colbert-backend-evaluation.md#recenter--paired-run-completed) and its recovered Pro handoff own the paired timing, question screen and prepared complete-index comparison. The October 28 registration recovery is recorded there; this worker catalog starts no retry, model load or production backend change. Current P3 runtime/indexing state remains with the delivery and host owners.
+[Backend evaluation](../plans/colbert-backend-evaluation.md#recenter--paired-run-completed) and its recovered Pro handoff own the paired timing, question screen and prepared complete-index comparison. The October 28 registration recovery is recorded there; this worker catalog starts no retry, model load or production backend change. Current P3 runtime/indexing state remains with the delivery and host owners.
 
 0.26.98 publication is complete. These worker helpers and their recorded live
 acceptance are later local development work excluded from that release branch;
@@ -158,12 +158,12 @@ the host's worker-pool plan owns placement and transport;
 the host's worker-machine plan owns machine-specific admission
 and installed repair. Their existing stops and
 holds remain in force. Reuse the roster; do not create a second machine registry.
-The [Gmax delivery plan](gmax-delivery.md) owns the release handoff and historical
+The [Gmax delivery plan](../plans/gmax-delivery.md) owns the release handoff and historical
 proof. The host's fleet-compute plan owns shared cache and broader
 scheduling work; this integration does not reopen it. These paths are relative
 to the enclosing host workspace, not this Gmax repository.
 
-The recovered [backend evaluation](colbert-backend-evaluation.md) retains the separate experiment evidence;
+The recovered [backend evaluation](../plans/colbert-backend-evaluation.md) retains the separate experiment evidence;
 the local-worker catalog does not select or run that experiment. The platform
 the host's session plan thermal-containment section owns the indexing pause. A
 selected worker job is not permission to resume indexing, restart its daemon or
@@ -463,6 +463,7 @@ Mac pool use and subsequent-readiness acceptance remain open, not queued.
 
 ## Version History
 
+- **2026-12-05T15:39:14Z** Archived — The selected P3 and Dell worker checks are complete and their receipts are retained. New worker coverage belongs to the task that needs it.
 - **2026-10-24T11:07:07Z** Status: in-session → partial — Shorter Windows cache prepared; same committed unit file passed all 3 cases in 1 native invocation with normal setup, unchanged versions and confirmed cleanup. No local fixture rerun or further checks queued.
 - **2026-10-24T10:57:33Z** Started (active → in-session).
 - **2026-10-24T10:57:33Z** Status: partial → active — User selected shorter Windows cache root, fresh preparation and one retry of the same unit file with normal setup, 0 agents.
