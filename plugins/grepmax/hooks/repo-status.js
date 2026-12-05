@@ -240,7 +240,7 @@ function formatRepoContext(status) {
     );
   if (status.cliHint)
     lines.push(
-      `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files.`,
+      `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation.`,
     );
   return lines.join("\n");
 }

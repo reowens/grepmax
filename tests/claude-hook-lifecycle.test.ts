@@ -459,6 +459,9 @@ describe("Claude semantic discovery guidance", () => {
     );
     expect(text).toContain("then Read the file:line pointers");
     expect(text).toContain("Use Grep for exact names");
+    expect(text).toContain(
+      "See the grepmax skill or gmax help-agent for result notation.",
+    );
     expect(text).toContain("does not register an MCP server");
     // Caveats that sent agents back to rg are gone.
     expect(text).not.toContain("freshness and embedding compatibility");
@@ -479,6 +482,7 @@ describe("Claude semantic discovery guidance", () => {
     expect(text).toContain("Current-repo search readiness is unverified");
     expect(text).not.toContain("This repo has a semantic index");
     expect(text).not.toContain("run gmax");
+    expect(text).not.toContain("gmax help-agent");
   });
 
   it("preserves not-registered and offline caveats", () => {
