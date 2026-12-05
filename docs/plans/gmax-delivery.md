@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-10-10T06:45:25Z
-updated: 2026-12-05T15:41:29Z
+updated: 2026-12-05T16:12:12Z
 surfaces:
   - store
   - daemon
@@ -24,9 +24,9 @@ related_plans:
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  Selected worker checks passed, startup help source passed its selected test, and the selected performance changes shipped. The remaining work in these three plans stays open. Installed archive-folder ranking passed its live checks. The saved Mac embedding comparison is recorded and P3 continues to embed locally.
+  December 5 assignments produced the release handoff, P3 original-folder evidence, Markdown header-status source, a worker acceptance matrix, a labeled Pro query set, and an IVF-flat comparison draft. Live migration, release, remaining watcher acceptance and performance measurements are open.
 next_step: >
-  Use the table at the top for the remaining work. Finish the document-status source and collect the outstanding watcher evidence. Release the verified logging and help changes in their selected batch.
+  Use the December 5 execution table to select the remaining work. Confirm the corrected legacy-table fixture in an approved run and keep the watcher release and P3 handover separate from live migration and performance measurements.
 summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Production indexing stays local."
 ---
 
@@ -34,21 +34,18 @@ summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Productio
 
 ## December 5 execution order
 
-P3 and Dell passed the selected worker checks. Broader runtime, package, and Mac worker coverage remains open. [Recorded checks](gmax-local-workers.md#current-use-and-next-task)
+| Work | December 5 result | What remains |
+|---|---|---|
+| Watcher logs and startup help release | The handoff in `9921d6eb` identifies the tested source and package files at pre-version baseline `d6ba3906`. Publication and installation are pending. | Select that release batch. One owner publishes it, verifies package identity, installs on P3, checks the running version, and refreshes the plugin. Record a natural requeue with its reason when available. [Release handoff](gmax-catchup-throughput.md) |
+| File watching | The installed P3 build returned all 16 original-folder cases in `f12d85da`. The separate 3 h 57 min journal interval remains its own observation. | Run the disposable nested and ignored folder checks and repeat the Pro check. Start the continuous 24-hour observation after the last planned P3 restart. [Watcher evidence](gmax-watcher-correctness.md) |
+| Archived-document ranking | `91f6bf78` implements header status and durable refresh. The focused disposable run passed 210 of 211 tests, including restart and status changes with reused embeddings. The corrected synthetic query still needs to reach the legacy-table search, migration, and ranking assertions. | Run that fixture when a new focused invocation is approved. Schedule production migration and release separately. [Ranking plan](gmax-archived-doc-ranking.md#phase-2-frontmatter-status-column) |
+| Container and workers | The matrix in `de8ab21b` records host and task coverage and the evidence needed for each remaining lane. The earlier P3 and Dell receipts retain their selected scope. | Select the worker, task and inputs for any further acceptance. Select the private destination and choose between the qualified 0.26.110 container and qualifying a current image. [Worker matrix](gmax-local-workers.md#current-use-and-next-task), [container plan](gmax-p3-container.md) |
+| Mac embedding | `10b9c7d5` freezes 32 labeled questions across 94 files and a quality decision rule. The Dell handover remains complete and P3 continues to embed locally. | Capture fixed same-model queries and results for the quality comparison. Locate the 81-file indexing inputs and obtain a warm P3 baseline in a separately selected timing window. [Embedding evaluation](gmax-remote-background-embedding.md), [indexing timing](colbert-backend-evaluation.md) |
+| Search speed | The disposable IVF-flat comparison draft contains 20 questions for 35 paired searches. Gmax continues to use exact search. | Supply a consistent writable snapshot and fixed vectors, validate paths and expected answers against that snapshot, and select a measurement window. Record latency, missed answers, index coverage, and disk cost. [Comparison plan](gmax-performance-followups.md#5-evaluate-lancedb-ivf-flat-for-search-latency) |
 
-| Work | What still needs to happen |
-|---|---|
-| Release the new watcher logs and startup help | The requeue reasons and the result-reading key passed their focused tests. Include both in the next selected release, confirm the installed version on P3, and look for the new reasons during normal watcher activity. |
-| Finish checking file watching | The code shipped in 0.26.114. P3's journal shows 3 hours 57 minutes of watching without a logged fallback. The full 24-hour check and the original-folder, ignore and Pro checks are still open. |
-| Improve archived-document ranking | Installed folder-based ranking passed the named examples and history checks. Reading status from document headers still needs code and a safe refresh for affected documents. |
-| Check remote embedding quality | The saved Mac and P3 outputs produced different rankings for some probes from one file. A rollout decision needs labeled real queries and a wider candidate set. The Dell handover already passed and P3 continues to embed locally. |
-| Decide about the container | The read-only CPU prototype works and the tested archive is retained. Choose whether to publish that archive or qualify a current image, and name the destination. |
-| Decide about ColBERT indexing | The remaining indexing timing needs the prepared Mac inputs and its own run. Keep the existing backend while that is open. |
-| Decide about two settings | Keep the current worker cap and warning unless startup should refuse excess configuration. Keep absolute paths in indexed text unless checkout portability warrants a new embedding generation. |
+The coordinator still owns the worker-cap and embedded-path decisions. Keep the current worker cap and warning pending a decision on refusing excess configuration. Keep absolute paths in indexed text pending a decision on a new embedding generation for checkout portability.
 
-The startup help source passed its selected test. Release and installed plugin refresh remain open. The previously selected performance changes shipped. The IVF-flat comparison remains unrun and needs a disposable snapshot and fixed queries. Gmax currently uses exact search. [Performance results](gmax-performance-followups.md)
-
-The coordinator prompt is `resume-gmax-backlog-orchestration`. Its six linked briefs contain evidence paths and checks. One owner handles the release and P3 install once all code selected for that release is ready.
+The coordinator prompt `resume-gmax-backlog-orchestration` links the six assignment briefs.
 
 ### Agent readiness review, December 5
 
