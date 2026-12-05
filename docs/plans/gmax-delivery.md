@@ -24,7 +24,7 @@ related_plans:
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  The worker setup, startup help source, and shipped performance work are closed. Installed archive-folder ranking passed its live checks. The saved Mac embedding comparison is recorded and P3 continues to embed locally.
+  Selected worker checks passed, startup help source passed its selected test, and the selected performance changes shipped. The remaining work in these three plans stays open. Installed archive-folder ranking passed its live checks. The saved Mac embedding comparison is recorded and P3 continues to embed locally.
 next_step: >
   Use the table at the top for the remaining work. Finish the document-status source and collect the outstanding watcher evidence. Release the verified logging and help changes in their selected batch.
 summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Production indexing stays local."
@@ -34,7 +34,7 @@ summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Productio
 
 ## December 5 execution order
 
-The local worker setup is closed. P3 and Dell passed the checks selected for them. New worker checks belong to the task that needs them. [Recorded checks](../archived/gmax-local-workers.md#current-use-and-next-task)
+P3 and Dell passed the selected worker checks. Broader runtime, package, and Mac worker coverage remains open. [Recorded checks](gmax-local-workers.md#current-use-and-next-task)
 
 | Work | What still needs to happen |
 |---|---|
@@ -46,7 +46,7 @@ The local worker setup is closed. P3 and Dell passed the checks selected for the
 | Decide about ColBERT indexing | The remaining indexing timing needs the prepared Mac inputs and its own run. Keep the existing backend while that is open. |
 | Decide about two settings | Keep the current worker cap and warning unless startup should refuse excess configuration. Keep absolute paths in indexed text unless checkout portability warrants a new embedding generation. |
 
-The startup help source plan is closed. The next release still needs to include the change. The completed performance plan is also closed. Gmax keeps exact search, and a new IVF-flat comparison would need fresh inputs. [Performance results](../archived/gmax-performance-followups.md)
+The startup help source passed its selected test. Release and installed plugin refresh remain open. The previously selected performance changes shipped. The IVF-flat comparison remains unrun and needs a disposable snapshot and fixed queries. Gmax currently uses exact search. [Performance results](gmax-performance-followups.md)
 
 The coordinator prompt is `resume-gmax-backlog-orchestration`. Its six linked briefs contain evidence paths and checks. One owner handles the release and P3 install once all code selected for that release is ready.
 
@@ -1842,7 +1842,7 @@ scoped into metadata as a reference document before its archive operation.
 
 Needs an explicit disposition or carry-forward before archival:
 
-- [Session-start hint trim](../archived/session-start-hint-trim.md): `queued-after`, updated
+- [Session-start hint trim](session-start-hint-trim.md): `queued-after`, updated
   October 24 (created October 22). Discovery commit `dbdb188` supersedes the old
   unconditional startup survey and removes its duplicated fallback, but the
   plan also requires moving the complete notation/role key into the skill.
@@ -1850,7 +1850,7 @@ Needs an explicit disposition or carry-forward before archival:
   full key. Do not call the entire old plan completed. Decide whether to retain
   or carry forward that requirement before closing it as superseded; no new
   implementation or verification is selected by this inventory.
-- [Local workers](../archived/gmax-local-workers.md): `partial`, updated October 27. Recorded
+- [Local workers](gmax-local-workers.md): `partial`, updated October 27. Recorded
   P3/Windows typechecks and one Windows unit invocation cover their selected
   routes, not wider task/native/runtime/package or named Mac acceptance. Its
   completion-scope section explicitly retains those gaps. Keep the partial
@@ -4392,11 +4392,11 @@ A documentation reconciliation does not start the next task or transfer a claim.
 | Workstream | Owner and current boundary |
 | --- | --- |
 | Publication | [0.26.99 is complete](#publication-02699-complete--october-27-2026): exact rebuild, accepted publication and matching public bytes via verify-only recovery. No republish is queued. |
-| Local development jobs | [Local workers](../archived/gmax-local-workers.md#current-use-and-next-task) owns the commands, accepted P3/Windows typechecks and selected Windows unit file. Windows uses the shorter profile cache. Other task coverage and named Mac pool use remain open. |
+| Local development jobs | [Local workers](gmax-local-workers.md#current-use-and-next-task) owns the commands, accepted P3/Windows typechecks and selected Windows unit file. Windows uses the shorter profile cache. Other task coverage and named Mac pool use remain open. |
 | ColBERT GPU/model evaluation | [Backend evaluation](colbert-backend-evaluation.md#recenter--paired-run-completed) and the recovered Pro handoff retain the paired timing, question screen and prepared complete-index comparison. The October 28 read-only registration recovery cleared the older reconnection prerequisite; no complete-index timing or production backend promotion is accepted. No experiment is queued by this reconciliation. |
 | Installed P3 | Platform host receipt (private record) records installed0.26.99 and verified service/cgroup limits. Its host plan retains thermal/indexing ownership. |
 | Worker enrollment | The host's developer-setup plan owns the current operator sequence. Pool admission and enrollment remain separate from Gmax source integration. |
-| Startup text | The restored private [startup-text plan](../archived/session-start-hint-trim.md) retains its historical scope. No startup-text change is selected; its old 0.26.96 dependency is historical. |
+| Startup text | The restored private [startup-text plan](session-start-hint-trim.md) retains its historical scope. No startup-text change is selected; its old 0.26.96 dependency is historical. |
 
 The [repository execution policy](../../CLAUDE.md#local-checks-and-remote-execution)
 and [verification budget](../../AGENTS.md#review-and-verification-budget) apply to
@@ -4405,9 +4405,9 @@ another verification round, remote builder, installation or runtime restart.
 
 ## Local-worker source integration
 
-[Gmax on the local worker pool](../archived/gmax-local-workers.md) owns the developer entry,
+[Gmax on the local worker pool](gmax-local-workers.md) owns the developer entry,
 named tasks, frozen Gmax inputs and result/artifact handling through existing
-local transports. Its [current-use table](../archived/gmax-local-workers.md#current-use-and-next-task)
+local transports. Its [current-use table](gmax-local-workers.md#current-use-and-next-task)
 links accepted P3/Windows typechecks and the selected Windows unit file, and
 distinguishes unrun task coverage.
 Earlier source-only receipts are dated evidence, not blanket passes for later
