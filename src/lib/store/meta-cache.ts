@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { open, type RootDatabase } from "lmdb";
 import { registerCleanup } from "../utils/cleanup";
+import { isMarkdownFile } from "../utils/file-utils";
 import {
   assertFreshDiskMutationAllowed,
   assertStoreMutationAllowed,
@@ -14,10 +15,16 @@ export type MetaEntry = {
   size: number;
   hashVersion?: number;
   hasVectors?: boolean;
+  docStatusRefresh?: "pending" | "indexed";
 };
 
+const docStatusRefreshKey = (root: string) => [
+  "markdown-status-refresh-v1",
+  root,
+];
+
 export class MetaCache {
-  private db: RootDatabase<MetaEntry>;
+  private db: RootDatabase<MetaEntry | true>;
   private unregisterCleanup?: () => void;
   private closed = false;
   private readonly readOnly: boolean;
@@ -51,7 +58,7 @@ export class MetaCache {
       assertFreshDiskMutationAllowed(lmdbPath);
       fs.mkdirSync(path.dirname(lmdbPath), { recursive: true });
     }
-    this.db = open<MetaEntry>({
+    this.db = open<MetaEntry | true>({
       path: lmdbPath,
       compression: true,
       cache: true,
@@ -61,13 +68,14 @@ export class MetaCache {
   }
 
   get(filePath: string): MetaEntry | undefined {
-    return this.db.get(filePath);
+    const value = this.db.get(filePath);
+    return value === true ? undefined : value;
   }
 
   async getAllKeys(): Promise<Set<string>> {
     const keys = new Set<string>();
     for await (const key of this.db.getKeys()) {
-      keys.add(String(key));
+      if (typeof key === "string") keys.add(key);
     }
     return keys;
   }
@@ -75,16 +83,49 @@ export class MetaCache {
   async getKeysWithPrefix(prefix: string): Promise<Set<string>> {
     const keys = new Set<string>();
     for await (const key of this.db.getKeys({ start: prefix })) {
-      const k = String(key);
-      if (!k.startsWith(prefix)) break;
-      keys.add(k);
+      if (typeof key !== "string" || !key.startsWith(prefix)) break;
+      keys.add(key);
     }
     return keys;
   }
 
-  put(filePath: string, entry: MetaEntry): void {
+  put(filePath: string, entry: MetaEntry, rowsUpdated = false): void {
     this.assertWritable();
-    this.db.put(filePath, entry);
+    // A concurrent mtime/hash stamp must not clear durable refresh work.
+    const docStatusRefresh = isMarkdownFile(filePath)
+      ? rowsUpdated
+        ? "indexed"
+        : this.get(filePath)?.docStatusRefresh
+      : undefined;
+    this.db.put(
+      filePath,
+      docStatusRefresh ? { ...entry, docStatusRefresh } : entry,
+    );
+  }
+
+  hasDocStatusRefresh(root: string): boolean {
+    return this.db.get(docStatusRefreshKey(root)) === true;
+  }
+
+  async commitDocStatusRefresh(
+    root: string,
+    files: ReadonlyMap<string, string>,
+  ): Promise<void> {
+    this.assertWritable();
+    await this.db.transaction(() => {
+      if (this.hasDocStatusRefresh(root)) return;
+      for (const [file, observedHash] of files) {
+        const current = this.get(file);
+        if (
+          current?.hash === observedHash &&
+          current.docStatusRefresh !== "indexed"
+        ) {
+          this.db.putSync(file, { ...current, docStatusRefresh: "pending" });
+        }
+      }
+      this.db.putSync(docStatusRefreshKey(root), true);
+    });
+    await this.flushed();
   }
 
   delete(filePath: string): void {
@@ -108,8 +149,8 @@ export class MetaCache {
 
   async *entries(): AsyncGenerator<{ path: string; entry: MetaEntry }> {
     for await (const { key, value } of this.db.getRange()) {
-      if (!value) continue;
-      yield { path: String(key), entry: value };
+      if (typeof key !== "string" || !value || value === true) continue;
+      yield { path: key, entry: value };
     }
   }
 

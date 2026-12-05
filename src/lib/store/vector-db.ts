@@ -174,6 +174,20 @@ export function isMissingTableError(err: unknown): boolean {
 
 const TABLE_NAME = "chunks";
 
+const ADDITIVE_FIELDS = [
+  new Field(
+    "type_referenced_symbols",
+    new List(new Field("item", new Utf8(), true)),
+    true,
+  ),
+  new Field(
+    "member_referenced_symbols",
+    new List(new Field("item", new Utf8(), true)),
+    true,
+  ),
+  new Field("doc_status", new Utf8(), true),
+];
+
 const MAINTENANCE_INTERVAL_MS = 5 * 60 * 1000;
 const CLEAN_MAINTENANCE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -1036,6 +1050,7 @@ export class VectorDB {
       parent_symbol: "",
       file_skeleton: "",
       summary: "",
+      doc_status: null,
     };
   }
 
@@ -1075,6 +1090,7 @@ export class VectorDB {
         )}). Please run "gmax index --reset" to rebuild the index.`,
       );
     }
+    return fields;
   }
 
   private buildSchema(): Schema {
@@ -1142,43 +1158,30 @@ export class VectorDB {
       new Field("parent_symbol", new Utf8(), true),
       new Field("file_skeleton", new Utf8(), true),
       new Field("summary", new Utf8(), true),
+      new Field("doc_status", new Utf8(), true),
     ]);
   }
 
   /**
-   * In-place, non-breaking schema evolution for additive list columns. Older
-   * tables predate `type_referenced_symbols`; adding it via `addColumns` (rather
-   * than forcing `gmax index --reset`) keeps a live daemon's incremental writes
-   * working — existing rows read back as empty until their file is reindexed,
-   * which is when the new edges would populate anyway. Idempotent: re-adding an
-   * existing column throws, which we swallow.
+   * In-place schema evolution. Existing rows read null for additive columns
+   * until their file is reindexed.
    */
-  private async evolveSchema(table: lancedb.Table): Promise<void> {
-    const schema = await table.schema();
-    const fields = new Set(schema.fields.map((f) => f.name));
-    // Additive list columns that older tables may predate. Each is checked and
-    // added INDEPENDENTLY: a single early-return on the first existing column
-    // (as this used to do) would permanently strand every table that already has
-    // `type_referenced_symbols` — i.e. all of them — without ever gaining a newer
-    // column like `member_referenced_symbols`.
-    const additiveListColumns = [
-      "type_referenced_symbols",
-      "member_referenced_symbols",
-    ];
-    for (const col of additiveListColumns) {
-      if (fields.has(col)) continue;
+  private async evolveSchema(
+    table: lancedb.Table,
+    existingFields: Set<string>,
+  ): Promise<void> {
+    for (const field of ADDITIVE_FIELDS) {
+      if (existingFields.has(field.name)) continue;
       try {
-        await table.addColumns(
-          new Field(col, new List(new Field("item", new Utf8(), true)), true),
-        );
+        await table.addColumns(field);
         this.markWriteCommitted();
-        log("db", `Added ${col} column to existing table`);
+        log("db", `Added ${field.name} column to existing table`);
       } catch (err) {
         // Lost a race with another writer that already added it, or a transient
         // commit conflict — the next ensureTable() re-checks and no-ops.
         debug(
           "vectordb",
-          `evolveSchema ${col} skipped: ${(err as Error).message}`,
+          `evolveSchema ${field.name} skipped: ${(err as Error).message}`,
         );
       }
     }
@@ -1237,9 +1240,9 @@ export class VectorDB {
         return table;
       }
 
-      await this.validateSchema(table);
+      const fields = await this.validateSchema(table);
       this.assertMutationAllowed();
-      await this.evolveSchema(table);
+      await this.evolveSchema(table, fields);
       return table;
     } catch (err) {
       // Acquisition retains ownership until setup succeeds and returns the handle.
@@ -1286,6 +1289,18 @@ export class VectorDB {
       this.closeOwnedTable(table, true);
       if (isMissingTableError(err)) return null;
       throw err;
+    }
+  }
+
+  async hasDocStatusColumn(): Promise<boolean> {
+    const table = await this.openExistingTableUnsafe();
+    if (!table) return false;
+    try {
+      return (await table.schema()).fields.some(
+        (field) => field.name === "doc_status",
+      );
+    } finally {
+      table.close();
     }
   }
 
@@ -1370,6 +1385,7 @@ export class VectorDB {
       (rec as any).parent_symbol = rec.parent_symbol ?? "";
       (rec as any).file_skeleton = rec.file_skeleton ?? "";
       (rec as any).summary = rec.summary ?? null;
+      rec.doc_status = rec.doc_status ?? null;
     }
 
     try {

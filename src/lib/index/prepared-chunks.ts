@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import type { Skeletonizer } from "../skeleton";
 import type { PreparedChunk } from "../store/types";
+import { isMarkdownFile } from "../utils/file-utils";
 import {
   buildAnchorChunk,
   type ChunkParse,
@@ -8,6 +9,7 @@ import {
   formatChunkText,
   type TreeSitterChunker,
 } from "./chunker";
+import { markdownDocStatus } from "./markdown-status";
 
 /** A file's chunks with its anchor first. The chunker must be initialised. */
 export async function chunkSource(
@@ -23,6 +25,9 @@ export async function chunkSource(
   );
 
   const anchorChunk = buildAnchorChunk(pathname, content, metadata);
+  const docStatus = isMarkdownFile(pathname)
+    ? (markdownDocStatus(content) ?? null)
+    : null;
   const baseChunks = anchorChunk
     ? [anchorChunk, ...parsedChunks]
     : parsedChunks;
@@ -43,6 +48,7 @@ export async function chunkSource(
       isAnchor:
         chunkWithContext.isAnchor === true || (anchorChunk ? idx === 0 : false),
       imports: metadata.imports,
+      docStatus,
     };
   });
 }
@@ -108,6 +114,7 @@ export function prepareChunks(
       role: chunk.role,
       parent_symbol: chunk.parentSymbol,
       file_skeleton: chunk.isAnchor ? skeleton : undefined,
+      doc_status: chunk.docStatus ?? null,
     });
   }
 

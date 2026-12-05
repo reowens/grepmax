@@ -90,6 +90,7 @@ function searcher(records: VectorRecord[]) {
   const table = {
     version: async () => 1,
     checkout: async () => {},
+    schema: async () => ({ fields: [] }),
     close: () => {},
     takeRowIds: (ids: readonly (bigint | number)[]) => {
       const chain = {

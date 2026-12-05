@@ -52,6 +52,7 @@ function fixture() {
   let pinned = false;
   const table = {
     version: vi.fn(async () => 7),
+    schema: async () => ({ fields: [] }),
     checkout: vi.fn(async (version: number) => {
       expect(version).toBe(7);
       pinned = true;

@@ -27,6 +27,7 @@ import {
 import { ProjectFilePolicy } from "./file-policy";
 import { readGlobalConfig } from "./index-config";
 import { writeRows } from "./kept-rows";
+import { refreshMarkdownDocStatus } from "./markdown-status-refresh";
 import type { InitialSyncProgress, InitialSyncResult } from "./sync-helpers";
 import { createWalkState, isPathProtectedByWalkState, walk } from "./walker";
 
@@ -73,7 +74,7 @@ async function flushBatch(
 
   // 2. Update MetaCache only after VectorDB write succeeds
   for (const [p, entry] of pendingMeta.entries()) {
-    meta.put(p, entry);
+    meta.put(p, entry, true);
   }
   for (const p of pendingMetaDeletes) {
     meta.delete(p);
@@ -174,6 +175,10 @@ export async function initialSync(
     let vectorPaths = new Set<string>();
     const reprocessPaths = new Set<string>();
     const mustRewritePaths = new Set<string>();
+    const policy = new ProjectFilePolicy(resolvedRoot, {
+      additionalPatterns: ["**/.git/**", "**/.gmax/**"],
+    });
+    const walkState = createWalkState();
 
     if (!dryRun) {
       // Scope checks to this project's paths only
@@ -181,6 +186,21 @@ export async function initialSync(
       log("index", `Cached files: ${projectKeys.size}`);
 
       vectorPaths = await vectorDb.getDistinctPathsForPrefix(rootPrefix);
+      if (mc instanceof MetaCache && !reset) {
+        try {
+          await refreshMarkdownDocStatus(
+            policy,
+            mc,
+            vectorDb,
+            projectKeys,
+            vectorPaths,
+            walkState,
+            () => signal?.aborted === true,
+          );
+        } catch (error) {
+          walkState.errors.push({ path: resolvedRoot, error });
+        }
+      }
       let stamped = 0;
       for (const key of projectKeys) {
         const reconciliation = reconcileMetaEntry(
@@ -243,10 +263,6 @@ export async function initialSync(
       ? new Set<string>()
       : await mc.getKeysWithPrefix(rootPrefix);
     const seenPaths = new Set<string>();
-    const policy = new ProjectFilePolicy(resolvedRoot, {
-      additionalPatterns: ["**/.git/**", "**/.gmax/**"],
-    });
-    const walkState = createWalkState();
     const batch: VectorRecord[] = [];
     const pendingMeta = new Map<string, MetaEntry>();
     const pendingDeletes = new Set<string>();

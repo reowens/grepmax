@@ -6,6 +6,7 @@ import type { VectorDB } from "../store/vector-db";
 import { isPathWithin } from "../utils/path-containment";
 import type { ProjectBatchProcessor } from "./batch-processor";
 import type { ProjectFilePolicy } from "./file-policy";
+import { refreshMarkdownDocStatus } from "./markdown-status-refresh";
 import {
   createWalkState,
   isPathProtectedByWalkState,
@@ -317,6 +318,20 @@ export async function reconcileProject(
   if (aborted()) return null;
   const seen = new Set<string>();
   const state = createWalkState();
+  try {
+    await refreshMarkdownDocStatus(
+      options.policy,
+      metaCache,
+      vectorDb,
+      cachedPaths,
+      vectorPaths,
+      state,
+      aborted,
+    );
+  } catch (error) {
+    state.errors.push({ path: root, error });
+  }
+  if (aborted()) return null;
   for await (const relative of walk(root, {
     policy: options.policy,
     state,

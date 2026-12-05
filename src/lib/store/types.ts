@@ -36,6 +36,7 @@ export type PreparedChunk = {
   parent_symbol?: string;
   file_skeleton?: string;
   summary?: string;
+  doc_status?: DocStatus | null;
 };
 
 export type VectorRecord = PreparedChunk & {
@@ -84,6 +85,10 @@ export interface ChunkType extends MetadataRecord {
 }
 
 export type DocStatus = "archived" | "deprecated" | "outdated";
+
+export function isDocStatus(value: unknown): value is DocStatus {
+  return value === "archived" || value === "deprecated" || value === "outdated";
+}
 
 export interface ScoreBreakdown {
   rerank: number;

@@ -30,6 +30,7 @@ export const KEPT_ROW_COLUMNS = [
   "role",
   "parent_symbol",
   "file_skeleton",
+  "doc_status",
 ] as const;
 
 export type StoredRow = { id: string; key: string };
@@ -80,6 +81,7 @@ export function keptRowFields(row: Record<string, unknown>) {
     role: text(row.role),
     parent_symbol: text(row.parent_symbol),
     file_skeleton: text(row.file_skeleton),
+    doc_status: row.doc_status ?? null,
   };
 }
 
