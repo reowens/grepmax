@@ -2,7 +2,7 @@
 type: plan
 status: partial
 created: 2026-10-24T03:25:08Z
-updated: 2026-12-05T15:43:07Z
+updated: 2026-12-05T16:02:39Z
 surfaces:
   - development
   - workers
@@ -17,8 +17,10 @@ related_plans:
   - gmax-delivery.md
 related_docs:
   - CLAUDE.md
-current_state: "P3/Windows typecheck routes and one Windows unit file are accepted on their recorded sources. A shorter Windows-only cache root resolved the selected Vitest startup failure: fresh preparation succeeded and all 3 cases passed in 1 invocation with normal setup and unchanged versions. Native and dependency-link cleanup confirmed; wider task/OS coverage remains open."
-next_step: "Use the accepted named-worker commands for the next user-selected Gmax change. No further readiness campaign, repeated typecheck or unit retry is queued. Other unit/runtime/package coverage, Mac holds, P3 runtime ownership and separate release/evaluation ownership remain."
+current_state: >
+  The selected P3 and Dell receipts are accepted on their recorded source and Node identities. The December 5 matrix records the remaining tasks, artifacts, and available roster lanes. Studio has the test lane, Pro has Xcode and device lanes, and Air is off. Current live readiness was not checked.
+next_step: >
+  For the next selected Gmax job, use the December 5 matrix to pick the host, task, committed source, exact test files if needed, and prepared inputs. Reuse the accepted P3 and Dell receipts. No new worker run is queued.
 summary: "Named jobs and reusable preparation are implemented; P3 and Windows Dell typechecks have accepted live evidence. Windows uses the repaired profile cache/store and removes owned job links. Other task coverage and named Mac pool use remain open."
 ---
 
@@ -66,20 +68,56 @@ and the fleet. This plan owns only the Gmax integration, not fleet repair.
 
 ## Current use and next task
 
-| Route | Recorded use and boundary |
-| --- | --- |
-| P3 Linux | [Typecheck accepted](#p3-first-live-typecheck) on its recorded commit; matching prepared dependencies and existing desktop-idle admission apply. |
-| Windows Dell | [Typecheck accepted](#windows-typecheck-and-preparation-layout-repair) and [selected unit file accepted](#short-windows-cache-and-selected-unit-acceptance) after the shorter-cache repair. Cleanup confirmed. |
-| Current Mac checkout | Normal local `pnpm typecheck` / `pnpm test` entry points remain in `package.json`; no fresh Mac typecheck or named Mac worker is accepted by these receipts. |
-| Named Mac helpers | Air and Pro remain `off` in the host's worker roster; their current lanes/holds are not changed here. |
-| Installed Linux Workers | Enrollment and activation follow the host's developer-setup plan; an enrolled Worker without Gmax capability refuses without an SSH workaround. |
-| Remaining tasks | Other unit files, package/native/runtime tasks and wider OS coverage retain their recorded limits. Available command definitions are not live acceptance. |
+### Worker acceptance matrix, December 5, 2026
 
-The selected `tests/agent-cheatsheet.test.ts` invocation
-[passed after the shorter-cache repair](#short-windows-cache-and-selected-unit-acceptance).
-Normal `vitest.config.mts`, `tests/setup.ts` and `tests/global-setup.ts` applied,
-without a setup bypass, test-config change or version upgrade. Use the worker
-commands for the next selected development task; no additional test is queued.
+This is a local-record snapshot. The [platform roster](../../../../platform/scripts/worker-pool.tsv)
+defines requested lanes. The [Gmax task catalog](../../../../platform/scripts/lib/gmax-project.mjs)
+requires `typecheck` for `prepare` and `typecheck`, and `test` for `unit`,
+`compatibility`, `package` and `native-build`. Reachability, live admission and
+current prepared inputs were unverified during this snapshot. The rows are
+selection options or recorded limits. No acceptance campaign is queued.
+
+| Host | Availability from local records | `prepare` / `typecheck` | `unit` | `compatibility` | `package` / `native-build` |
+| --- | --- | --- | --- | --- | --- |
+| P3 (`p3`, Linux x64) | Desktop-idle roster policy. Signed Worker is installed, and its receiver had an open authorization issue in the December 2 platform record. The current Gmax route lacks signed-Worker support. | Reuse the [manifest-only preparation and accepted typecheck](#p3-first-live-typecheck) on `55b6d43e`, Node 22.23.4. Further named jobs require a supported route. | Open after route admission. | Open after route admission and matching CLI runtime. | Both open after route admission and task-specific inputs. |
+| Dell Linux (`dell-lnx`, Linux x64) | Enabled with both lanes. December 2 records successful signed platform work, and the current Gmax route lacks signed-Worker support. | Both open after route admission. | Open after route admission. | Open after route admission and matching CLI runtime. | Both open after route admission and task-specific inputs. |
+| Dev Pi (`dev-pi`, Linux ARM64) | Enabled with both lanes. Signed Worker installed, and the last platform job record reports lost connectivity and unconfirmed outcome. The current Gmax route lacks signed-Worker support. | Both open after route admission. | Open after route admission. | Unsupported on Linux ARM64. | Both unsupported on Linux ARM64. |
+| Dell Windows (`dell-win`, Windows x64) | Enabled with both lanes. The December 1 platform record confirms a successful native platform order on Node 26.13.1 after the job-account repair. | Reuse the [accepted typecheck](#windows-typecheck-and-preparation-layout-repair) on `59146903` and [short-cache preparation](#short-windows-cache-and-selected-unit-acceptance) on `0a64b031`, both on Node 22.23.1. A newly selected job needs a matching cache for its actual Node and lock. | [Accepted](#short-windows-cache-and-selected-unit-acceptance) for `tests/agent-cheatsheet.test.ts` on `0a64b031` (3/3, normal setup). Other selected files remain open. | Open. Requires a prepared Windows CLI runtime for the selected commit, with the version and inventory checks below. | Both unsupported by the Windows named-task catalog. |
+| Mac Studio (`studio`, Darwin ARM64) | Enabled with `test`, plus its Mac-specific lanes. Platform package tests ran here on December 1. This is the only current Mac roster match for the Gmax `test` lane. | Open. The required `typecheck` lane is absent for both commands. | Open with an already prepared matching cache and an exact selected test file. | Open with an already prepared cache and CLI runtime. | Both open. Package needs its matching cache and qualified inputs. Native build needs the offline toolchain and its own admission. |
+| MacBook Pro (`pro`, Darwin ARM64) | Enabled again on November 26 for `xcode` and `device`. The Mac plan records its last build attempt refused because the external build disk was absent. | Both open, no matching lane. | Open, no matching lane. | Open, no matching lane. | Both open, no matching lane. |
+| MacBook Air (`air`, Darwin ARM64) | Off in the roster. | Both held. | Held. | Held. | Both held. |
+| `pi1` and `pi2` (Linux ARM64) | Both off, with guards-only lanes. | Both held. | Held. | Unsupported on Linux ARM64. | Both unsupported on Linux ARM64. |
+
+The current dispatcher refuses enrolled or unconfirmed Linux Gmax routes, and
+the pool also refuses legacy SSH to an installed Linux Worker. The earlier P3
+receipt still covers its selected commit. A user-selected direct Mac checkout
+can run normal `pnpm typecheck` or a selected `pnpm test`, with its own evidence.
+That would leave named Mac worker acceptance open. Pool changes belong to the
+[platform worker plan](../../../../platform/docs/plans/machine-pool-workers.md)
+and [Mac plan](../../../../platform/docs/plans/machine-pool-mac.md).
+
+### Evidence required for a selected worker task
+
+The base receipt is `result.json`, `stdout.log` and the corresponding
+transport log under the platform checkout's `tmp/gmax-jobs/`. Match the worker,
+task, full commit, source SHA-256 and exit status. Include the Node/tool versions,
+prepared cache identity where used, byte counts and SHA-256 for returned
+artifacts, and confirmed cleanup. Windows preparation receipts sit under
+`<jobId>/attempts/<nativeTaskId>/`. See the [task entry points](#package-script-development-entry-points).
+
+| Task | Success evidence in addition to the base receipt |
+| --- | --- |
+| `prepare` | Matching `preparation.json` identity and digest for the lock, platform, architecture and executing Node, with the dependency cache recorded as created or reused. |
+| `typecheck` | `tsc --noEmit` exit 0 with the TypeScript version recorded. |
+| `unit` | Exact selected `tests/` file paths, normal Vitest setup, test counts and exit 0. The Windows receipt covers one file. |
+| `compatibility` | `runtimeCommit` equals the requested commit, verified `runtimeFiles` SHA-256 inventory includes `package.json` and `dist/bin.js`, and the CLI `--version` stdout equals the selected package version. An embedding runtime receipt covers a different task. |
+| `package` | `package.tgz` with its size/digest and the selected `grepmax` version. Supply a cache with the source-matched qualified Darwin ARM64 and Linux x64 native inputs for `prepare-bounded-runtime.cjs --required`. Consumer/native acceptance and publication are outside package creation. |
+| `native-build` | `gmax-bounded-maintenance` with its size/digest, target identity and Rust/Cargo versions from the locked offline two-job build. Release qualification of the binary is separate. |
+
+The next named job needs a selected host, task and committed ref, exact file
+selectors for a unit job, and the task-specific inputs above. The completed P3
+and Dell tasks can be reused at their recorded scope. Container distribution
+has its own image and destination choice in the [P3 container plan](gmax-p3-container.md#next-selected-batch-and-remaining-inputs).
 
 [Backend evaluation](colbert-backend-evaluation.md#recenter--paired-run-completed) and its recovered Pro handoff own the paired timing, question screen and prepared complete-index comparison. The October 28 registration recovery is recorded there; this worker catalog starts no retry, model load or production backend change. Current P3 runtime/indexing state remains with the delivery and host owners.
 
@@ -97,7 +135,8 @@ It does not add tasks or start an OS matrix. The task roles are:
   Linux native builds. P3 is eligible only under its existing desktop-idle policy;
   Dell Linux execution uses its current supported, admitted route.
 - Mac: Darwin ARM64 builds, filesystem behavior and explicitly selected MLX/Metal
-  work. Use an available approved Mac route; do not enable held Air/Pro rows.
+  work. Use an approved Mac route that carries the requested lane. Air remains
+  off, and Pro's current lanes are Xcode and devices.
 - Windows: requested npm installation, CLI and Windows compatibility cases.
   Do not run the POSIX `rm`/`chmod` build lifecycle unchanged on Windows or claim
   Windows bounded-native-helper support; its artifact is not currently shipped.
@@ -243,10 +282,11 @@ not implemented. Compatibility also requires `runtimeCommit` and a `runtimeFiles
 inventory including `package.json` and `dist/bin.js`. The job verifies that inventory
 and checks only CLI version startup; it is not complete Windows compatibility.
 The P3 first-use receipt records a manifest-only dependency preparation, with
-install scripts disabled, for typechecking. The reusable producer below is
-implemented; other workers have no live preparation accepted here. Missing
-preparation returns a refusal before executing tools. Native builds use the installed offline Cargo
-cache and two build jobs; absent tools/dependencies fail without provisioning.
+install scripts disabled, for typechecking. The Windows short-cache receipt
+records preparation for its selected unit file. The worker matrix records the
+limits of these receipts. Missing preparation returns a refusal before
+executing tools. Native builds use the installed offline Cargo cache and two
+build jobs. Missing tools or dependencies cause a failure without provisioning.
 
 Results return under the platform checkout's `tmp/gmax-jobs/<jobId>/`, with
 `result.json`, `stdout.log` and the requested artifact. A package returns
