@@ -2,7 +2,7 @@
 type: plan
 status: partial
 created: 2026-10-29T13:06:23Z
-updated: 2026-12-06T00:35:53Z
+updated: 2026-12-06T01:02:55Z
 surfaces:
 modules:
   - src/lib/workers/orchestrator.ts
@@ -15,15 +15,21 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  The Studio worker is prepared. Live embedding stays on P3 after the December fresh comparison missed both accuracy floors and Studio lost two P3 answers.
+  Studio worker inputs are prepared. The revised ranker recovered both latest Studio misses on exposed questions. Production embedding runs on P3.
 next_step: >
-  Use the Studio rollout's fresh evaluation and stage traces for any new ranking proposal. The present rollout decision is local.
+  Qualify passage ranking on an independent question set using the Studio rollout plan before a live trial.
 summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements completed. Production routes locally."
 ---
 
 # Remote background embedding
 
 ## Remote embedding stopping point
+
+The [passage-ranking replay](assets/pro-embedding-query-quality-20261205/studio-passage-ranking-results.json)
+recovered both Studio misses on the latest 32 questions and all 4 documentation
+answers on each index. It preserved all previous top-ten hits across 96 known
+questions. The [rollout plan](gmax-studio-rollout.md#documentation-and-missing-answer-repair)
+owns the independent qualification before a live trial.
 
 The [fresh Studio comparison](assets/pro-embedding-query-quality-20261205/studio-fresh-results.json)
 keeps production embedding local. Both rankers returned 21 of 32 answers on
