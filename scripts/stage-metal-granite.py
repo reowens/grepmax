@@ -37,7 +37,8 @@ def main():
     if digest(args.lock) != "44ecd724d13e26e3facc50c08ff52172743fc8bd6be0ff396bf95c9e05c269da":
         raise ValueError("MLX package lock differs from the measured runtime")
     verify = runpy.run_path(str(Path(__file__).with_name("remote-embedding-pro-mlx.py")))["verified_snapshot"]
-    verify(args.snapshot, REVISION, SNAPSHOT)
+    if args.snapshot.resolve(strict=True).name != REVISION:
+        raise ValueError("Expected the pinned Granite snapshot directory")
     args.assets_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = args.assets_dir / args.commit
     if target.exists():
@@ -45,12 +46,20 @@ def main():
     with tempfile.TemporaryDirectory(prefix=".metal-", dir=args.assets_dir) as tmp:
         stage = Path(tmp) / "assets"
         models = stage / "models"
-        shutil.copytree(args.snapshot, models / GRANITE)
-        # Verify the physical copy, against the same inventory as the trial.
-        entries = [(p.relative_to(models / GRANITE).as_posix(), p.stat().st_size, digest(p))
-                   for p in sorted((models / GRANITE).rglob("*")) if p.is_file()]
-        if hashlib.sha256(json.dumps(entries, separators=(",", ":")).encode()).hexdigest() != SNAPSHOT:
-            raise ValueError("Copied Granite weights differ")
+        # A full model-hub cache can also contain documentation. Select the
+        # eight physical inputs covered by the measured snapshot digest.
+        copy = Path(tmp) / "models--ibm-granite--granite-embedding-small-english-r2" / "snapshots" / REVISION
+        for name in ("1_Pooling/config.json", "config.json", "model.safetensors", "modules.json",
+                     "sentence_bert_config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"):
+            src = args.snapshot / name
+            if not src.is_file() or src.stat().st_size > 1024 ** 3:
+                raise ValueError("Missing or oversized Granite asset: " + name)
+            dst = copy / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+        verify(copy, REVISION, SNAPSHOT)
+        (models / GRANITE).parent.mkdir(parents=True)
+        copy.rename(models / GRANITE)
         for name in ("config.json", "tokenizer.json", "tokenizer_config.json", "skiplist.json", "onnx/model_int8.onnx"):
             dest = models / COLBERT / name
             dest.parent.mkdir(parents=True, exist_ok=True)
