@@ -1,0 +1,1245 @@
+{
+  "selected": "slots",
+  "shaFresh": "c46af8c1ebbf322ed424bc211509e73e30ca7b94a3e39dd3e8af9643224912cb",
+  "featureSha256": "4e13786d42f7ef9e2922d42229eaa18e59442e936c001c305cb67e58ecf09bea",
+  "all": {
+    "count": 32,
+    "before": 21,
+    "after": 19,
+    "mrrBefore": 0.27963789682539675,
+    "mrrAfter": 0.28289930555555554,
+    "delta": 0.003261408730158788,
+    "gains": [],
+    "losses": [
+      "lexical-ok",
+      "ann-rows"
+    ]
+  },
+  "docs": {
+    "count": 4,
+    "before": 1,
+    "after": 1,
+    "mrrBefore": 0.0625,
+    "mrrAfter": 0.08333333333333333,
+    "delta": 0.02083333333333333,
+    "gains": [],
+    "losses": []
+  },
+  "code": {
+    "count": 28,
+    "before": 20,
+    "after": 18,
+    "mrrBefore": 0.310657596371882,
+    "mrrAfter": 0.3114087301587301,
+    "delta": 0.0007511337868481016,
+    "gains": [],
+    "losses": [
+      "lexical-ok",
+      "ann-rows"
+    ]
+  },
+  "symbols": {
+    "count": 4,
+    "before": 4,
+    "after": 4,
+    "mrrBefore": 1,
+    "mrrAfter": 1,
+    "delta": 0,
+    "gains": [],
+    "losses": []
+  },
+  "verdict": "inconclusive",
+  "withinHost": {
+    "p3": {
+      "count": 32,
+      "before": 21,
+      "after": 21,
+      "mrrBefore": 0.27963789682539675,
+      "mrrAfter": 0.27963789682539675,
+      "delta": 0,
+      "gains": [],
+      "losses": []
+    },
+    "studio": {
+      "count": 32,
+      "before": 19,
+      "after": 19,
+      "mrrBefore": 0.28289930555555554,
+      "mrrAfter": 0.28289930555555554,
+      "delta": 0,
+      "gains": [],
+      "losses": []
+    }
+  },
+  "scope": "Pinned December corpus, exact local replay of saved P3 and Studio document embeddings; four of 32 questions are named-symbol lookups.",
+  "corpusSha256": "425079304226e709f5c0878b89bb9baf48229b52f3919784cac87432762ed2bd",
+  "development": [
+    {
+      "mode": "pool",
+      "checks": {
+        "dev-p3": {
+          "count": 32,
+          "before": 20,
+          "after": 20,
+          "mrrBefore": 0.303125,
+          "mrrAfter": 0.303125,
+          "delta": 0,
+          "gains": [],
+          "losses": []
+        },
+        "dev-studio": {
+          "count": 32,
+          "before": 20,
+          "after": 20,
+          "mrrBefore": 0.2631820436507936,
+          "mrrAfter": 0.2631820436507936,
+          "delta": 0,
+          "gains": [],
+          "losses": []
+        },
+        "hold-p3": {
+          "count": 32,
+          "before": 16,
+          "after": 16,
+          "mrrBefore": 0.2642609126984127,
+          "mrrAfter": 0.2642609126984127,
+          "delta": 0,
+          "gains": [],
+          "losses": []
+        },
+        "hold-studio": {
+          "count": 32,
+          "before": 18,
+          "after": 18,
+          "mrrBefore": 0.2784722222222222,
+          "mrrAfter": 0.2784722222222222,
+          "delta": 0,
+          "gains": [],
+          "losses": []
+        }
+      },
+      "adds": false,
+      "preserves": true,
+      "noReuseStages": {
+        "vector": 223,
+        "fts": 68,
+        "rrf": 85,
+        "fusion": 85,
+        "stage1": 85,
+        "pooled": null,
+        "rerank": null,
+        "scored": null,
+        "dedup": null,
+        "final": null
+      }
+    },
+    {
+      "mode": "slots",
+      "checks": {
+        "dev-p3": {
+          "count": 32,
+          "before": 20,
+          "after": 21,
+          "mrrBefore": 0.303125,
+          "mrrAfter": 0.30741567460317454,
+          "delta": 0.00429067460317456,
+          "gains": [
+            "skip-tokens"
+          ],
+          "losses": []
+        },
+        "dev-studio": {
+          "count": 32,
+          "before": 20,
+          "after": 22,
+          "mrrBefore": 0.2631820436507936,
+          "mrrAfter": 0.2887772817460317,
+          "delta": 0.02559523809523806,
+          "gains": [
+            "rollback-meta",
+            "skip-tokens"
+          ],
+          "losses": []
+        },
+        "hold-p3": {
+          "count": 32,
+          "before": 16,
+          "after": 16,
+          "mrrBefore": 0.2642609126984127,
+          "mrrAfter": 0.26165674603174605,
+          "delta": -0.0026041666666666297,
+          "gains": [],
+          "losses": []
+        },
+        "hold-studio": {
+          "count": 32,
+          "before": 18,
+          "after": 18,
+          "mrrBefore": 0.2784722222222222,
+          "mrrAfter": 0.27772817460317456,
+          "delta": -0.0007440476190476164,
+          "gains": [],
+          "losses": []
+        }
+      },
+      "adds": true,
+      "preserves": true,
+      "noReuseStages": {
+        "vector": 223,
+        "fts": 68,
+        "rrf": 85,
+        "fusion": 85,
+        "stage1": 85,
+        "pooled": null,
+        "rerank": null,
+        "scored": null,
+        "dedup": null,
+        "final": null
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "cpu-deadline",
+      "group": "code",
+      "p3": 4,
+      "studio": 4,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 11,
+        "dedup": 10,
+        "final": 4
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 9,
+        "dedup": 8,
+        "final": 4
+      }
+    },
+    {
+      "id": "worker-chain",
+      "group": "code",
+      "p3": 8,
+      "studio": 9,
+      "p3Stages": {
+        "vector": 354,
+        "fts": 3,
+        "rrf": 13,
+        "fusion": 13,
+        "stage1": 13,
+        "pooled": 13,
+        "rerank": 13,
+        "scored": 16,
+        "dedup": 12,
+        "final": 8
+      },
+      "studioStages": {
+        "vector": 313,
+        "fts": 3,
+        "rrf": 14,
+        "fusion": 14,
+        "stage1": 14,
+        "pooled": 14,
+        "rerank": 14,
+        "scored": 19,
+        "dedup": 13,
+        "final": 9
+      }
+    },
+    {
+      "id": "backend-error",
+      "group": "code",
+      "p3": 4,
+      "studio": 5,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 2,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 6,
+        "dedup": 4,
+        "final": 4
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 2,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 7,
+        "dedup": 5,
+        "final": 5
+      }
+    },
+    {
+      "id": "symbol-maxsim",
+      "group": "symbol",
+      "p3": 1,
+      "studio": 1,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      }
+    },
+    {
+      "id": "empty-maxsim",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 58,
+        "fts": 334,
+        "rrf": 82,
+        "fusion": 82,
+        "stage1": 82,
+        "pooled": null,
+        "rerank": null,
+        "scored": null,
+        "dedup": null,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 60,
+        "fts": 334,
+        "rrf": 82,
+        "fusion": 82,
+        "stage1": 82,
+        "pooled": null,
+        "rerank": null,
+        "scored": null,
+        "dedup": null,
+        "final": null
+      }
+    },
+    {
+      "id": "symbol-serialized",
+      "group": "symbol",
+      "p3": 1,
+      "studio": 1,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 1,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      }
+    },
+    {
+      "id": "intent-flow",
+      "group": "code",
+      "p3": 8,
+      "studio": 5,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 2,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 11,
+        "dedup": 9,
+        "final": 8
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 2,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 5,
+        "dedup": 5,
+        "final": 5
+      }
+    },
+    {
+      "id": "lexical-ok",
+      "group": "code",
+      "p3": 7,
+      "studio": null,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 46,
+        "rrf": 9,
+        "fusion": 9,
+        "stage1": 9,
+        "pooled": 9,
+        "rerank": 9,
+        "scored": 7,
+        "dedup": 7,
+        "final": 7
+      },
+      "studioStages": {
+        "vector": 3,
+        "fts": 46,
+        "rrf": 9,
+        "fusion": 9,
+        "stage1": 9,
+        "pooled": 9,
+        "rerank": 9,
+        "scored": 7,
+        "dedup": 7,
+        "final": null
+      }
+    },
+    {
+      "id": "nested-root",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 243,
+        "fts": 6,
+        "rrf": 12,
+        "fusion": 12,
+        "stage1": 12,
+        "pooled": 12,
+        "rerank": 12,
+        "scored": 13,
+        "dedup": 12,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 237,
+        "fts": 6,
+        "rrf": 7,
+        "fusion": 7,
+        "stage1": 7,
+        "pooled": 7,
+        "rerank": 7,
+        "scored": 12,
+        "dedup": 11,
+        "final": null
+      }
+    },
+    {
+      "id": "outside-root",
+      "group": "code",
+      "p3": 3,
+      "studio": 2,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 8,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 8,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 2,
+        "dedup": 2,
+        "final": 2
+      }
+    },
+    {
+      "id": "cli-diversity",
+      "group": "code",
+      "p3": 4,
+      "studio": 4,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 98,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 4,
+        "dedup": 4,
+        "final": 4
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 98,
+        "rrf": 3,
+        "fusion": 3,
+        "stage1": 3,
+        "pooled": 3,
+        "rerank": 3,
+        "scored": 4,
+        "dedup": 4,
+        "final": 4
+      }
+    },
+    {
+      "id": "unbuilt",
+      "group": "code",
+      "p3": 4,
+      "studio": 4,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 33,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 7,
+        "dedup": 6,
+        "final": 4
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 33,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 7,
+        "dedup": 6,
+        "final": 4
+      }
+    },
+    {
+      "id": "identity-label",
+      "group": "code",
+      "p3": 4,
+      "studio": 3,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 14,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 4,
+        "dedup": 4,
+        "final": 4
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 14,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      }
+    },
+    {
+      "id": "ann-rows",
+      "group": "code",
+      "p3": 9,
+      "studio": null,
+      "p3Stages": {
+        "vector": 2,
+        "fts": null,
+        "rrf": 17,
+        "fusion": 17,
+        "stage1": 17,
+        "pooled": 17,
+        "rerank": 17,
+        "scored": 10,
+        "dedup": 10,
+        "final": 9
+      },
+      "studioStages": {
+        "vector": 3,
+        "fts": null,
+        "rrf": 19,
+        "fusion": 19,
+        "stage1": 19,
+        "pooled": 19,
+        "rerank": 19,
+        "scored": 13,
+        "dedup": 13,
+        "final": null
+      }
+    },
+    {
+      "id": "maintenance-policy",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 137,
+        "rrf": 7,
+        "fusion": 7,
+        "stage1": 7,
+        "pooled": 7,
+        "rerank": 7,
+        "scored": 11,
+        "dedup": 11,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 137,
+        "rrf": 7,
+        "fusion": 7,
+        "stage1": 7,
+        "pooled": 7,
+        "rerank": 7,
+        "scored": 10,
+        "dedup": 10,
+        "final": null
+      }
+    },
+    {
+      "id": "store-blockers",
+      "group": "code",
+      "p3": 9,
+      "studio": 8,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 10,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 12,
+        "dedup": 11,
+        "final": 9
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 10,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 9,
+        "dedup": 8,
+        "final": 8
+      }
+    },
+    {
+      "id": "manifest-safe",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 7,
+        "dedup": 7,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 7,
+        "dedup": 7,
+        "final": null
+      }
+    },
+    {
+      "id": "skipped-count",
+      "group": "code",
+      "p3": 3,
+      "studio": 3,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 3,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 3,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      }
+    },
+    {
+      "id": "compaction-states",
+      "group": "code",
+      "p3": 1,
+      "studio": 1,
+      "p3Stages": {
+        "vector": 4,
+        "fts": 14,
+        "rrf": 5,
+        "fusion": 5,
+        "stage1": 5,
+        "pooled": 5,
+        "rerank": 5,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      },
+      "studioStages": {
+        "vector": 3,
+        "fts": 14,
+        "rrf": 4,
+        "fusion": 4,
+        "stage1": 4,
+        "pooled": 4,
+        "rerank": 4,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      }
+    },
+    {
+      "id": "verbs-order",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 5,
+        "fts": 61,
+        "rrf": 12,
+        "fusion": 12,
+        "stage1": 12,
+        "pooled": 12,
+        "rerank": 12,
+        "scored": 9,
+        "dedup": 7,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 6,
+        "fts": 61,
+        "rrf": 13,
+        "fusion": 13,
+        "stage1": 13,
+        "pooled": 13,
+        "rerank": 13,
+        "scored": 14,
+        "dedup": 11,
+        "final": null
+      }
+    },
+    {
+      "id": "light-read",
+      "group": "code",
+      "p3": 2,
+      "studio": 2,
+      "p3Stages": {
+        "vector": 4,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 2,
+        "dedup": 2,
+        "final": 2
+      },
+      "studioStages": {
+        "vector": 5,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 2,
+        "dedup": 2,
+        "final": 2
+      }
+    },
+    {
+      "id": "event-gap",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 265,
+        "rrf": 28,
+        "fusion": 28,
+        "stage1": 28,
+        "pooled": 28,
+        "rerank": null,
+        "scored": 29,
+        "dedup": 21,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 265,
+        "rrf": 27,
+        "fusion": 27,
+        "stage1": 27,
+        "pooled": 27,
+        "rerank": null,
+        "scored": 28,
+        "dedup": 21,
+        "final": null
+      }
+    },
+    {
+      "id": "ignore-filename",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 3,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 11,
+        "dedup": null,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 3,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 11,
+        "dedup": null,
+        "final": null
+      }
+    },
+    {
+      "id": "wire-clamp",
+      "group": "code",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 154,
+        "fts": 251,
+        "rrf": 187,
+        "fusion": 187,
+        "stage1": 187,
+        "pooled": null,
+        "rerank": null,
+        "scored": null,
+        "dedup": null,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 412,
+        "fts": 251,
+        "rrf": 307,
+        "fusion": 307,
+        "stage1": null,
+        "pooled": null,
+        "rerank": null,
+        "scored": null,
+        "dedup": null,
+        "final": null
+      }
+    },
+    {
+      "id": "download-timeout",
+      "group": "code",
+      "p3": 3,
+      "studio": 3,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 3,
+        "rrf": 3,
+        "fusion": 3,
+        "stage1": 3,
+        "pooled": 3,
+        "rerank": 3,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 3,
+        "rrf": 3,
+        "fusion": 3,
+        "stage1": 3,
+        "pooled": 3,
+        "rerank": 3,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      }
+    },
+    {
+      "id": "tokenizer-needed",
+      "group": "code",
+      "p3": 3,
+      "studio": 3,
+      "p3Stages": {
+        "vector": 8,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      },
+      "studioStages": {
+        "vector": 9,
+        "fts": 1,
+        "rrf": 3,
+        "fusion": 3,
+        "stage1": 3,
+        "pooled": 3,
+        "rerank": 3,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      }
+    },
+    {
+      "id": "symbol-repair",
+      "group": "symbol",
+      "p3": 1,
+      "studio": 1,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      }
+    },
+    {
+      "id": "symbol-embedding",
+      "group": "symbol",
+      "p3": 1,
+      "studio": 1,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 1,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      }
+    },
+    {
+      "id": "doc-closing",
+      "group": "documentation",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 9,
+        "rrf": 3,
+        "fusion": 3,
+        "stage1": 3,
+        "pooled": 3,
+        "rerank": 3,
+        "scored": 24,
+        "dedup": null,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 9,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 23,
+        "dedup": null,
+        "final": null
+      }
+    },
+    {
+      "id": "doc-layout",
+      "group": "documentation",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 2,
+        "fts": 1,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 19,
+        "dedup": 17,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 2,
+        "fts": 1,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 18,
+        "dedup": 16,
+        "final": null
+      }
+    },
+    {
+      "id": "doc-worker-cache",
+      "group": "documentation",
+      "p3": null,
+      "studio": null,
+      "p3Stages": {
+        "vector": 25,
+        "fts": 3,
+        "rrf": 2,
+        "fusion": 2,
+        "stage1": 2,
+        "pooled": 2,
+        "rerank": 2,
+        "scored": 24,
+        "dedup": 17,
+        "final": null
+      },
+      "studioStages": {
+        "vector": 42,
+        "fts": 3,
+        "rrf": 6,
+        "fusion": 6,
+        "stage1": 6,
+        "pooled": 6,
+        "rerank": 6,
+        "scored": 27,
+        "dedup": 19,
+        "final": null
+      }
+    },
+    {
+      "id": "doc-cancel",
+      "group": "documentation",
+      "p3": 4,
+      "studio": 3,
+      "p3Stages": {
+        "vector": 1,
+        "fts": 2,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 4,
+        "dedup": 4,
+        "final": 4
+      },
+      "studioStages": {
+        "vector": 1,
+        "fts": 2,
+        "rrf": 1,
+        "fusion": 1,
+        "stage1": 1,
+        "pooled": 1,
+        "rerank": 1,
+        "scored": 3,
+        "dedup": 3,
+        "final": 3
+      }
+    }
+  ],
+  "qualification": {
+    "minimumP3": 24,
+    "minimumP3Documentation": 2,
+    "maximumStudioLosses": 0,
+    "advance": false,
+    "action": "keep existing local background embedding and ranker"
+  },
+  "guards": {
+    "dev": {
+      "outcome": "failed",
+      "elapsedSeconds": 6.396384574007243,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "dev-recovered": {
+      "outcome": "passed",
+      "elapsedSeconds": 37.04710297200654,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "query": {
+      "outcome": "passed",
+      "elapsedSeconds": 2.0648435659968527,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "fresh": {
+      "outcome": "passed",
+      "elapsedSeconds": 17.052958037995268,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "build": {
+      "outcome": "passed",
+      "elapsedSeconds": 1.5250722460041288,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "snapshot": {
+      "outcome": "passed",
+      "elapsedSeconds": 0.5238362140080426,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "restore": {
+      "outcome": "failed",
+      "elapsedSeconds": 0.34670651399937924,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "restore-node": {
+      "outcome": "passed",
+      "elapsedSeconds": 2.4822722889948636,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    }
+  },
+  "canary": {
+    "sourceCommit": "a9a6c5a9c913596285cc9547953d7ebcb1cbf253",
+    "rankingPatchSha256": "ff271746fee241b8d9828b9124cd709952f8adc76c941ef87c7638cb4ed8e9ae",
+    "builtSearcherSha256": "4b138f3f071ee6212d332dce62dcae993262a047c420c7f23f52ad0a92e453e0",
+    "rollbackSha256": "369aa5dc96099ad9ce522d813db6e62a178cd408cf1444e58e31722ff2451fd0",
+    "readback": [
+      {
+        "which": "state",
+        "count": 2584,
+        "files": 94,
+        "indices": [
+          "content_idx"
+        ]
+      },
+      {
+        "which": "rollback",
+        "count": 2584,
+        "files": 94,
+        "indices": [
+          "content_idx"
+        ]
+      }
+    ],
+    "liveTrialRun": false
+  }
+}

@@ -1,0 +1,31 @@
+--- a/src/lib/search/searcher.ts
++++ b/src/lib/search/searcher.ts
+@@ -1218,11 +1218,27 @@
+       const DEF_MATCH_BOOST =
+         Number.isFinite(envDefBoost) && envDefBoost >= 1 ? envDefBoost : 5;
+ 
++      // Partial reranking can change the order of scored documents while
++      // leaving documents outside the rerank batch in their fusion positions.
++      const partialRerankScores = new Map<string, number>();
++      if (rerankScoreByKey.size > 0 && rerankScoreByKey.size < displayCandidates.length) {
++        const scoredSlots = [...rerankScoreByKey.keys()]
++          .map((key) => candidateScores.get(key) ?? 0)
++          .sort((a, b) => b - a);
++        const reranked = [...rerankScoreByKey.entries()].sort((a, b) => b[1] - a[1]);
++        reranked.forEach(([key], index) => {
++          partialRerankScores.set(key, scoredSlots[index]);
++        });
++      }
++
+       const scored: ScoredItem[] = displayCandidates.map((doc, idx) => {
+         const key = doc.id || `${doc.path}:${doc.chunk_index}`;
+         const fusedScore = candidateScores.get(key) ?? 0;
+         const base = rerankScoreByKey.get(key) ?? (fusedScore || 1 / (idx + 1));
+-        const blended = base + FUSED_WEIGHT * fusedScore;
++        const slotScore = partialRerankScores.get(key);
++        const blended = slotScore === undefined
++          ? base + FUSED_WEIGHT * fusedScore
++          : (1 + FUSED_WEIGHT) * slotScore;
+         const structure = this.applyStructureBoost(
+           doc,
+           blended,

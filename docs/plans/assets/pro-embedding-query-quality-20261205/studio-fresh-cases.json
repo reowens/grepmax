@@ -1,0 +1,591 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "d6ba39063ea058a9046537ed34926e4ab4a15a09",
+  "generation": {
+    "tier": "small",
+    "vectorDim": 384,
+    "onnxModel": "onnx-community/granite-embedding-small-english-r2-ONNX",
+    "mlxModel": "ibm-granite/granite-embedding-small-english-r2",
+    "colbertModel": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8",
+    "onnxProfile": "dense=model_quantized.onnx;colbert=1-per-call",
+    "fingerprint": "8e2958f019e85b3201906cbb2ae8dc35ef1d8bbc2787b0c8350ffe45c12717e4"
+  },
+  "corpusSha256": "425079304226e709f5c0878b89bb9baf48229b52f3919784cac87432762ed2bd",
+  "cases": [
+    {
+      "id": "cpu-deadline",
+      "group": "code",
+      "query": "How much longer can a CPU embedding task run than a GPU task before the hard deadline?",
+      "expected": [
+        {
+          "path": "src/lib/workers/task-deadline.ts",
+          "startLine": 15,
+          "endLine": 15,
+          "quote": "1_800_000 : 300_000",
+          "spanSha256": "142b96d05853199f4937b1197362ad3265d0de4ff623720ced987d957ebf8c94",
+          "eligibleIds": [
+            "84201c9f8f70682574e42b4fb2936e6fc1ea111f4d29889c88cb454915f17cae"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "worker-chain",
+      "group": "code",
+      "query": "If a worker message handler rejects, will the next queued message still run?",
+      "expected": [
+        {
+          "path": "src/lib/workers/serialized-handler.ts",
+          "startLine": 6,
+          "endLine": 9,
+          "quote": "chain = chain.then( () => handler(message), () => handler(message),",
+          "spanSha256": "a8eded260e6f0d59be75bef670f16b4e24327a6585c8b55b49b99e64a07e6baf",
+          "eligibleIds": [
+            "489cb26449b19ee4d2af4ccec8a696f07b882c8251ef35ab126b6511b595a701"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "backend-error",
+      "group": "code",
+      "query": "Which error code tells the worker pool the embedding backend is unavailable?",
+      "expected": [
+        {
+          "path": "src/lib/workers/embedding-error.ts",
+          "startLine": 3,
+          "endLine": 3,
+          "quote": "EMBED_BACKEND_UNAVAILABLE",
+          "spanSha256": "68311e359a8c6cb5d0da0b5a90ee9adeffb0b1c8efd54620577d0eaac182c95d",
+          "eligibleIds": [
+            "99d54311aab1f8db754b3d9e7bafc63b6169533ad42c1e07df2d85134e825a09"
+          ]
+        },
+        {
+          "path": "src/lib/workers/embedding-error.ts",
+          "startLine": 12,
+          "endLine": 12,
+          "quote": "EMBED_BACKEND_UNAVAILABLE",
+          "spanSha256": "ab2cabb54de34bf5f66f9ce210889a714d319d60034d8566e9a98c1252fcde1b",
+          "eligibleIds": [
+            "898fe07b34a6d65fb471ef0bdeae03f6df7ff719c008e8d70f5ba80c0d35f199"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-maxsim",
+      "group": "symbol",
+      "query": "maxSim",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-math.ts",
+          "startLine": 44,
+          "endLine": 44,
+          "quote": "maxSim",
+          "spanSha256": "5fba5cd2142a4706e72a2a8ae5e5c640d31ccc81685305b0a53c95defdd84856",
+          "eligibleIds": [
+            "7c4be95578d55ac417a1c16429e302651ec3cf1ba35de8b40e8ba262c7188ee7"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "empty-maxsim",
+      "group": "code",
+      "query": "What score does ColBERT assign if the query or the document has no token embeddings?",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-math.ts",
+          "startLine": 50,
+          "endLine": 51,
+          "quote": "if (queryEmbeddings.length === 0 || docEmbeddings.length === 0) { return 0",
+          "spanSha256": "f4970d86f83eb15ed450fcd2f95728ba10b43781df81a044cef28f4bb3877f21",
+          "eligibleIds": [
+            "7c4be95578d55ac417a1c16429e302651ec3cf1ba35de8b40e8ba262c7188ee7"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-serialized",
+      "group": "symbol",
+      "query": "createSerializedHandler",
+      "expected": [
+        {
+          "path": "src/lib/workers/serialized-handler.ts",
+          "startLine": 1,
+          "endLine": 1,
+          "quote": "createSerializedHandler",
+          "spanSha256": "bb7012943c2e389d14d303129dabb1623970c3d4aea8e655ab3378f9e2dc645c",
+          "eligibleIds": [
+            "489cb26449b19ee4d2af4ccec8a696f07b882c8251ef35ab126b6511b595a701"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "intent-flow",
+      "group": "code",
+      "query": "Which search intent prioritizes orchestration when someone asks how an implementation works?",
+      "expected": [
+        {
+          "path": "src/lib/search/intent.ts",
+          "startLine": 19,
+          "endLine": 20,
+          "quote": "return { type: \"FLOW\", mode: \"orchestration_first\" }",
+          "spanSha256": "90f78533f911112ac6e00f2574e5e78ce674daec62a19b5a351e1a329c983f59",
+          "eligibleIds": [
+            "9a5e74ab704c5d5dff88e66c812f3d71d9fa46c63cc1a00fb0e76d28fa2818ce"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lexical-ok",
+      "group": "code",
+      "query": "Under what conditions does the lexical search stage emit no warning?",
+      "expected": [
+        {
+          "path": "src/lib/search/degradation.ts",
+          "startLine": 52,
+          "endLine": 52,
+          "quote": "if (state.available && !state.searchFailed) return undefined",
+          "spanSha256": "d7ff907fc0cfe1c248b836fb8c1b6a0406d882f76768e1021fcb190f877d4d5b",
+          "eligibleIds": [
+            "665851ddffd294d84484d2896989c69d0974a362de25c52d45609aa0692d224c"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "nested-root",
+      "group": "code",
+      "query": "When 2 registered roots contain a file, which root does archive classification use?",
+      "expected": [
+        {
+          "path": "src/lib/search/archive.ts",
+          "startLine": 23,
+          "endLine": 24,
+          "quote": "base.length > best.length",
+          "spanSha256": "b703b6e6494daef5306383db04e66539efd6ce6da1b8615a1c9187bd11a1e823",
+          "eligibleIds": [
+            "37368b88d41e63739d36cdc5a3855cefc1f2f6e13a971da56b65c929185720cd"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "outside-root",
+      "group": "code",
+      "query": "Can archive classification match a file outside the selected project root?",
+      "expected": [
+        {
+          "path": "src/lib/search/archive.ts",
+          "startLine": 37,
+          "endLine": 37,
+          "quote": "if (!path.startsWith(base)) return false",
+          "spanSha256": "2bab29b1bf95bde2d6188c284d2ec5355cd95abb61d5d5ac8bf3b4be833df6b8",
+          "eligibleIds": [
+            "8bd932b7338bf35a68d03a9dcd347d9ad136e30f983c83088277cdef9edf3b88"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cli-diversity",
+      "group": "code",
+      "query": "Will the CLI accept a decimal as the per-file search limit?",
+      "expected": [
+        {
+          "path": "src/lib/search/per-file.ts",
+          "startLine": 11,
+          "endLine": 12,
+          "quote": "must be a positive safe integer",
+          "spanSha256": "347a87c2a6de79b2fcdfd567f3e57d18cf99cedb78b5cdae654ca9a73a9aa5fa",
+          "eligibleIds": [
+            "3b2ad04a0662f4c4edf4b2afac19cd68d8bc288f5d26567992bfb410c29c5f1b"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unbuilt",
+      "group": "code",
+      "query": "How is embedding status reported for a project that has never finished indexing?",
+      "expected": [
+        {
+          "path": "src/lib/index/embedding-status.ts",
+          "startLine": 21,
+          "endLine": 22,
+          "quote": "built: null, state: \"unbuilt\"",
+          "spanSha256": "6873e6cb269a60d5b4133614e8c6593743aaaac93dd23bcddc6ca35d075e1ea6",
+          "eligibleIds": [
+            "d8a17754bbe88b35b90f024a13ccd1ca30dfbac9a922c2e58c97472a0d47f02f"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "identity-label",
+      "group": "code",
+      "query": "How many characters of the embedding fingerprint are printed in its short label?",
+      "expected": [
+        {
+          "path": "src/lib/index/embedding-status.ts",
+          "startLine": 29,
+          "endLine": 29,
+          "quote": "fingerprint.slice(0, 12)",
+          "spanSha256": "5f55680af83e6e08af287d8d8b00a896d833a4f73d0fce65639406b8f388d481",
+          "eligibleIds": [
+            "038151fc492d89ac8ebc70eaa88698f8be30e4977a7621a6969956d0b4b93c90"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ann-rows",
+      "group": "code",
+      "query": "How many rows does a table need by default before approximate indexing is considered?",
+      "expected": [
+        {
+          "path": "src/lib/store/ann-config.ts",
+          "startLine": 13,
+          "endLine": 13,
+          "quote": "GMAX_ANN_MIN_ROWS, 50_000",
+          "spanSha256": "d64d11d3a442809a2e4d041c9e261a6ed6d52a7d234bfc7327561947e5c54069",
+          "eligibleIds": [
+            "171747bd5137df4bdddd06a096b74733b9b1f9a1064bd0de088c4b2ffa6e8738"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "maintenance-policy",
+      "group": "code",
+      "query": "Where in the store does Gmax record its maintenance containment policy?",
+      "expected": [
+        {
+          "path": "src/lib/store/maintenance-policy.ts",
+          "startLine": 83,
+          "endLine": 83,
+          "quote": ".gmax-maintenance-policy.json",
+          "spanSha256": "4d64cdca3431694a70441dd207be543d00d26fb774eaadb52f8686b50a77ecd6",
+          "eligibleIds": [
+            "bf220a85e32153fb7e58a1255512b417e1a42b89577556f7481429e08715ba8f"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "store-blockers",
+      "group": "code",
+      "query": "How does a repair failure identify which processes hold the store lease?",
+      "expected": [
+        {
+          "path": "src/lib/store/torn-store.ts",
+          "startLine": 51,
+          "endLine": 51,
+          "quote": "pid=",
+          "spanSha256": "41f708062375e7b329f0e7c30dc6ed58bff3eedd164f8c3dbf367a1a4cc7aa27",
+          "eligibleIds": [
+            "5f30c697eada63c5004e81ca0205212803e40a8770c6b54b5cb8e8d6caa38b2c"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "manifest-safe",
+      "group": "code",
+      "query": "What does the manifest filename parser return if a version cannot fit in a safe JS integer?",
+      "expected": [
+        {
+          "path": "src/lib/store/torn-store.ts",
+          "startLine": 61,
+          "endLine": 61,
+          "quote": "version <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(version) : null",
+          "spanSha256": "01658d2e26ff334cc87ed4af422f35ab7577f077d45bb4be36218f90ca24d414",
+          "eligibleIds": [
+            "f59b13f17870e7a0b50fc5cf8fec431700cbdf00da1b57642d06219c570025a6"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "skipped-count",
+      "group": "code",
+      "query": "What attempt count and elapsed time are recorded for skipped compaction?",
+      "expected": [
+        {
+          "path": "src/lib/store/compaction-result.ts",
+          "startLine": 24,
+          "endLine": 26,
+          "quote": "attempts: 0, elapsedMs: 0",
+          "spanSha256": "7054de3e5f94064bda4727326bfa371600e9580fc4e82736fda27eb8294e3685",
+          "eligibleIds": [
+            "1d5bef52521a7e76dd35d3cae0c12275032f99d50b4ab330621e4cd8bda2f6fb"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "compaction-states",
+      "group": "code",
+      "query": "Which status strings will the compaction result parser accept?",
+      "expected": [
+        {
+          "path": "src/lib/store/compaction-result.ts",
+          "startLine": 36,
+          "endLine": 36,
+          "quote": "[\"completed\", \"skipped\", \"failed\"]",
+          "spanSha256": "f8b0e06471609645cb5c4605c5b975bf497c6e9370d543c773eb9d886db00cb4",
+          "eligibleIds": [
+            "417d43db84cc07255e744f9f428935515a75f51aa645ed0ce0bc8ebc5e128a38"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "verbs-order",
+      "group": "code",
+      "query": "In what order does the daemon enumerate registered read verbs?",
+      "expected": [
+        {
+          "path": "src/lib/daemon/read-verbs.ts",
+          "startLine": 77,
+          "endLine": 77,
+          "quote": "[...registry.keys()].sort()",
+          "spanSha256": "8562eb96dc32f1d3305d7041d1ca8db9224caa8be86e2764e034df4c3fdead18",
+          "eligibleIds": [
+            "08455daf505775a60c4605d9a34506358c7cbefffd93c77213aa5f81e8b83cc0"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "light-read",
+      "group": "code",
+      "query": "Do light read requests queue behind the daemon's heavy-read concurrency gate?",
+      "expected": [
+        {
+          "path": "src/lib/daemon/read-verbs.ts",
+          "startLine": 138,
+          "endLine": 138,
+          "quote": "isHeavyReadVerb(name) ? gate.run(signal, run) : run()",
+          "spanSha256": "ce73a3f892fc4117cb5e2dcd53837685735bb757b8ba0e55d269aa6bed5e3c85",
+          "eligibleIds": [
+            "405ebd7b7fc871d047dbfe0e63b2d4f57bd46c196bc67c4093d833b2cef1cfa0"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "event-gap",
+      "group": "code",
+      "query": "Which two kinds of watcher error count as a gap in event coverage?",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-errors.ts",
+          "startLine": 20,
+          "endLine": 20,
+          "quote": "error instanceof CoverageGap || isFSEventsGap(error)",
+          "spanSha256": "11be1507963923a395251b42d97fea69f6ab6a619d5f61a7c39c8468b64926c9",
+          "eligibleIds": [
+            "09c55a31c990ed6f8a48998a24fa99c85f624460b7b258d3b9b34cb7e78f55e9"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ignore-filename",
+      "group": "code",
+      "query": "Does the indexer recognize a configured ignore file by its basename or its full path?",
+      "expected": [
+        {
+          "path": "src/lib/index/file-policy.ts",
+          "startLine": 70,
+          "endLine": 70,
+          "quote": "this.ignoreFiles.includes(path.basename(absPath))",
+          "spanSha256": "c595fd1e21b9740032416d3f3f72ca8b8de9502e153e6e35dc15ee857a0ad21e",
+          "eligibleIds": [
+            "8ecc7d7d6f63d40cbcbd663423d408e3f29b30564b382dcafc9cc7090deb2580"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wire-clamp",
+      "group": "code",
+      "query": "How does the daemon handle a nonfinite numeric option on a rows request?",
+      "expected": [
+        {
+          "path": "src/lib/daemon/rows-handler.ts",
+          "startLine": 192,
+          "endLine": 192,
+          "quote": "if (!Number.isFinite(n)) return fallback",
+          "spanSha256": "8ac213730979c188887e293fc1c85a4e70312e0d283c1c7b5fb6acdf4b68bb4f",
+          "eligibleIds": [
+            "9702964856c89225bff0d621ffc02a0c4163d618dc0d2576260164a2312ac190"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "download-timeout",
+      "group": "code",
+      "query": "What timeout applies to the model download worker?",
+      "expected": [
+        {
+          "path": "src/lib/workers/download-worker.ts",
+          "startLine": 43,
+          "endLine": 43,
+          "quote": "5 * 60 * 1000",
+          "spanSha256": "5d2dc42ec366fc73796a2ebd9582b1b99adf9aa3d3d00d2bbe257671368d3be8",
+          "eligibleIds": [
+            "4499b7328ec9679a68c3feadb6d5ed8cf87bb6227a496b4b2b4db39b6ca69f50"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tokenizer-needed",
+      "group": "code",
+      "query": "What error is raised when a ColBERT query is tokenized before initialization?",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-tokenizer.ts",
+          "startLine": 57,
+          "endLine": 57,
+          "quote": "Tokenizer not initialized. Call init() first.",
+          "spanSha256": "ddb6cb3e252a881a06c3d8d3e988f823c385d89974b15f95f59ef75876c98483",
+          "eligibleIds": [
+            "3aa8694dfa70222c9cf3fd8b178337f016254ddae2357bce2de1bf7bab930add",
+            "b12a61145130f569a34b6b43f1c7ad2d3e2e61fd79000ad1855b005c10f84e3c"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-repair",
+      "group": "symbol",
+      "query": "describeRepairFailure",
+      "expected": [
+        {
+          "path": "src/lib/store/torn-store.ts",
+          "startLine": 49,
+          "endLine": 49,
+          "quote": "describeRepairFailure",
+          "spanSha256": "6a185d6f2c9a1ae31ebd7cf1db1d2b3c9c04e638eb2eb0a459da82c9868c5dee",
+          "eligibleIds": [
+            "5f30c697eada63c5004e81ca0205212803e40a8770c6b54b5cb8e8d6caa38b2c"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-embedding",
+      "group": "symbol",
+      "query": "countLegacyEmbeddingProjects",
+      "expected": [
+        {
+          "path": "src/lib/index/embedding-status.ts",
+          "startLine": 32,
+          "endLine": 32,
+          "quote": "countLegacyEmbeddingProjects",
+          "spanSha256": "957da3b7ce32404550a6ec0f0861e503364f2c1d3c5c7bedd94c6ae0ee3f3b7e",
+          "eligibleIds": [
+            "51b55ab21f9383a4038cf72e2fcb159a9d3736eabdd11c4ad25a42af422c0f2c"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-closing",
+      "group": "documentation",
+      "query": "What does the CLI guide advise while the daemon is closing?",
+      "expected": [
+        {
+          "path": "docs/cli-error-guidance.md",
+          "startLine": 12,
+          "endLine": 12,
+          "quote": "wait for shutdown to finish",
+          "spanSha256": "91d80ac250b0ac59d51d7a9ee5a8d4a52057246a0c5000114a011b7d8814ab66",
+          "eligibleIds": [
+            "a2ccf57753424de8c0ee1a1dd96b8821341da991b41919d8e71ab35bb7875056"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-layout",
+      "group": "documentation",
+      "query": "According to the embedding layout decision, do projects store chunks in separate tables today?",
+      "expected": [
+        {
+          "path": "docs/embedding-layout-decision.md",
+          "startLine": 62,
+          "endLine": 62,
+          "quote": "the `chunks` table is **shared across all projects**",
+          "spanSha256": "c9347d5c2d3f24f3bd031ccfc70bc9211b6f5567d6b2eca6214b3ab258a49ad5",
+          "eligibleIds": [
+            "bb0f497e9793781451f2a6dad58d319a3cf6b8556c46cc474f167d456ac953d2"
+          ]
+        },
+        {
+          "path": "docs/embedding-layout-decision.md",
+          "startLine": 80,
+          "endLine": 80,
+          "quote": "One table, all projects share it",
+          "spanSha256": "e9e4385d0e849872af302cd59b83a77b9c4faab3c35fa1c14301cbf10e527f00",
+          "eligibleIds": [
+            "06b81d64aa361128bc2855c0fc1851533f105bf4596fa89b1c4def655074f344"
+          ]
+        },
+        {
+          "path": "docs/embedding-layout-decision.md",
+          "startLine": 78,
+          "endLine": 78,
+          "quote": "assume ONE table scoped by prefix",
+          "spanSha256": "825726c4e8a30ff6c5526783ac64e8d2ef5f6860b1567ed5efe0fe5841331e06",
+          "eligibleIds": [
+            "06b81d64aa361128bc2855c0fc1851533f105bf4596fa89b1c4def655074f344"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-worker-cache",
+      "group": "documentation",
+      "query": "Can a remote embedding request choose a cache location according to the worker guide?",
+      "expected": [
+        {
+          "path": "docs/remote-embedding-worker.md",
+          "startLine": 32,
+          "endLine": 32,
+          "quote": "No request chooses executable instructions or cache paths",
+          "spanSha256": "422c929383fa456af5c2b2f61b9d088d49343219840c52b185fa80c2982439b6",
+          "eligibleIds": [
+            "c96431fd63d4a69c8a4765381a42465b3069a15af3bbb86bd9969ca67db5debc"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-cancel",
+      "group": "documentation",
+      "query": "According to the limitations guide, does canceling an MCP read disconnect the other clients too?",
+      "expected": [
+        {
+          "path": "docs/known-limitations.md",
+          "startLine": 123,
+          "endLine": 123,
+          "quote": "Aborting closes only that request's Unix IPC connection",
+          "spanSha256": "36ff04360032672922f910c73babd3ea797539d58b21c766666b6bc47976939f",
+          "eligibleIds": [
+            "0f941a090b49445a3435243102336b5ab15f1c0f197d0b6e5387439933f2d689"
+          ]
+        }
+      ]
+    }
+  ]
+}
