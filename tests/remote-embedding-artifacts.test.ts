@@ -1,3 +1,6 @@
+import * as childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { createHash } from "node:crypto";
 import {
   mkdir,
@@ -9,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { resolveEmbeddingGeneration } from "../src/lib/index/embedding-generation";
 import {
   type PreparedEmbeddingFile,
@@ -103,6 +106,130 @@ async function fixture() {
 }
 
 describe("prepared embedding artifact verifier, fake file bytes only", () => {
+  it("binds Metal to arm64 macOS, the dense backend, and the prepared interpreter", async () => {
+    const f = await fixture();
+    try {
+      const metal: PreparedEmbeddingManifest = {
+        ...f.manifest,
+        runtime: {
+          ...f.manifest.runtime,
+          platform: "darwin",
+          architecture: "arm64",
+        },
+        policy: { ...f.manifest.policy, preprocessing: "gmax-mlx-hybrid-v1" },
+      };
+      const cpu = preparedEmbeddingDigests({
+        ...metal,
+        policy: f.manifest.policy,
+      });
+      const gpu = preparedEmbeddingDigests(metal);
+      expect(gpu.artifactDigest).not.toBe(cpu.artifactDigest);
+      expect(gpu.runtimeDigest).not.toBe(cpu.runtimeDigest);
+      expect(() =>
+        validatePreparedEmbeddingManifest({
+          ...metal,
+          runtime: { ...metal.runtime, platform: "linux" },
+        }),
+      ).toThrow("contract");
+      const { verifyMetalPython } = await import(
+        "../src/lib/workers/remote-embedding/metal-granite"
+      );
+      const file = path.join(f.root, "interpreter");
+      const dir = path.join(f.roots.runtime, ".gmax-mlx");
+      await mkdir(dir);
+      await writeFile(file, "fixture");
+      await writeFile(
+        path.join(dir, "python.json"),
+        JSON.stringify({ path: file, sha256: hash("fixture") }),
+      );
+      expect(await verifyMetalPython(f.roots.runtime)).toBe(file);
+      await writeFile(file, "changed");
+      await expect(verifyMetalPython(f.roots.runtime)).rejects.toThrow(
+        "changed",
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("sends one dense batch to its owned helper and waits for close on cancellation", async () => {
+    const f = await fixture();
+    try {
+      const { metalGranite } = await import(
+        "../src/lib/workers/remote-embedding/metal-granite"
+      );
+      const file = path.join(f.root, "python");
+      const dir = path.join(f.roots.runtime, ".gmax-mlx");
+      await mkdir(dir);
+      await writeFile(file, "fixture");
+      await writeFile(
+        path.join(dir, "python.json"),
+        JSON.stringify({ path: file, sha256: hash("fixture") }),
+      );
+      const controller = new AbortController();
+      const dense = metalGranite(f.roots, f.identity(), controller.signal);
+      const reply = {
+        model: f.generation.mlxModel,
+        dim: f.generation.vectorDim,
+        vectors: [
+          Array.from({ length: f.generation.vectorDim }, (_, i) =>
+            Number(i === 0),
+          ),
+        ],
+      };
+      let cancelled = false;
+      let release: () => void = () => {};
+      let announce: () => void = () => {};
+      const started = new Promise<void>((resolve) => {
+        announce = resolve;
+      });
+      const exec = vi.spyOn(childProcess, "execFile").mockImplementation(((
+        bin,
+        args,
+        options,
+        callback,
+      ) => {
+        expect(bin).toBe(file);
+        expect(args.slice(0, 3)).toEqual(["-I", "-B", "-S"]);
+        expect(options.env.HF_HUB_OFFLINE).toBe("1");
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          kill: vi.fn(() => true),
+        });
+        child.stdin.on("data", (bytes) => {
+          expect(JSON.parse(bytes.toString())).toEqual(["example"]);
+          release = () => {
+            callback(null, JSON.stringify(reply));
+            child.emit("close");
+          };
+          if (cancelled) announce();
+          else queueMicrotask(release);
+        });
+        return child;
+      }) as typeof childProcess.execFile);
+      try {
+        const output = await dense.runBatch(["example"]);
+        expect(output[0]).toBeInstanceOf(Float32Array);
+        expect(output[0][0]).toBe(1);
+        cancelled = true;
+        let settled = false;
+        const interrupted = dense.runBatch(["example"]).finally(() => {
+          settled = true;
+        });
+        await started;
+        controller.abort(new Error("Stop this job"));
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        release();
+        await expect(interrupted).rejects.toThrow("Stop this job");
+      } finally {
+        exec.mockRestore();
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it("binds complete inventories and selects Granite q4 before the float model", async () => {
     const f = await fixture();
     try {

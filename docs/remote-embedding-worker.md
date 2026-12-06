@@ -19,8 +19,7 @@ by repository; no relative URL assumes both checkouts share one tree.
 [Private entrypoint](../src/embedding-batch.ts) reads fixed bounded
 `embedding-input.json` and atomically writes `embeddings.json`. It calls the
 [executor](../src/lib/workers/remote-embedding-executor.ts) with the
-[prepared ONNX factory](../src/lib/workers/remote-embedding/onnx-runtime.ts),
-not a permanent refusal stub. Exact model/tokenizer/runtime inventory is verified;
+[prepared hybrid factory](../src/lib/workers/remote-embedding/onnx-runtime.ts). The manifest selects CPU Granite or Metal Granite with CPU ColBERT. Exact model/tokenizer/runtime inventory is verified;
 offline flags precede lazy model imports, transformer cache writes are disabled,
 and Granite/ColBERT use the explicit verified model root. Owned sessions are
 disposed after native settlement. Source hashes do not themselves enforce cache
@@ -48,6 +47,27 @@ stop and terminal cleanup evidence; unknown custody is retained without duplicat
 submission or silent local-inference fallback. P3 keeps the only store writer.
 Models cold-load per one-shot job and are reused within that job; no permanent
 model service was added. No fan, memory or speed improvement is claimed.
+
+## Preparing the Apple Silicon backend
+
+The fixed job accepts `gmax-mlx-hybrid-v1` for the small Granite generation on
+arm64 macOS. The [asset staging script](../scripts/stage-metal-granite.py)
+takes a commit, the Granite snapshot, the ONNX model directory, the measured
+MLX wheel and its package lock. It writes a commit directory under
+`--assets-dir` only after its model and dependency checks pass.
+
+Stage that directory under the worker cache's `.embedding-assets/` before the
+named prepare. The prepare uses managed Python 3.13.18, the locked packages and
+the source commit. It verifies the package files, interpreter digest and model
+inventory. Its receipt supplies the identity for a disposable client's
+`backgroundEmbedding.identity`. Select `remote` mode, the named worker,
+the source checkout and the same full commit. The normal file watcher sends
+each batch through the existing client and writes the returned rows locally.
+
+The [dense helper](../scripts/metal-granite-job.py) runs once per fixed job
+inside its process group and reads one batch on stdin. It returns validated
+vectors on stdout. The adapter runs inference offline with read-only access to the prepared cache. The [rollout plan](plans/gmax-studio-rollout.md)
+owns native qualification and the decision to enable the backend.
 
 ## Historical operation-local SSH source correction
 
