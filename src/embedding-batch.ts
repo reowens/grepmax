@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveEmbeddingGeneration } from "./lib/index/embedding-generation";
-import { createPreparedOnnxRuntime } from "./lib/workers/remote-embedding/onnx-runtime";
+import { createPreparedHybridRuntime } from "./lib/workers/remote-embedding/onnx-runtime";
 import {
   REMOTE_EMBEDDING_LIMITS,
   validateRemoteEmbeddingRequest,
@@ -88,9 +88,14 @@ async function main() {
         ? { dependencies: process.env.GMAX_EMBED_DEPENDENCIES_ROOT }
         : {}),
     });
+    if (manifest.policy.preprocessing === "gmax-mlx-hybrid-v1")
+      await (
+        await import("./lib/workers/remote-embedding/metal-granite")
+      ).verifyMetalPython(runtime);
     console.log(
       JSON.stringify({
         ...describeRemoteEmbeddingWorker(),
+        backend: manifest.policy.preprocessing,
         prepared: "bytes_verified",
         identity,
         inference: "unexercised",
@@ -118,13 +123,18 @@ async function main() {
   try {
     const result = await executeRemoteEmbeddingBatch(
       request,
-      createPreparedOnnxRuntime(manifest, request.identity, {
-        models,
-        runtime,
-        ...(process.env.GMAX_EMBED_DEPENDENCIES_ROOT
-          ? { dependencies: process.env.GMAX_EMBED_DEPENDENCIES_ROOT }
-          : {}),
-      }),
+      createPreparedHybridRuntime(
+        manifest,
+        request.identity,
+        {
+          models,
+          runtime,
+          ...(process.env.GMAX_EMBED_DEPENDENCIES_ROOT
+            ? { dependencies: process.env.GMAX_EMBED_DEPENDENCIES_ROOT }
+            : {}),
+        },
+        controller.signal,
+      ),
       { signal: controller.signal },
     );
     const data = JSON.stringify(result);

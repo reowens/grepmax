@@ -1,5 +1,8 @@
 import * as path from "node:path";
-import { verifyPreparedEmbeddingArtifacts } from "../remote-embedding-artifacts";
+import {
+  validatePreparedEmbeddingManifest,
+  verifyPreparedEmbeddingArtifacts,
+} from "../remote-embedding-artifacts";
 import type { PreparedRemoteEmbeddingRuntime } from "../remote-embedding-executor";
 import {
   type PreparedEmbeddingIdentity,
@@ -9,11 +12,15 @@ import {
 /** Called only inside the trusted fixed job, with adapter-owned canonical roots.
  * This factory does not claim containment or authorize a host/model invocation.
  */
-export function createPreparedOnnxRuntime(
+export function createPreparedHybridRuntime(
   manifest: unknown,
   value: PreparedEmbeddingIdentity,
   roots: { models: string; runtime: string; dependencies?: string },
+  signal?: AbortSignal,
 ): PreparedRemoteEmbeddingRuntime {
+  const mlx =
+    validatePreparedEmbeddingManifest(manifest).policy.preprocessing ===
+    "gmax-mlx-hybrid-v1";
   const identity = validatePreparedEmbeddingIdentity(value);
   let verified = false;
   let created = false;
@@ -40,11 +47,17 @@ export function createPreparedOnnxRuntime(
         import("../embeddings/granite"),
         import("../embeddings/colbert"),
       ]);
-      const granite = new GraniteModel(
-        identity.generation.vectorDim,
-        identity.generation.onnxModel,
-        path.resolve(roots.models),
-      );
+      const granite = mlx
+        ? (await import("./metal-granite")).metalGranite(
+            roots,
+            identity,
+            signal,
+          )
+        : new GraniteModel(
+            identity.generation.vectorDim,
+            identity.generation.onnxModel,
+            path.resolve(roots.models),
+          );
       const colbert = new ColbertModel(
         identity.generation.colbertModel,
         path.resolve(roots.models),
@@ -67,4 +80,17 @@ export function createPreparedOnnxRuntime(
       };
     },
   };
+}
+
+export function createPreparedOnnxRuntime(
+  manifest: unknown,
+  identity: PreparedEmbeddingIdentity,
+  roots: { models: string; runtime: string; dependencies?: string },
+): PreparedRemoteEmbeddingRuntime {
+  if (
+    validatePreparedEmbeddingManifest(manifest).policy.preprocessing !==
+    "gmax-onnx-hybrid-v1"
+  )
+    throw new Error("ONNX runtime requires an ONNX manifest");
+  return createPreparedHybridRuntime(manifest, identity, roots);
 }

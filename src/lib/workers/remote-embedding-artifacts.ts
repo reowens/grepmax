@@ -28,11 +28,11 @@ export interface PreparedEmbeddingManifest {
   policy: {
     cache: "read-only";
     downloads: "forbidden";
-    preprocessing: "gmax-onnx-hybrid-v1";
+    preprocessing: "gmax-onnx-hybrid-v1" | "gmax-mlx-hybrid-v1";
   };
 }
 
-// This binds the existing Granite/ColBERT document path, not the MLX route.
+// Keep the ONNX identity stable for existing prepared caches.
 const preprocessing = {
   granite: `${ONNX_DENSE_FILE};cpu;1-per-call;max256;masked-mean;L2;float32`,
   colbert:
@@ -139,7 +139,12 @@ export function validatePreparedEmbeddingManifest(
     Number(value.colbertDim) > 1024 ||
     value.policy.cache !== "read-only" ||
     value.policy.downloads !== "forbidden" ||
-    value.policy.preprocessing !== "gmax-onnx-hybrid-v1" ||
+    (value.policy.preprocessing !== "gmax-onnx-hybrid-v1" &&
+      !(
+        value.policy.preprocessing === "gmax-mlx-hybrid-v1" &&
+        value.runtime.platform === "darwin" &&
+        value.runtime.architecture === "arm64"
+      )) ||
     typeof value.runtime.platform !== "string" ||
     !["darwin", "win32", "linux"].includes(value.runtime.platform) ||
     typeof value.runtime.architecture !== "string" ||
@@ -189,7 +194,7 @@ export function validatePreparedEmbeddingManifest(
     policy: {
       cache: "read-only",
       downloads: "forbidden",
-      preprocessing: "gmax-onnx-hybrid-v1",
+      preprocessing: value.policy.preprocessing,
     },
     runtime: {
       platform: String(value.runtime.platform),
@@ -210,7 +215,9 @@ export function preparedEmbeddingDigests(value: unknown) {
       m.generationFingerprint,
       m.colbertDim,
       m.policy,
-      preprocessing,
+      m.policy.preprocessing === "gmax-mlx-hybrid-v1"
+        ? { ...preprocessing, granite: "mlx;metal;max256;pooled;L2;small-r2" }
+        : preprocessing,
       m.models,
     ]),
     runtimeDigest: digest(["gmax-embedding-runtime-v1", m.policy, m.runtime]),
@@ -362,7 +369,12 @@ export async function verifyPreparedEmbeddingArtifacts(
   )
     refuse("prepared runtime platform differs");
   const modelNames = new Set(manifest.models.map((file) => file.path));
-  const granite = expected.generation.onnxModel,
+  const mlx = manifest.policy.preprocessing === "gmax-mlx-hybrid-v1";
+  if (mlx && expected.generation.tier !== "small")
+    refuse("unsupported MLX model");
+  const granite = mlx
+      ? expected.generation.mlxModel
+      : expected.generation.onnxModel,
     colbert = expected.generation.colbertModel;
   safePath(granite);
   safePath(colbert);
@@ -375,10 +387,16 @@ export async function verifyPreparedEmbeddingArtifacts(
       if (!modelNames.has(`${model}/${file}`))
         refuse("required tokenizer/model metadata absent");
   }
-  const graniteFile = `${granite}/onnx/${ONNX_DENSE_FILE}`;
+  const graniteFile = mlx
+    ? `${granite}/model.safetensors`
+    : `${granite}/onnx/${ONNX_DENSE_FILE}`;
   const colbertFile = `${colbert}/onnx/model_int8.onnx`;
   if (!modelNames.has(graniteFile) || !modelNames.has(colbertFile))
-    refuse("required ONNX artifact absent");
+    refuse(
+      mlx
+        ? "required Metal hybrid artifact absent"
+        : "required ONNX artifact absent",
+    );
   if (
     manifest.models.some(
       (file) =>
@@ -411,6 +429,18 @@ export async function verifyPreparedEmbeddingArtifacts(
     "package.json",
     "pnpm-lock.yaml",
     "src/config.ts",
+    ...(mlx
+      ? [
+          "src/embedding-batch.ts",
+          "scripts/metal-granite-job.py",
+          "mlx-embed-server/server.py",
+          "mlx-embed-server/gemma_backend.py",
+          "mlx-embed-server/gemma-contract.json",
+          ".gmax-mlx/uv.lock",
+          ".gmax-mlx/python.json",
+          ".gmax-mlx/packages/mlx_embeddings/__init__.py",
+        ]
+      : []),
     "src/lib/workers/colbert-tokenizer.ts",
     "src/lib/workers/embeddings/granite.ts",
     "src/lib/workers/embeddings/colbert.ts",
