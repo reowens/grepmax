@@ -10,6 +10,7 @@ import {
   type VectorRecord,
 } from "../store/types";
 import type { VectorDB } from "../store/vector-db";
+import { isMarkdownFile } from "../utils/file-utils";
 import {
   escapeSqlString,
   normalizePath,
@@ -71,6 +72,13 @@ function materializeSearchRow<T extends Record<string, unknown>>(row: T): T {
 }
 
 const SHORT_CONTENT_LENGTH = 50;
+
+function isTestPath(path: string): boolean {
+  return (
+    /(^|\/)(__tests__|tests?|specs?|benchmark)(\/|$)/i.test(path) ||
+    /\.(test|spec)\.[cm]?[jt]sx?$/i.test(path)
+  );
+}
 
 function isDocOrData(record: Partial<VectorRecord>): boolean {
   const pathStr = (record.path || "").toLowerCase();
@@ -430,14 +438,7 @@ export class Searcher {
       }
     }
 
-    const pathStr = (record.path || "").toLowerCase();
-
-    // Use path-segment and filename patterns to avoid false positives like "latest"
-    const isTestPath =
-      /(^|\/)(__tests__|tests?|specs?|benchmark)(\/|$)/i.test(pathStr) ||
-      /\.(test|spec)\.[cm]?[jt]sx?$/i.test(pathStr);
-
-    if (isTestPath && !preference?.tests) {
+    if (isTestPath(record.path ?? "") && !preference?.tests) {
       const testPenalty =
         Number.parseFloat(process.env.GMAX_TEST_PENALTY ?? "") || 0.5;
       adjusted *= testPenalty;
@@ -861,7 +862,8 @@ export class Searcher {
       diagnostics?.capture("fts", ftsResults);
       diagnostics?.capture("rrf", fused);
 
-      // Free raw search results — docMap holds the only needed references
+      const denseHead = vectorResults.slice(0, 3);
+      // Release the full retrieval lists after keeping the semantic head.
       vectorResults.length = 0;
       ftsResults.length = 0;
 
@@ -1218,6 +1220,43 @@ export class Searcher {
       const DEF_MATCH_BOOST =
         Number.isFinite(envDefBoost) && envDefBoost >= 1 ? envDefBoost : 5;
 
+      // Favor answer-bearing passages already admitted by retrieval. This keeps
+      // large structural chunks and file anchors from using every display slot.
+      const passageBoost = new Map<string, number>();
+      if (
+        !symbolQuery &&
+        !requestedRerank &&
+        !seedCtx.active &&
+        !preference.tests &&
+        !preference.history
+      ) {
+        if (preference.documentation) {
+          const admitted = new Set(displayCandidates.map((doc) => doc.id));
+          for (const doc of fused.slice(0, 10)) {
+            if (
+              !doc.id ||
+              !admitted.has(doc.id) ||
+              doc.is_anchor ||
+              !isMarkdownFile(doc.path) ||
+              docStatusOf(doc)
+            )
+              continue;
+            passageBoost.set(doc.id, 2);
+            if (passageBoost.size === 2) break;
+          }
+        } else {
+          const body = denseHead.find(
+            (doc) =>
+              !doc.is_anchor &&
+              !isDocOrData(doc) &&
+              !isTestPath(doc.path) &&
+              doc.end_line > doc.start_line &&
+              (doc.chunk_type === "function" || doc.chunk_type === "method"),
+          );
+          if (body?.id) passageBoost.set(body.id, 1.5);
+        }
+      }
+
       const scored: ScoredItem[] = displayCandidates.map((doc, idx) => {
         const key = doc.id || `${doc.path}:${doc.chunk_index}`;
         const fusedScore = candidateScores.get(key) ?? 0;
@@ -1230,7 +1269,7 @@ export class Searcher {
           preference,
           docStatusOf(doc),
         );
-        let boosted = structure.score;
+        let boosted = structure.score * (passageBoost.get(key) ?? 1);
         if (
           symbolQuery &&
           readSymbolArray(

@@ -17,7 +17,10 @@ export function artifactPreference(query: string): ArtifactPreference {
     // "manual" and "guide" also occur in ordinary code questions (manual memory
     // management, guide rails). Require a noun position for those ambiguous words.
     documentation:
-      /\b(?:documentation|docs?|readme)\b|\b(?:guides?|manuals?)(?=\s*(?:[?.!,;:]|$))|\b(?:guides?|manuals?)\s+(?:for|on|about|that|which|describes?|explains?|covers?|should)\b/i.test(
+      /\b(?:documentation|docs?|readme|runbooks?)\b|\b(?:guides?|manuals?)(?=\s*(?:[?.!,;:]|$))|\b(?:guides?|manuals?)\s+(?:for|on|about|that|which|describes?|explains?|covers?|advises?|says?|recommends?|should)\b/i.test(
+        query,
+      ) ||
+      /\baccording to (?:the )?(?:[\w-]+\s+){0,4}(?:decision|guide|manual)(?=\s*(?:[,?.!:;]|$))/i.test(
         query,
       ),
     // Not bare "history", "archive" or "old": "conversation history" is common

@@ -1,0 +1,1138 @@
+{
+  "purpose": "Development regression replay using previously exposed answers. Independent qualification remains open.",
+  "limits": {
+    "results": 10,
+    "perFile": 3
+  },
+  "execution": "Both saved indexes searched on P3 using the normal Searcher, identical query encodings and the original lexical order. A hit requires the labeled answer in the visible excerpt.",
+  "fixtures": {
+    "dev": {
+      "file": "cases.json",
+      "sha256": "2fc3cefde75a2b1b1b3d4630ca0a3f7b4e84b49bedbaa7cf7484af1ff3116369"
+    },
+    "hold": {
+      "file": "studio-holdout-cases.json",
+      "sha256": "3bbbafa487117c6cbdb1cac3435e7e5e668331ec6da5b8ba481c52619268ee4c"
+    },
+    "fresh": {
+      "file": "studio-fresh-cases.json",
+      "sha256": "c46af8c1ebbf322ed424bc211509e73e30ca7b94a3e39dd3e8af9643224912cb"
+    }
+  },
+  "scoreByIndex": {
+    "fresh-p3": {
+      "count": 32,
+      "before": 21,
+      "after": 26,
+      "mrrBefore": 0.27963789682539675,
+      "mrrAfter": 0.5716145833333334,
+      "delta": 0.2919766865079366,
+      "gains": [
+        "maintenance-policy",
+        "manifest-safe",
+        "doc-closing",
+        "doc-layout",
+        "doc-worker-cache"
+      ],
+      "losses": [],
+      "docs": {
+        "count": 4,
+        "before": 1,
+        "after": 4,
+        "mrrBefore": 0.0625,
+        "mrrAfter": 0.75,
+        "delta": 0.6875,
+        "gains": [
+          "doc-closing",
+          "doc-layout",
+          "doc-worker-cache"
+        ],
+        "losses": []
+      }
+    },
+    "fresh-studio": {
+      "count": 32,
+      "before": 19,
+      "after": 26,
+      "mrrBefore": 0.28289930555555554,
+      "mrrAfter": 0.5894097222222223,
+      "delta": 0.3065104166666668,
+      "gains": [
+        "lexical-ok",
+        "ann-rows",
+        "maintenance-policy",
+        "manifest-safe",
+        "doc-closing",
+        "doc-layout",
+        "doc-worker-cache"
+      ],
+      "losses": [],
+      "docs": {
+        "count": 4,
+        "before": 1,
+        "after": 4,
+        "mrrBefore": 0.08333333333333333,
+        "mrrAfter": 0.6875,
+        "delta": 0.6041666666666666,
+        "gains": [
+          "doc-closing",
+          "doc-layout",
+          "doc-worker-cache"
+        ],
+        "losses": []
+      }
+    },
+    "dev-p3": {
+      "count": 32,
+      "before": 20,
+      "after": 21,
+      "mrrBefore": 0.303125,
+      "mrrAfter": 0.44427083333333334,
+      "delta": 0.14114583333333336,
+      "gains": [
+        "fts-complete"
+      ],
+      "losses": [],
+      "docs": {
+        "count": 4,
+        "before": 2,
+        "after": 3,
+        "mrrBefore": 0.08125,
+        "mrrAfter": 0.3833333333333333,
+        "delta": 0.3020833333333333,
+        "gains": [
+          "fts-complete"
+        ],
+        "losses": []
+      }
+    },
+    "dev-studio": {
+      "count": 32,
+      "before": 20,
+      "after": 21,
+      "mrrBefore": 0.2631820436507936,
+      "mrrAfter": 0.3901041666666666,
+      "delta": 0.12692212301587297,
+      "gains": [
+        "fts-complete"
+      ],
+      "losses": [],
+      "docs": {
+        "count": 4,
+        "before": 2,
+        "after": 3,
+        "mrrBefore": 0.07738095238095238,
+        "mrrAfter": 0.375,
+        "delta": 0.2976190476190476,
+        "gains": [
+          "fts-complete"
+        ],
+        "losses": []
+      }
+    },
+    "hold-p3": {
+      "count": 32,
+      "before": 16,
+      "after": 20,
+      "mrrBefore": 0.2642609126984127,
+      "mrrAfter": 0.4555059523809524,
+      "delta": 0.1912450396825397,
+      "gains": [
+        "lease-clamp",
+        "lease-release",
+        "doc-fts-size",
+        "doc-job-paths"
+      ],
+      "losses": [],
+      "docs": {
+        "count": 4,
+        "before": 1,
+        "after": 3,
+        "mrrBefore": 0.03571428571428571,
+        "mrrAfter": 0.5625,
+        "delta": 0.5267857142857143,
+        "gains": [
+          "doc-fts-size",
+          "doc-job-paths"
+        ],
+        "losses": []
+      }
+    },
+    "hold-studio": {
+      "count": 32,
+      "before": 18,
+      "after": 21,
+      "mrrBefore": 0.2784722222222222,
+      "mrrAfter": 0.42951388888888886,
+      "delta": 0.15104166666666669,
+      "gains": [
+        "lease-clamp",
+        "lease-release",
+        "doc-job-paths"
+      ],
+      "losses": [],
+      "docs": {
+        "count": 4,
+        "before": 2,
+        "after": 3,
+        "mrrBefore": 0.06666666666666667,
+        "mrrAfter": 0.4375,
+        "delta": 0.37083333333333335,
+        "gains": [
+          "doc-job-paths"
+        ],
+        "losses": []
+      }
+    }
+  },
+  "caseRanks": {
+    "fresh-p3": {
+      "cpu-deadline": [
+        4,
+        4
+      ],
+      "worker-chain": [
+        8,
+        8
+      ],
+      "backend-error": [
+        4,
+        1
+      ],
+      "symbol-maxsim": [
+        1,
+        1
+      ],
+      "empty-maxsim": [
+        null,
+        null
+      ],
+      "symbol-serialized": [
+        1,
+        1
+      ],
+      "intent-flow": [
+        8,
+        1
+      ],
+      "lexical-ok": [
+        7,
+        1
+      ],
+      "nested-root": [
+        null,
+        null
+      ],
+      "outside-root": [
+        3,
+        1
+      ],
+      "cli-diversity": [
+        4,
+        2
+      ],
+      "unbuilt": [
+        4,
+        2
+      ],
+      "identity-label": [
+        4,
+        1
+      ],
+      "ann-rows": [
+        9,
+        2
+      ],
+      "maintenance-policy": [
+        null,
+        1
+      ],
+      "store-blockers": [
+        9,
+        2
+      ],
+      "manifest-safe": [
+        null,
+        4
+      ],
+      "skipped-count": [
+        3,
+        1
+      ],
+      "compaction-states": [
+        1,
+        2
+      ],
+      "verbs-order": [
+        null,
+        null
+      ],
+      "light-read": [
+        2,
+        3
+      ],
+      "event-gap": [
+        null,
+        null
+      ],
+      "ignore-filename": [
+        null,
+        null
+      ],
+      "wire-clamp": [
+        null,
+        null
+      ],
+      "download-timeout": [
+        3,
+        2
+      ],
+      "tokenizer-needed": [
+        3,
+        3
+      ],
+      "symbol-repair": [
+        1,
+        1
+      ],
+      "symbol-embedding": [
+        1,
+        1
+      ],
+      "doc-closing": [
+        null,
+        2
+      ],
+      "doc-layout": [
+        null,
+        2
+      ],
+      "doc-worker-cache": [
+        null,
+        1
+      ],
+      "doc-cancel": [
+        4,
+        1
+      ]
+    },
+    "fresh-studio": {
+      "cpu-deadline": [
+        4,
+        1
+      ],
+      "worker-chain": [
+        9,
+        9
+      ],
+      "backend-error": [
+        5,
+        1
+      ],
+      "symbol-maxsim": [
+        1,
+        1
+      ],
+      "empty-maxsim": [
+        null,
+        null
+      ],
+      "symbol-serialized": [
+        1,
+        1
+      ],
+      "intent-flow": [
+        5,
+        1
+      ],
+      "lexical-ok": [
+        null,
+        1
+      ],
+      "nested-root": [
+        null,
+        null
+      ],
+      "outside-root": [
+        2,
+        1
+      ],
+      "cli-diversity": [
+        4,
+        1
+      ],
+      "unbuilt": [
+        4,
+        2
+      ],
+      "identity-label": [
+        3,
+        1
+      ],
+      "ann-rows": [
+        null,
+        4
+      ],
+      "maintenance-policy": [
+        null,
+        1
+      ],
+      "store-blockers": [
+        8,
+        3
+      ],
+      "manifest-safe": [
+        null,
+        4
+      ],
+      "skipped-count": [
+        3,
+        1
+      ],
+      "compaction-states": [
+        1,
+        2
+      ],
+      "verbs-order": [
+        null,
+        null
+      ],
+      "light-read": [
+        2,
+        3
+      ],
+      "event-gap": [
+        null,
+        null
+      ],
+      "ignore-filename": [
+        null,
+        null
+      ],
+      "wire-clamp": [
+        null,
+        null
+      ],
+      "download-timeout": [
+        3,
+        2
+      ],
+      "tokenizer-needed": [
+        3,
+        3
+      ],
+      "symbol-repair": [
+        1,
+        1
+      ],
+      "symbol-embedding": [
+        1,
+        1
+      ],
+      "doc-closing": [
+        null,
+        1
+      ],
+      "doc-layout": [
+        null,
+        2
+      ],
+      "doc-worker-cache": [
+        null,
+        4
+      ],
+      "doc-cancel": [
+        3,
+        1
+      ]
+    },
+    "dev-p3": {
+      "archive-root": [
+        1,
+        1
+      ],
+      "definition-boost": [
+        2,
+        2
+      ],
+      "artifact-intent": [
+        4,
+        5
+      ],
+      "seed-cutoff": [
+        null,
+        null
+      ],
+      "lexical-warning": [
+        3,
+        1
+      ],
+      "per-file-definition": [
+        1,
+        1
+      ],
+      "shared-parse": [
+        6,
+        1
+      ],
+      "reuse-text": [
+        5,
+        2
+      ],
+      "replace-rows": [
+        null,
+        null
+      ],
+      "stale-generation": [
+        5,
+        5
+      ],
+      "contextual-text": [
+        1,
+        1
+      ],
+      "missing-vector-rows": [
+        null,
+        null
+      ],
+      "ignore-change": [
+        6,
+        4
+      ],
+      "gap-during-scan": [
+        2,
+        2
+      ],
+      "watch-retry-cap": [
+        8,
+        1
+      ],
+      "dead-lease": [
+        null,
+        null
+      ],
+      "poll-exit": [
+        2,
+        3
+      ],
+      "paused-read": [
+        null,
+        null
+      ],
+      "reader-liveness": [
+        null,
+        null
+      ],
+      "fts-lease-order": [
+        3,
+        1
+      ],
+      "rollback-meta": [
+        null,
+        null
+      ],
+      "disk-admission": [
+        null,
+        null
+      ],
+      "ann-default": [
+        10,
+        5
+      ],
+      "copied-prune-state": [
+        null,
+        null
+      ],
+      "packed-definition": [
+        1,
+        1
+      ],
+      "query-padding": [
+        1,
+        1
+      ],
+      "skip-tokens": [
+        null,
+        null
+      ],
+      "artifact-change": [
+        1,
+        1
+      ],
+      "remote-custody": [
+        null,
+        null
+      ],
+      "search-failure-guide": [
+        8,
+        3
+      ],
+      "fts-complete": [
+        null,
+        1
+      ],
+      "cli-startup-guide": [
+        5,
+        5
+      ]
+    },
+    "dev-studio": {
+      "archive-root": [
+        2,
+        2
+      ],
+      "definition-boost": [
+        2,
+        2
+      ],
+      "artifact-intent": [
+        4,
+        5
+      ],
+      "seed-cutoff": [
+        null,
+        null
+      ],
+      "lexical-warning": [
+        3,
+        3
+      ],
+      "per-file-definition": [
+        1,
+        1
+      ],
+      "shared-parse": [
+        8,
+        6
+      ],
+      "reuse-text": [
+        5,
+        1
+      ],
+      "replace-rows": [
+        null,
+        null
+      ],
+      "stale-generation": [
+        4,
+        4
+      ],
+      "contextual-text": [
+        2,
+        2
+      ],
+      "missing-vector-rows": [
+        null,
+        null
+      ],
+      "ignore-change": [
+        5,
+        1
+      ],
+      "gap-during-scan": [
+        3,
+        2
+      ],
+      "watch-retry-cap": [
+        7,
+        1
+      ],
+      "dead-lease": [
+        3,
+        3
+      ],
+      "poll-exit": [
+        null,
+        null
+      ],
+      "paused-read": [
+        null,
+        null
+      ],
+      "reader-liveness": [
+        null,
+        null
+      ],
+      "fts-lease-order": [
+        3,
+        1
+      ],
+      "rollback-meta": [
+        null,
+        null
+      ],
+      "disk-admission": [
+        null,
+        null
+      ],
+      "ann-default": [
+        9,
+        5
+      ],
+      "copied-prune-state": [
+        null,
+        null
+      ],
+      "packed-definition": [
+        1,
+        1
+      ],
+      "query-padding": [
+        1,
+        2
+      ],
+      "skip-tokens": [
+        null,
+        null
+      ],
+      "artifact-change": [
+        1,
+        1
+      ],
+      "remote-custody": [
+        null,
+        null
+      ],
+      "search-failure-guide": [
+        7,
+        3
+      ],
+      "fts-complete": [
+        null,
+        1
+      ],
+      "cli-startup-guide": [
+        6,
+        6
+      ]
+    },
+    "hold-p3": {
+      "lease-clamp": [
+        null,
+        2
+      ],
+      "lease-release": [
+        null,
+        1
+      ],
+      "lease-sweep": [
+        null,
+        null
+      ],
+      "watcher-new-folders": [
+        null,
+        null
+      ],
+      "watcher-vanished": [
+        null,
+        null
+      ],
+      "read-concurrency": [
+        1,
+        1
+      ],
+      "heartbeat": [
+        null,
+        null
+      ],
+      "keepStoredRows": [
+        1,
+        1
+      ],
+      "no-reuse": [
+        7,
+        7
+      ],
+      "walk-protection": [
+        null,
+        null
+      ],
+      "cache-version": [
+        3,
+        4
+      ],
+      "typed-vector": [
+        2,
+        1
+      ],
+      "generation-check": [
+        1,
+        1
+      ],
+      "worker-count": [
+        null,
+        null
+      ],
+      "resolveHeavyReadConcurrency": [
+        1,
+        1
+      ],
+      "archive-boost": [
+        2,
+        1
+      ],
+      "archive-alias": [
+        null,
+        null
+      ],
+      "abort-search": [
+        9,
+        10
+      ],
+      "paused-length": [
+        null,
+        null
+      ],
+      "paused-limit": [
+        null,
+        null
+      ],
+      "prune-receipt-path": [
+        7,
+        2
+      ],
+      "prune-receipt-missing": [
+        2,
+        1
+      ],
+      "prune-receipt-size": [
+        2,
+        1
+      ],
+      "granite-existing": [
+        null,
+        null
+      ],
+      "onnx-override": [
+        null,
+        null
+      ],
+      "onnx-file-budget": [
+        3,
+        3
+      ],
+      "colbert-padding": [
+        1,
+        1
+      ],
+      "batch-content-hash": [
+        4,
+        2
+      ],
+      "doc-wait": [
+        7,
+        4
+      ],
+      "doc-query-degraded": [
+        null,
+        null
+      ],
+      "doc-fts-size": [
+        null,
+        1
+      ],
+      "doc-job-paths": [
+        null,
+        1
+      ]
+    },
+    "hold-studio": {
+      "lease-clamp": [
+        null,
+        5
+      ],
+      "lease-release": [
+        null,
+        1
+      ],
+      "lease-sweep": [
+        null,
+        null
+      ],
+      "watcher-new-folders": [
+        null,
+        null
+      ],
+      "watcher-vanished": [
+        null,
+        null
+      ],
+      "read-concurrency": [
+        2,
+        1
+      ],
+      "heartbeat": [
+        null,
+        null
+      ],
+      "keepStoredRows": [
+        1,
+        1
+      ],
+      "no-reuse": [
+        null,
+        null
+      ],
+      "walk-protection": [
+        null,
+        null
+      ],
+      "cache-version": [
+        4,
+        5
+      ],
+      "typed-vector": [
+        1,
+        1
+      ],
+      "generation-check": [
+        1,
+        1
+      ],
+      "worker-count": [
+        null,
+        null
+      ],
+      "resolveHeavyReadConcurrency": [
+        1,
+        1
+      ],
+      "archive-boost": [
+        2,
+        1
+      ],
+      "archive-alias": [
+        null,
+        null
+      ],
+      "abort-search": [
+        4,
+        5
+      ],
+      "paused-length": [
+        null,
+        null
+      ],
+      "paused-limit": [
+        3,
+        3
+      ],
+      "prune-receipt-path": [
+        9,
+        9
+      ],
+      "prune-receipt-missing": [
+        2,
+        1
+      ],
+      "prune-receipt-size": [
+        2,
+        1
+      ],
+      "granite-existing": [
+        5,
+        5
+      ],
+      "onnx-override": [
+        null,
+        null
+      ],
+      "onnx-file-budget": [
+        4,
+        4
+      ],
+      "colbert-padding": [
+        1,
+        1
+      ],
+      "batch-content-hash": [
+        4,
+        2
+      ],
+      "doc-wait": [
+        6,
+        4
+      ],
+      "doc-query-degraded": [
+        null,
+        null
+      ],
+      "doc-fts-size": [
+        10,
+        1
+      ],
+      "doc-job-paths": [
+        null,
+        2
+      ]
+    }
+  },
+  "latestRecoveredStudioAnswers": {
+    "lexical-ok": {
+      "before": {
+        "vector": 3,
+        "fts": 46,
+        "rrf": 9,
+        "fusion": 9,
+        "stage1": 9,
+        "pooled": 9,
+        "rerank": 9,
+        "scored": 7,
+        "dedup": 7,
+        "final": null
+      },
+      "after": {
+        "vector": 3,
+        "fts": 46,
+        "rrf": 9,
+        "fusion": 9,
+        "stage1": 9,
+        "pooled": 9,
+        "rerank": 9,
+        "scored": 1,
+        "dedup": 1,
+        "final": 1
+      }
+    },
+    "ann-rows": {
+      "before": {
+        "vector": 3,
+        "fts": null,
+        "rrf": 19,
+        "fusion": 19,
+        "stage1": 19,
+        "pooled": 19,
+        "rerank": 19,
+        "scored": 13,
+        "dedup": 13,
+        "final": null
+      },
+      "after": {
+        "vector": 3,
+        "fts": null,
+        "rrf": 19,
+        "fusion": 19,
+        "stage1": 19,
+        "pooled": 19,
+        "rerank": 19,
+        "scored": 4,
+        "dedup": 4,
+        "final": 4
+      }
+    }
+  },
+  "remainingStudioMissesAmongP3Hits": {
+    "dev": [
+      "poll-exit"
+    ],
+    "hold": [
+      "no-reuse"
+    ],
+    "fresh": []
+  },
+  "pooledVectorRead": {
+    "source": "src/lib/search/searcher.ts",
+    "observed": {
+      "type": "Vector",
+      "length": 48,
+      "index0": null,
+      "first": 0.042921032756567
+    },
+    "interpretation": "Numeric subscript returned undefined for a populated Arrow vector. Converting it to a typed array before applying the existing cutoff lost existing hits. This change is excluded from the retained ranker.",
+    "pooledCutoffOnly": {
+      "fresh-p3": {
+        "before": 21,
+        "after": 19,
+        "losses": [
+          "lexical-ok",
+          "outside-root",
+          "ann-rows",
+          "doc-cancel"
+        ]
+      },
+      "fresh-studio": {
+        "before": 19,
+        "after": 17,
+        "losses": [
+          "outside-root",
+          "skipped-count",
+          "doc-cancel"
+        ]
+      },
+      "dev-p3": {
+        "before": 20,
+        "after": 16,
+        "losses": [
+          "archive-root",
+          "definition-boost",
+          "watch-retry-cap",
+          "artifact-change",
+          "search-failure-guide",
+          "cli-startup-guide"
+        ]
+      },
+      "dev-studio": {
+        "before": 20,
+        "after": 11,
+        "losses": [
+          "archive-root",
+          "definition-boost",
+          "lexical-warning",
+          "shared-parse",
+          "watch-retry-cap",
+          "dead-lease",
+          "ann-default",
+          "artifact-change",
+          "cli-startup-guide"
+        ]
+      },
+      "hold-p3": {
+        "before": 16,
+        "after": 13,
+        "losses": [
+          "cache-version",
+          "typed-vector",
+          "prune-receipt-path",
+          "prune-receipt-missing",
+          "onnx-file-budget",
+          "doc-wait"
+        ]
+      },
+      "hold-studio": {
+        "before": 18,
+        "after": 14,
+        "losses": [
+          "cache-version",
+          "typed-vector",
+          "paused-limit",
+          "prune-receipt-path",
+          "prune-receipt-missing",
+          "prune-receipt-size",
+          "granite-existing",
+          "onnx-file-budget",
+          "doc-wait"
+        ]
+      }
+    }
+  },
+  "verification": {
+    "retained.guard": {
+      "operation": "verify-passage-ranking-with-retained-dense-head",
+      "outcome": "passed",
+      "exitCode": 0,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    },
+    "typecheck.guard": {
+      "operation": "typecheck-search-passage-ranking",
+      "outcome": "passed",
+      "exitCode": 0,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true
+    }
+  },
+  "caseRankColumns": [
+    "before",
+    "after"
+  ]
+}
