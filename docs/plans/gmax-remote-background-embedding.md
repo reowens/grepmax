@@ -2,7 +2,7 @@
 type: plan
 status: partial
 created: 2026-10-29T13:06:23Z
-updated: 2026-12-06T01:02:55Z
+updated: 2026-12-06T01:13:25Z
 surfaces:
 modules:
   - src/lib/workers/orchestrator.ts
@@ -15,9 +15,9 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  Studio worker inputs are prepared. The revised ranker recovered both latest Studio misses on exposed questions. Production embedding runs on P3.
+  The independent Studio comparison passed coverage and lost 0.0257 in overall reciprocal rank against an allowance of 0.0200. Production embedding runs on P3.
 next_step: >
-  Qualify passage ranking on an independent question set using the Studio rollout plan before a live trial.
+  Follow the Studio rollout's independent-stage traces for the top-position losses before a live route trial.
 summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements completed. Production routes locally."
 ---
 
@@ -25,11 +25,17 @@ summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements comple
 
 ## Remote embedding stopping point
 
+The [independent December evaluation](assets/pro-embedding-query-quality-20261205/studio-independent-results.json)
+keeps production embedding on P3. Studio found all 24 P3 answers and 1 additional
+answer. Its overall mean reciprocal rank dropped by 0.0257 against an allowed
+drop of 0.0200. The [rollout plan](gmax-studio-rollout.md#independent-evaluation-of-the-passage-ranker)
+records the 2 largest rank changes and the replay command.
+
 The [passage-ranking replay](assets/pro-embedding-query-quality-20261205/studio-passage-ranking-results.json)
 recovered both Studio misses on the latest 32 questions and all 4 documentation
 answers on each index. It preserved all previous top-ten hits across 96 known
 questions. The [rollout plan](gmax-studio-rollout.md#documentation-and-missing-answer-repair)
-owns the independent qualification before a live trial.
+records how the candidate recovered the missing answers.
 
 The [fresh Studio comparison](assets/pro-embedding-query-quality-20261205/studio-fresh-results.json)
 keeps production embedding local. Both rankers returned 21 of 32 answers on
