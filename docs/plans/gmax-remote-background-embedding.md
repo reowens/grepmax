@@ -2,7 +2,7 @@
 type: plan
 status: partial
 created: 2026-10-29T13:06:23Z
-updated: 2026-12-05T16:05:59Z
+updated: 2026-12-06T00:35:53Z
 surfaces:
 modules:
   - src/lib/workers/orchestrator.ts
@@ -15,15 +15,21 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  The 94-file Gmax corpus and 32 source-checked labeled questions are pinned, with model identities, query capture format and the ranking decision rule. Query features and multi-file document vectors await a selected P3/Pro window. The private inputs for the separate 81-file Mac ColBERT indexing comparison are documented and unavailable in this Linux checkout. Production routes locally.
+  The Studio worker is prepared. Live embedding stays on P3 after the December fresh comparison missed both accuracy floors and Studio lost two P3 answers.
 next_step: >
-  If Pro retrieval quality is selected, capture one fixed set of same-generation P3 query features and the three document-vector arms over the frozen 94-file corpus. Apply the recorded decision rule. Establish a warm local-worker baseline separately before comparing steady-state speed.
+  Use the Studio rollout's fresh evaluation and stage traces for any new ranking proposal. The present rollout decision is local.
 summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements completed. Production routes locally."
 ---
 
 # Remote background embedding
 
 ## Remote embedding stopping point
+
+The [fresh Studio comparison](assets/pro-embedding-query-quality-20261205/studio-fresh-results.json)
+keeps production embedding local. Both rankers returned 21 of 32 answers on
+P3 and 19 on Studio. Each returned 1 of 4 documentation answers. See the
+[Studio rollout](gmax-studio-rollout.md#fresh-evaluation-and-local-routing-decision)
+for the 2 lost passages, the compiled candidate and the verified rollback copy.
 
 The December 2 UTC Dell Node 26.13.1 handover returned one validated hybrid result and confirmed terminal cleanup. The request returned 384 dense dimensions, 48 pooled dimensions, and 25 ColBERT tokens. That check had no paired local output. The November timing and parity comparison below remains the evidence for the local-routing decision. The run and launcher repair are recorded in the Platform dependency refresh plan.
 
