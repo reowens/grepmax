@@ -1,0 +1,1362 @@
+{
+  "candidateCommit": "6285648c5fbc4d224dbe6748966fefe29e05f25d",
+  "corpusCommit": "d6ba39063ea058a9046537ed34926e4ab4a15a09",
+  "fixtureSha256": "0f39307bf121f9bd5c635cfffc9240f1832d2a4b0e787abfd9adfa8216def47a",
+  "queryFeaturesSha256": "7fdff824892d75957809ba0ac69e1d64378fcee7fb38ea820ada82462712a2a0",
+  "method": {
+    "questionCount": 32,
+    "codeQuestions": 24,
+    "bareSymbolQuestions": 4,
+    "documentationQuestions": 4,
+    "execution": "A single P3 query encoding per question, exact search against two saved indexes, identical lexical ordering, ten results, at most three per file. Before and after in the index comparison denote P3 and Studio. The code subset includes named symbols.",
+    "scoring": "The visible excerpt must contain the frozen answer quote at the labeled location. Missing ranks contribute zero reciprocal rank.",
+    "selection": "Labels were written against the pinned corpus after the candidate commit and frozen before encoding and scoring. Four preliminary questions lacked visible answer excerpts and were replaced before freezing."
+  },
+  "comparison": {
+    "all": {
+      "count": 32,
+      "before": 24,
+      "after": 25,
+      "mrrBefore": 0.5247395833333333,
+      "mrrAfter": 0.4989955357142856,
+      "delta": -0.02574404761904764,
+      "gains": [
+        "magic-error"
+      ],
+      "losses": []
+    },
+    "docs": {
+      "count": 4,
+      "before": 3,
+      "after": 3,
+      "mrrBefore": 0.3541666666666667,
+      "mrrAfter": 0.35,
+      "delta": -0.004166666666666707,
+      "gains": [],
+      "losses": []
+    },
+    "code": {
+      "count": 28,
+      "before": 21,
+      "after": 22,
+      "mrrBefore": 0.5491071428571429,
+      "mrrAfter": 0.5202806122448979,
+      "delta": -0.02882653061224505,
+      "gains": [
+        "magic-error"
+      ],
+      "losses": []
+    },
+    "symbols": {
+      "count": 4,
+      "before": 4,
+      "after": 4,
+      "mrrBefore": 1,
+      "mrrAfter": 1,
+      "delta": 0,
+      "gains": [],
+      "losses": []
+    },
+    "withinHost": {
+      "p3": {
+        "count": 32,
+        "before": 23,
+        "after": 24,
+        "mrrBefore": 0.374516369047619,
+        "mrrAfter": 0.5247395833333333,
+        "delta": 0.15022321428571428,
+        "gains": [
+          "doc-runtime-proof"
+        ],
+        "losses": []
+      },
+      "studio": {
+        "count": 32,
+        "before": 24,
+        "after": 25,
+        "mrrBefore": 0.35628720238095224,
+        "mrrAfter": 0.4989955357142856,
+        "delta": 0.14270833333333338,
+        "gains": [
+          "doc-runtime-proof"
+        ],
+        "losses": []
+      }
+    }
+  },
+  "gates": {
+    "p3AtLeast24": true,
+    "p3DocsAtLeast2": true,
+    "noLostP3Hits": true,
+    "overallDeltaAtLeastMinus002": false,
+    "codeDeltaAtLeastMinus005": true,
+    "docsDeltaAtLeastMinus005": true
+  },
+  "decision": "Keep production embedding on P3. The overall reciprocal-rank difference exceeds the allowed drop.",
+  "cases": [
+    {
+      "id": "socket-timeout",
+      "group": "code",
+      "lexicalOrderSha256": "7ea43738198fd39ffe414c0c42aad44ba071bff7d987270c2a4059fb97f5144d",
+      "original": {
+        "p3": 5,
+        "studio": 5
+      },
+      "candidate": {
+        "p3": 4,
+        "studio": 4
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 4,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 4,
+          "dedup": 4,
+          "final": 4
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 4,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 4,
+          "dedup": 4,
+          "final": 4
+        }
+      }
+    },
+    {
+      "id": "grammar-cache",
+      "group": "code",
+      "lexicalOrderSha256": "5526c4e85de28529cfaf0b6af3c944d4958fc4cf8ffd3444d6585892b5303da6",
+      "original": {
+        "p3": 1,
+        "studio": 1
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 13,
+          "fts": 10,
+          "rrf": 6,
+          "fusion": 6,
+          "stage1": 6,
+          "pooled": 6,
+          "rerank": 6,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 15,
+          "fts": 10,
+          "rrf": 7,
+          "fusion": 7,
+          "stage1": 7,
+          "pooled": 7,
+          "rerank": 7,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "native-negation",
+      "group": "code",
+      "lexicalOrderSha256": "e5648b2fb1d64575bad578003ec4e5d08351b4ff3497a095e6017611695f970b",
+      "original": {
+        "p3": 1,
+        "studio": 2
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 2
+      },
+      "stages": {
+        "p3": {
+          "vector": 14,
+          "fts": 1,
+          "rrf": 6,
+          "fusion": 6,
+          "stage1": 6,
+          "pooled": 6,
+          "rerank": 6,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 19,
+          "fts": 1,
+          "rrf": 9,
+          "fusion": 9,
+          "stage1": 9,
+          "pooled": 9,
+          "rerank": 9,
+          "scored": 2,
+          "dedup": 2,
+          "final": 2
+        }
+      }
+    },
+    {
+      "id": "linux-subscription",
+      "group": "code",
+      "lexicalOrderSha256": "3af1ada43b63da025010b135fe5054477c92c65a7acc458631dfa3bbf181e9bb",
+      "original": {
+        "p3": 5,
+        "studio": 5
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 4,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 4,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "legacy-markdown",
+      "group": "code",
+      "lexicalOrderSha256": "11ba88d2397c32dd43542b4a2c0b7c5571604b880aec3822aa21f44fe8ca3d37",
+      "original": {
+        "p3": 1,
+        "studio": 1
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 2,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 2,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "idle-summaries",
+      "group": "code",
+      "lexicalOrderSha256": "9fad6a8058667193c54d68dc4ae4911ea3ed87cb847fdf7441e827cca1409e88",
+      "original": {
+        "p3": 2,
+        "studio": 3
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 2
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 2,
+          "dedup": 2,
+          "final": 2
+        }
+      }
+    },
+    {
+      "id": "symbol-grammar",
+      "group": "symbol",
+      "lexicalOrderSha256": "c8429138c5f8a07b58e1d66f5a6edeb3e2b493f142b6817c29b715521212b2d3",
+      "original": {
+        "p3": 1,
+        "studio": 1
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "seed-suffix",
+      "group": "code",
+      "lexicalOrderSha256": "ce9a067f4a54e00812494aa4f3b8f6b976bbe3a5fba5c2b033ac5d4d5014d0a3",
+      "original": {
+        "p3": 2,
+        "studio": 3
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 9,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 9,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "pagerank-ttl",
+      "group": "code",
+      "lexicalOrderSha256": "0e360443c1c49a46d8c64595d3f7e1c68c7dcbd13e8f8bf9bddf6a6ec9538740",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": null,
+        "studio": null
+      },
+      "stages": {
+        "p3": {
+          "vector": 69,
+          "fts": 150,
+          "rrf": 56,
+          "fusion": 56,
+          "stage1": 56,
+          "pooled": null,
+          "rerank": null,
+          "scored": null,
+          "dedup": null,
+          "final": null
+        },
+        "studio": {
+          "vector": 76,
+          "fts": 150,
+          "rrf": 59,
+          "fusion": 59,
+          "stage1": 59,
+          "pooled": null,
+          "rerank": null,
+          "scored": null,
+          "dedup": null,
+          "final": null
+        }
+      }
+    },
+    {
+      "id": "pagerank-key",
+      "group": "code",
+      "lexicalOrderSha256": "eb0b7532c101843e8c22ecba60e7c70df1a3b8c25a6e8f546d48e8c937af255c",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": null,
+        "studio": null
+      },
+      "stages": {
+        "p3": {
+          "vector": 4,
+          "fts": 113,
+          "rrf": 12,
+          "fusion": 12,
+          "stage1": 12,
+          "pooled": 12,
+          "rerank": 12,
+          "scored": 5,
+          "dedup": 5,
+          "final": null
+        },
+        "studio": {
+          "vector": 3,
+          "fts": 113,
+          "rrf": 12,
+          "fusion": 12,
+          "stage1": 12,
+          "pooled": 12,
+          "rerank": 12,
+          "scored": 6,
+          "dedup": 6,
+          "final": null
+        }
+      }
+    },
+    {
+      "id": "symbol-seed",
+      "group": "symbol",
+      "lexicalOrderSha256": "5a1f5360048cc8ef6b222f6c3085c1b875a5effbbb2c15fce5a208e36dc9d5a8",
+      "original": {
+        "p3": 1,
+        "studio": 1
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "skipped-attempts",
+      "group": "code",
+      "lexicalOrderSha256": "17e5faa29e51496e896b2934f9b87b0b0ca0ebfdd5c3d814655f49077ec3e889",
+      "original": {
+        "p3": 2,
+        "studio": 2
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 3,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 3,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "v2-manifest",
+      "group": "code",
+      "lexicalOrderSha256": "757541bf3be0f6a48cf28c5dbf225fd3ae688032b0e1ac853234fbdd00a709e9",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": null,
+        "studio": null
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 2,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 4,
+          "dedup": 4,
+          "final": null
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 2,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 5,
+          "dedup": 5,
+          "final": null
+        }
+      }
+    },
+    {
+      "id": "magic-error",
+      "group": "code",
+      "lexicalOrderSha256": "552cbaf19680afc5aca703e05da8dd4c713787dfef3e18b5b03fd6773d29ee16",
+      "original": {
+        "p3": null,
+        "studio": 5
+      },
+      "candidate": {
+        "p3": null,
+        "studio": 5
+      },
+      "stages": {
+        "p3": {
+          "vector": 8,
+          "fts": 1,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 7,
+          "dedup": 7,
+          "final": null
+        },
+        "studio": {
+          "vector": 5,
+          "fts": 1,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 5,
+          "dedup": 5,
+          "final": 5
+        }
+      }
+    },
+    {
+      "id": "default-probes",
+      "group": "code",
+      "lexicalOrderSha256": "7b5e809fb947502a18e1f4a10beb86e90cc59ad1a7a371268e10db957760acf4",
+      "original": {
+        "p3": 1,
+        "studio": 1
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 16,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 16,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "symbol-compaction",
+      "group": "symbol",
+      "lexicalOrderSha256": "4037b6b83620fad2e2f99ae8d76e9a4633548badd3aa321c7c51c88f3bade013",
+      "original": {
+        "p3": 1,
+        "studio": 1
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "no-spin",
+      "group": "code",
+      "lexicalOrderSha256": "a230d6c6b252a0213a39bcd52c782430c6848e1c9eea0e4843b78aaad7fa5ee3",
+      "original": {
+        "p3": 5,
+        "studio": 5
+      },
+      "candidate": {
+        "p3": 4,
+        "studio": 4
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 4,
+          "dedup": 4,
+          "final": 4
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 4,
+          "dedup": 4,
+          "final": 4
+        }
+      }
+    },
+    {
+      "id": "short-packed",
+      "group": "code",
+      "lexicalOrderSha256": "dd1a7c8a3b606cc23a7d2ecd8827f9907e196486ccb536193b935c62a9cb68b7",
+      "original": {
+        "p3": 3,
+        "studio": 3
+      },
+      "candidate": {
+        "p3": 3,
+        "studio": 3
+      },
+      "stages": {
+        "p3": {
+          "vector": 12,
+          "fts": 2,
+          "rrf": 5,
+          "fusion": 5,
+          "stage1": 5,
+          "pooled": 5,
+          "rerank": 5,
+          "scored": 3,
+          "dedup": 3,
+          "final": 3
+        },
+        "studio": {
+          "vector": 8,
+          "fts": 2,
+          "rrf": 4,
+          "fusion": 4,
+          "stage1": 4,
+          "pooled": 4,
+          "rerank": 4,
+          "scored": 3,
+          "dedup": 3,
+          "final": 3
+        }
+      }
+    },
+    {
+      "id": "packed-query-bound",
+      "group": "code",
+      "lexicalOrderSha256": "14f95eb556e20bbf521d5e510e29ec9ffac1309989062c9d204b4e654d8c68ce",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": null,
+        "studio": null
+      },
+      "stages": {
+        "p3": {
+          "vector": 5,
+          "fts": 2,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 12,
+          "dedup": 12,
+          "final": null
+        },
+        "studio": {
+          "vector": 5,
+          "fts": 2,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 11,
+          "dedup": 10,
+          "final": null
+        }
+      }
+    },
+    {
+      "id": "remote-chunk-limit",
+      "group": "code",
+      "lexicalOrderSha256": "437d91b7c6fd14ed2362420032a2a701556d652ca47ae546e6f914a7ee53a838",
+      "original": {
+        "p3": 5,
+        "studio": 5
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 4,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 4,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "symbol-cache",
+      "group": "symbol",
+      "lexicalOrderSha256": "657163908c54b6f8d7fd783b60b0ca43c915324575aa733b5ed3328438605942",
+      "original": {
+        "p3": 1,
+        "studio": 1
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 2,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 2,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "ignore-root",
+      "group": "code",
+      "lexicalOrderSha256": "b3647c73dcb26e450f62f49fe7c5acc8575f8b3f56c6693c6084a4201cebca1f",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": null,
+        "studio": null
+      },
+      "stages": {
+        "p3": {
+          "vector": 16,
+          "fts": 13,
+          "rrf": 12,
+          "fusion": 12,
+          "stage1": 12,
+          "pooled": 12,
+          "rerank": 12,
+          "scored": 14,
+          "dedup": 11,
+          "final": null
+        },
+        "studio": {
+          "vector": 24,
+          "fts": 13,
+          "rrf": 15,
+          "fusion": 15,
+          "stage1": 15,
+          "pooled": 15,
+          "rerank": 15,
+          "scored": 12,
+          "dedup": 9,
+          "final": null
+        }
+      }
+    },
+    {
+      "id": "scan-throttle",
+      "group": "code",
+      "lexicalOrderSha256": "8d65b93b43904cb1f33984571fd27ee6459279bab5602336057d36b4a8ae4fe8",
+      "original": {
+        "p3": 8,
+        "studio": 8
+      },
+      "candidate": {
+        "p3": 8,
+        "studio": 8
+      },
+      "stages": {
+        "p3": {
+          "vector": 2,
+          "fts": 5,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 16,
+          "dedup": 14,
+          "final": 8
+        },
+        "studio": {
+          "vector": 4,
+          "fts": 5,
+          "rrf": 4,
+          "fusion": 4,
+          "stage1": 4,
+          "pooled": 4,
+          "rerank": 4,
+          "scored": 14,
+          "dedup": 12,
+          "final": 8
+        }
+      }
+    },
+    {
+      "id": "marker-doc",
+      "group": "code",
+      "lexicalOrderSha256": "1c3baa1dbc9fb707c378087d434f864d86a256aafe3dc70f7f1646572d876fa7",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": null,
+        "studio": null
+      },
+      "stages": {
+        "p3": {
+          "vector": 3,
+          "fts": 4,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 11,
+          "dedup": 7,
+          "final": null
+        },
+        "studio": {
+          "vector": 3,
+          "fts": 4,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 11,
+          "dedup": 7,
+          "final": null
+        }
+      }
+    },
+    {
+      "id": "lookup-type",
+      "group": "code",
+      "lexicalOrderSha256": "e44bbee210d29d531a9d453c1bdcf159e705a3d90035713b634f637ecc05dd3d",
+      "original": {
+        "p3": 2,
+        "studio": 2
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 19,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 19,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "prune-headroom",
+      "group": "code",
+      "lexicalOrderSha256": "7495676eab02f80bac3cb671a16e9578be3c4fce33542fe0551980ff172ad4b0",
+      "original": {
+        "p3": 6,
+        "studio": 6
+      },
+      "candidate": {
+        "p3": 6,
+        "studio": 7
+      },
+      "stages": {
+        "p3": {
+          "vector": 9,
+          "fts": 6,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 7,
+          "dedup": 7,
+          "final": 6
+        },
+        "studio": {
+          "vector": 4,
+          "fts": 6,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 7,
+          "dedup": 7,
+          "final": 7
+        }
+      }
+    },
+    {
+      "id": "query-filecap",
+      "group": "code",
+      "lexicalOrderSha256": "125adf067ed28d8d1c605c766134b1db818afe7545113975ef516198c5ea42d4",
+      "original": {
+        "p3": 8,
+        "studio": 10
+      },
+      "candidate": {
+        "p3": 8,
+        "studio": 10
+      },
+      "stages": {
+        "p3": {
+          "vector": 2,
+          "fts": 168,
+          "rrf": 6,
+          "fusion": 6,
+          "stage1": 6,
+          "pooled": 6,
+          "rerank": 6,
+          "scored": 8,
+          "dedup": 8,
+          "final": 8
+        },
+        "studio": {
+          "vector": 2,
+          "fts": 168,
+          "rrf": 7,
+          "fusion": 7,
+          "stage1": 7,
+          "pooled": 7,
+          "rerank": 7,
+          "scored": 10,
+          "dedup": 10,
+          "final": 10
+        }
+      }
+    },
+    {
+      "id": "progress-path",
+      "group": "code",
+      "lexicalOrderSha256": "94ebe2c6d0d33839b3d990d1adb64003338e4e27c83fdec9168aa7bee72b18dc",
+      "original": {
+        "p3": 8,
+        "studio": 6
+      },
+      "candidate": {
+        "p3": 8,
+        "studio": 6
+      },
+      "stages": {
+        "p3": {
+          "vector": 24,
+          "fts": 2,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 10,
+          "dedup": 8,
+          "final": 8
+        },
+        "studio": {
+          "vector": 15,
+          "fts": 2,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 9,
+          "dedup": 6,
+          "final": 6
+        }
+      }
+    },
+    {
+      "id": "doc-commands",
+      "group": "documentation",
+      "lexicalOrderSha256": "ba47c53dd92e60750cb01cd4bf48560bc005bcc3ad910ade513c6cbeb4863a34",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": null,
+        "studio": null
+      },
+      "stages": {
+        "p3": {
+          "vector": 2,
+          "fts": 2,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 18,
+          "dedup": null,
+          "final": null
+        },
+        "studio": {
+          "vector": 2,
+          "fts": 2,
+          "rrf": 2,
+          "fusion": 2,
+          "stage1": 2,
+          "pooled": 2,
+          "rerank": 2,
+          "scored": 9,
+          "dedup": null,
+          "final": null
+        }
+      }
+    },
+    {
+      "id": "doc-migration-space",
+      "group": "documentation",
+      "lexicalOrderSha256": "687cc4076bc9d5f8b6747f8448823deff0487a6139924eceeec93be9d47e088f",
+      "original": {
+        "p3": 6,
+        "studio": 5
+      },
+      "candidate": {
+        "p3": 6,
+        "studio": 5
+      },
+      "stages": {
+        "p3": {
+          "vector": 4,
+          "fts": 2,
+          "rrf": 3,
+          "fusion": 3,
+          "stage1": 3,
+          "pooled": 3,
+          "rerank": 3,
+          "scored": 6,
+          "dedup": 6,
+          "final": 6
+        },
+        "studio": {
+          "vector": 4,
+          "fts": 2,
+          "rrf": 3,
+          "fusion": 3,
+          "stage1": 3,
+          "pooled": 3,
+          "rerank": 3,
+          "scored": 5,
+          "dedup": 5,
+          "final": 5
+        }
+      }
+    },
+    {
+      "id": "doc-admission",
+      "group": "documentation",
+      "lexicalOrderSha256": "fc1bf94e5aba67edd55cba28763799cc8918a6e4e77e1f8fee4ef6c330d62ab3",
+      "original": {
+        "p3": 7,
+        "studio": 7
+      },
+      "candidate": {
+        "p3": 1,
+        "studio": 1
+      },
+      "stages": {
+        "p3": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        },
+        "studio": {
+          "vector": 1,
+          "fts": 1,
+          "rrf": 1,
+          "fusion": 1,
+          "stage1": 1,
+          "pooled": 1,
+          "rerank": 1,
+          "scored": 1,
+          "dedup": 1,
+          "final": 1
+        }
+      }
+    },
+    {
+      "id": "doc-runtime-proof",
+      "group": "documentation",
+      "lexicalOrderSha256": "18d263ec11ff85b9334763f0c00744d4dd460f95c11b6a6327f312732df10b43",
+      "original": {
+        "p3": null,
+        "studio": null
+      },
+      "candidate": {
+        "p3": 4,
+        "studio": 5
+      },
+      "stages": {
+        "p3": {
+          "vector": 33,
+          "fts": 4,
+          "rrf": 4,
+          "fusion": 4,
+          "stage1": 4,
+          "pooled": 4,
+          "rerank": 4,
+          "scored": 4,
+          "dedup": 4,
+          "final": 4
+        },
+        "studio": {
+          "vector": 42,
+          "fts": 4,
+          "rrf": 4,
+          "fusion": 4,
+          "stage1": 4,
+          "pooled": 4,
+          "rerank": 4,
+          "scored": 5,
+          "dedup": 5,
+          "final": 5
+        }
+      }
+    }
+  ],
+  "guard": {
+    "query": {
+      "outcome": "passed",
+      "elapsedSeconds": 1.7872211409994634,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true,
+      "exitCode": 0
+    },
+    "score": {
+      "outcome": "passed",
+      "elapsedSeconds": 14.37054536899086,
+      "cohortEmpty": true,
+      "ownedCgroupRemoved": true,
+      "exitCode": 0
+    }
+  }
+}

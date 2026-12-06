@@ -1,0 +1,560 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "d6ba39063ea058a9046537ed34926e4ab4a15a09",
+  "generation": {
+    "tier": "small",
+    "vectorDim": 384,
+    "onnxModel": "onnx-community/granite-embedding-small-english-r2-ONNX",
+    "mlxModel": "ibm-granite/granite-embedding-small-english-r2",
+    "colbertModel": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8",
+    "onnxProfile": "dense=model_quantized.onnx;colbert=1-per-call",
+    "fingerprint": "8e2958f019e85b3201906cbb2ae8dc35ef1d8bbc2787b0c8350ffe45c12717e4"
+  },
+  "corpusSha256": "425079304226e709f5c0878b89bb9baf48229b52f3919784cac87432762ed2bd",
+  "cases": [
+    {
+      "id": "socket-timeout",
+      "group": "code",
+      "query": "How does the daemon socket probe classify a connection that times out?",
+      "expected": [
+        {
+          "path": "src/lib/daemon/process-manager.ts",
+          "startLine": 172,
+          "endLine": 172,
+          "quote": "setTimeout(() => finish(\"unknown\"), timeoutMs)",
+          "spanSha256": "1bc2cd259e814f508835181f4c4fb165f37f6aa4cf54df26196114753a4f1ddd",
+          "eligibleIds": [
+            "2e266a1b9bd8cc2b574f0283edf7544088cd45dfec2a6ee5dd23627a19d3099e"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "grammar-cache",
+      "group": "code",
+      "query": "What filename does the grammar downloader look for before fetching a language parser?",
+      "expected": [
+        {
+          "path": "src/lib/index/grammar-loader.ts",
+          "startLine": 47,
+          "endLine": 47,
+          "quote": "tree-sitter-${lang}.wasm",
+          "spanSha256": "4fad517e8ff30c7843294c3d9e621a6bc2ae1a72d03fdd163420ffb42203853f",
+          "eligibleIds": [
+            "8511857f798e21add8a06b7bfa5e1c61f764658e2d571ce47e5248afb0e575c9"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "native-negation",
+      "group": "code",
+      "query": "What does the watcher do with native ignore globs if a project rule re-includes a file?",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-ignore.ts",
+          "startLine": 18,
+          "endLine": 18,
+          "quote": "if (lines.some((line) => line.startsWith(\"!\"))) return []",
+          "spanSha256": "44cfd07305fbb17547b12e33e96522c6925174c0c4abf88d809d07b4c4f8e9b1",
+          "eligibleIds": [
+            "8f462a581cab780c638f9f990532a973d5efd6a9d3ab385f739d115c0df38d11"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "linux-subscription",
+      "group": "code",
+      "query": "Which filesystem notification backend does the native watcher explicitly choose on Linux?",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-ignore.ts",
+          "startLine": 191,
+          "endLine": 191,
+          "quote": "backend: \"inotify\"",
+          "spanSha256": "6432c6bd49c32c1953158b136ff80ce53cc04971fe7bfe1a6be97bd8f8925a4d",
+          "eligibleIds": [
+            "9ee882431c64532723d8e5cc8063932dbb7e5b2b5dc968b641fd8d1555c50ef1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "legacy-markdown",
+      "group": "code",
+      "query": "Which file extensions qualify for the legacy Markdown hash handling?",
+      "expected": [
+        {
+          "path": "src/lib/index/cache-coherence.ts",
+          "startLine": 14,
+          "endLine": 14,
+          "quote": "extension === \".md\" || extension === \".mdx\"",
+          "spanSha256": "dd4a26fe59c074b6a8c957429c743bf384b6b2d069bf784443399def39a331a5",
+          "eligibleIds": [
+            "63253b19416d2451a9d718dd03d34a6834373cd08b1392a986005b44d87adbe6"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "idle-summaries",
+      "group": "code",
+      "query": "What counts does the index summarizer return while summarization is disabled?",
+      "expected": [
+        {
+          "path": "src/lib/index/summaries.ts",
+          "startLine": 16,
+          "endLine": 16,
+          "quote": "return { summarized: 0, remaining: 0 }",
+          "spanSha256": "3a839e81feb4ba895ba84dd4855c4f0408cc27a7e913dbd40ed624eb907a584c",
+          "eligibleIds": [
+            "ebd60cf0ded511c23df21fee3cc533b9d690b3f6ed89b1fb117521835e503af9"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-grammar",
+      "group": "symbol",
+      "query": "ensureGrammars",
+      "expected": [
+        {
+          "path": "src/lib/index/grammar-loader.ts",
+          "startLine": 35,
+          "endLine": 35,
+          "quote": "function ensureGrammars(",
+          "spanSha256": "c30328fc809b89942172c3faf28930d16560c566aa2782896d8b1b1b5786390d",
+          "eligibleIds": [
+            "8511857f798e21add8a06b7bfa5e1c61f764658e2d571ce47e5248afb0e575c9"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "seed-suffix",
+      "group": "code",
+      "query": "Can a file seed match the end of a path, or must the whole path match?",
+      "expected": [
+        {
+          "path": "src/lib/search/seed-weight.ts",
+          "startLine": 148,
+          "endLine": 148,
+          "quote": "p.endsWith(suffix)",
+          "spanSha256": "c5c419068dd49b6004bf36b1f9d53110b03a2d65a428e96abdee295824a33c98",
+          "eligibleIds": [
+            "4f03e9d36e4d39a76af14886564f35393bd78f9ffd57cf5bacfeeb28ffa55b61"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pagerank-ttl",
+      "group": "code",
+      "query": "Which setting controls how long cached PageRank scores stay fresh?",
+      "expected": [
+        {
+          "path": "src/lib/search/pagerank.ts",
+          "startLine": 217,
+          "endLine": 217,
+          "quote": "GMAX_PAGERANK_TTL_MS",
+          "spanSha256": "2e836f40d7e9dee2a92ac3159767ce331841d2bb872cfb819b09ce8f19673b0b",
+          "eligibleIds": [
+            "5edc8561a61fec49a6e0fab4ea145b173109699f53005838b45738642f1b60a3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pagerank-key",
+      "group": "code",
+      "query": "How does PageRank turn a project path prefix into the on-disk cache key?",
+      "expected": [
+        {
+          "path": "src/lib/search/pagerank.ts",
+          "startLine": 209,
+          "endLine": 212,
+          "quote": ".createHash(\"sha1\") .update(pathPrefix) .digest(\"hex\") .slice(0, 16)",
+          "spanSha256": "a469008220897906dd3d84fe3e7b66ff5a6ea7a2c61a524c60456f2a69b28bed",
+          "eligibleIds": [
+            "ab0542d59a4789aae17159db22d07da67d374aab4ef82fe40b91fd0c78cfbf7e"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-seed",
+      "group": "symbol",
+      "query": "matchesSeedSymbol",
+      "expected": [
+        {
+          "path": "src/lib/search/seed-weight.ts",
+          "startLine": 156,
+          "endLine": 156,
+          "quote": "function matchesSeedSymbol(",
+          "spanSha256": "88b9dda906357df73021f9d039efd13aefb915e66b4be7ddcabdee697b4f658a",
+          "eligibleIds": [
+            "0895cb4e03e2eb2d10ffe7f523c82bf26df433a6412dc643b92d100c555497f3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "skipped-attempts",
+      "group": "code",
+      "query": "How many attempts and milliseconds does a skipped compaction report?",
+      "expected": [
+        {
+          "path": "src/lib/store/compaction-result.ts",
+          "startLine": 25,
+          "endLine": 26,
+          "quote": "attempts: 0, elapsedMs: 0",
+          "spanSha256": "e82631e8699fcae683aef5f0c1ed53a476a8ee8c947206330b0a1545b538b751",
+          "eligibleIds": [
+            "1d5bef52521a7e76dd35d3cae0c12275032f99d50b4ab330621e4cd8bda2f6fb"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "v2-manifest",
+      "group": "code",
+      "query": "How is the version decoded from a V2 Lance manifest filename?",
+      "expected": [
+        {
+          "path": "src/lib/store/torn-store.ts",
+          "startLine": 60,
+          "endLine": 60,
+          "quote": "n > I64_MAX ? U64_MAX - n : n",
+          "spanSha256": "b7e22ebbfd0df920406a08cbbdea5c230877c8a937dce79774fa541638fd497c",
+          "eligibleIds": [
+            "f59b13f17870e7a0b50fc5cf8fec431700cbdf00da1b57642d06219c570025a6"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "magic-error",
+      "group": "code",
+      "query": "Does a magic-number mismatch count as a torn store when opening Lance?",
+      "expected": [
+        {
+          "path": "src/lib/store/torn-store.ts",
+          "startLine": 43,
+          "endLine": 43,
+          "quote": "/magic number does not match/.test(msg)",
+          "spanSha256": "65cc5ac6b1c895b6f2daefafaa01969014a7440519c25bb1b00662336b67fe7f",
+          "eligibleIds": [
+            "9221292dd19898913d1a1f876fdaea782ba3b0c3d218ab9db800f75123a5144f"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "default-probes",
+      "group": "code",
+      "query": "When approximate vector search is enabled, what minimum probe count does it use by default?",
+      "expected": [
+        {
+          "path": "src/lib/store/ann-config.ts",
+          "startLine": 27,
+          "endLine": 27,
+          "quote": "positiveInt(process.env.GMAX_ANN_NPROBES, 20)",
+          "spanSha256": "eb10737bd2b61aee77d4e24b8c979b094c31bf5d926137568da829f95bede306",
+          "eligibleIds": [
+            "7f8203651936826a7011638f7d4a0dc79752b6b402d9802ff69fc27f7f930309"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-compaction",
+      "group": "symbol",
+      "query": "formatCompactionStatus",
+      "expected": [
+        {
+          "path": "src/lib/store/compaction-result.ts",
+          "startLine": 47,
+          "endLine": 47,
+          "quote": "function formatCompactionStatus(",
+          "spanSha256": "7868d347e6fccbd2a258d53d8a18ceabec03885edf04f88ef2218e088e3448bc",
+          "eligibleIds": [
+            "b09fd87d8710c440e7d752b3142d4a7b90df0198a5f21a6962d243025cf6ecab"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "no-spin",
+      "group": "code",
+      "query": "How does the CPU inference session prevent idle execution threads from spinning?",
+      "expected": [
+        {
+          "path": "src/lib/workers/embeddings/onnx-options.ts",
+          "startLine": 49,
+          "endLine": 49,
+          "quote": "allow_spinning: \"0\"",
+          "spanSha256": "af071b67b63dbcae65b44888b2461cad4d478c1f967be02f31e5fa97a409a86c",
+          "eligibleIds": [
+            "83f3b5b8e4e3eabe0eddc306e7352ce42456fc39b01fb01429394f71d373a061"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "short-packed",
+      "group": "code",
+      "query": "How short can a document be before ColBERT stops using the packed scoring path?",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-packed.ts",
+          "startLine": 37,
+          "endLine": 37,
+          "quote": "document.length < 8",
+          "spanSha256": "e4cf02c7c75dbe263ae96ff33a4f7eef9f0a5fa81b47b57ebdd84369ecd033fe",
+          "eligibleIds": [
+            "a5a0c982f69ee52a017de73235e579fb9e579bc646fa1832c08cfb59165277dc"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "packed-query-bound",
+      "group": "code",
+      "query": "How many query tokens can the packed MaxSim implementation handle at most?",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-packed.ts",
+          "startLine": 6,
+          "endLine": 6,
+          "quote": "MAX_QUERY_TOKENS = 128",
+          "spanSha256": "77606da9919c9731b6fbf9d22e8c7034577e84329a546b321bcd15b324db89b0",
+          "eligibleIds": [
+            "88557497497cefe316437896bcf0351524421e0448798528da98c30bfeecfbaa"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "remote-chunk-limit",
+      "group": "code",
+      "query": "What is the wire limit in bytes for one remote embedding chunk?",
+      "expected": [
+        {
+          "path": "src/lib/workers/remote-embedding/protocol.ts",
+          "startLine": 10,
+          "endLine": 10,
+          "quote": "chunkBytes: 32768",
+          "spanSha256": "2fe7c660db7c2be64dd63d4f137101ea30f0911f851687ada05f9a897f5016b6",
+          "eligibleIds": [
+            "f56d367626420ef6169dc3ef3cf7ed5e8454a732f09888916427b7c86fdb442e"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "symbol-cache",
+      "group": "symbol",
+      "query": "reconcileMetaEntry",
+      "expected": [
+        {
+          "path": "src/lib/index/cache-coherence.ts",
+          "startLine": 27,
+          "endLine": 27,
+          "quote": "function reconcileMetaEntry(",
+          "spanSha256": "c5342b9004fcd6fa86059c24c045e6a14b1c369c69159d602df3d3418d7fc6fd",
+          "eligibleIds": [
+            "c2d97e62a000810ae4f9e403944f645bda209f310dd373461130f263a9a3f539"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ignore-root",
+      "group": "code",
+      "query": "Which two hidden directories does the file policy explicitly ignore alongside the default patterns?",
+      "expected": [
+        {
+          "path": "src/lib/index/file-policy.ts",
+          "startLine": 25,
+          "endLine": 26,
+          "quote": "\".git\", \".gmax\",",
+          "spanSha256": "bcddb8a38ad80467923614862be6fe32613b4a9a6080edc99f8f6bfe8262700d",
+          "eligibleIds": [
+            "62fae706856848e739cacafb8a89e040eb5e05c1144053b69e40c1eb5a886181"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "scan-throttle",
+      "group": "code",
+      "query": "How long is the reconciliation interval when the macOS file watcher keeps dropping events?",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-errors.ts",
+          "startLine": 25,
+          "endLine": 25,
+          "quote": "FSEVENTS_GAP_SCAN_INTERVAL_MS = 30_000",
+          "spanSha256": "e8ebb8b5f41586818da03729ba37a4ba890889674d376815a5975e9e15402dc9",
+          "eligibleIds": [
+            "6cd9f4b0682dbad6527278f22d8e1b386f00d3008159752ecbdf2aaec7f3c9db"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "marker-doc",
+      "group": "code",
+      "query": "Which marker does the ColBERT tokenizer prepend to document text?",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-tokenizer.ts",
+          "startLine": 7,
+          "endLine": 7,
+          "quote": "DOC_MARKER_TOKEN = \"[D] \"",
+          "spanSha256": "e7665f5356d88d3a54e47a45c76bfd3e602ddffc89a629d61259704af22800b0",
+          "eligibleIds": [
+            "c2ac555d731e78ff1b295ac6e4e36a8a57d3bc807d70e5f6bd200ac1da30653f"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lookup-type",
+      "group": "code",
+      "query": "What does read-verb lookup return if the caller supplies a non-string name?",
+      "expected": [
+        {
+          "path": "src/lib/daemon/read-verbs.ts",
+          "startLine": 73,
+          "endLine": 73,
+          "quote": "typeof name === \"string\" ? registry.get(name) : undefined",
+          "spanSha256": "ef5f9689c1102768ea3812a9ca42d77e635d7de599d9d0d29c0bb178f4565250",
+          "eligibleIds": [
+            "6752516f153a0333f814f74d600f7ad20f1e53189e6ac9adb34875c2de3df3cd"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "prune-headroom",
+      "group": "code",
+      "query": "How much extra disk space is budgeted for prune metadata?",
+      "expected": [
+        {
+          "path": "src/lib/store/recovery-admission.ts",
+          "startLine": 12,
+          "endLine": 12,
+          "quote": "PRUNE_METADATA_HEADROOM_BYTES = 1024 * 1024",
+          "spanSha256": "a9cfaff3fb5f0e35291d8d07a65703d0399cf8145c753b11e0ec35b9c58fd4ea",
+          "eligibleIds": [
+            "41d68532a1f0b8c6bda430baa80262ad51f167e35f7e13cbf90b20c91759dc32"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "query-filecap",
+      "group": "code",
+      "query": "Which numeric inputs does the search API reject for the per-file limit?",
+      "expected": [
+        {
+          "path": "src/lib/search/per-file.ts",
+          "startLine": 4,
+          "endLine": 5,
+          "quote": "!Number.isSafeInteger(value) || value < 1",
+          "spanSha256": "0653d6b663337586fefb7df86886452e48913b61b7f6ffb9917f3fc5858f2764",
+          "eligibleIds": [
+            "c7adaa32bf442db51a6d799d8c49a6a0587b85394541279854491ac234720767"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "progress-path",
+      "group": "code",
+      "query": "How does indexing progress display a file path outside the repository root?",
+      "expected": [
+        {
+          "path": "src/lib/index/sync-helpers.ts",
+          "startLine": 56,
+          "endLine": 56,
+          "quote": "filePath.startsWith(root) ? relative(root, filePath) : filePath",
+          "spanSha256": "2c1aedb32ff46433a757edec169e41a4f89b79f915ba6b41f11103b966b06861",
+          "eligibleIds": [
+            "9e137ae5461fba8022fbe598e4c12bdf7d53be0ce879000db494cec295e41702"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-commands",
+      "group": "documentation",
+      "query": "Which five CLI commands does the daemon error guide list as printing manual recovery steps?",
+      "expected": [
+        {
+          "path": "docs/cli-error-guidance.md",
+          "startLine": 3,
+          "endLine": 3,
+          "quote": "`gmax add`, `gmax index`, `gmax remove`, `gmax project`, and `gmax symbols`",
+          "spanSha256": "9f37b3127462e849533f2bc94280e6e5f266a16c9a85166546cedd076ec93014",
+          "eligibleIds": [
+            "a2ccf57753424de8c0ee1a1dd96b8821341da991b41919d8e71ab35bb7875056"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-migration-space",
+      "group": "documentation",
+      "query": "How much temporary disk does the layout decision estimate for migrating with a second table?",
+      "expected": [
+        {
+          "path": "docs/embedding-layout-decision.md",
+          "startLine": 100,
+          "endLine": 100,
+          "quote": "~2× disk during migration",
+          "spanSha256": "f00ab56a9339caee7eace79aff6c03e7bcbf247ce7670b2316ce64043479bc20",
+          "eligibleIds": [
+            "3f53fe6896ac8b7f4dc95cf4970aa2334cf726bfd4c49ca7384700d1abb97405"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-admission",
+      "group": "documentation",
+      "query": "After a pre-write resource refusal, how long does the FTS runbook say to wait for stability?",
+      "expected": [
+        {
+          "path": "docs/runbooks/p3-fts-catch-up.md",
+          "startLine": 36,
+          "endLine": 36,
+          "quote": "established 30-second stability window",
+          "spanSha256": "fc7b542f8814e0bf86e9e8f8aa49ae6ae9fb81d38616ded9ce8b58017354a362",
+          "eligibleIds": [
+            "1812c75ac9a4348dfa7393c22244a0259f657b4357a11c89c2d77b183f1f55a4"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doc-runtime-proof",
+      "group": "documentation",
+      "query": "Does validating worker metadata bytes run inference, according to the remote embedding documentation?",
+      "expected": [
+        {
+          "path": "docs/remote-embedding-worker.md",
+          "startLine": 34,
+          "endLine": 34,
+          "quote": "Metadata byte verification never calls inference",
+          "spanSha256": "ee6945e24c26d1641f2e22572828f59906c3aeb329f5041fba75999893830dfe",
+          "eligibleIds": [
+            "c96431fd63d4a69c8a4765381a42465b3069a15af3bbb86bd9969ca67db5debc"
+          ]
+        }
+      ]
+    }
+  ]
+}
