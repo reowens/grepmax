@@ -217,9 +217,9 @@
         {
           "path": "src/lib/index/embedding-reuse.ts",
           "anchor": "embeddingReuseKey",
-          "startLine": 23,
-          "endLine": 26,
-          "spanSha256": "d5b9c804cbf98e21cc25f3c49c9281ad246e966fab1bf24852ffe8ad78853c36"
+          "startLine": 24,
+          "endLine": 25,
+          "spanSha256": "4015ababae9dc260dbfca572da281af83069111248586d88e3af3cea033192c8"
         }
       ]
     },
@@ -353,8 +353,8 @@
           "path": "src/lib/daemon/watcher-manager.ts",
           "anchor": "WatcherManager.probePollModeRecovery",
           "startLine": 692,
-          "endLine": 706,
-          "spanSha256": "27fa25fe98c4e03aa9c157b29388d45bcb072ddd23c503c70d6c49e3411c9103"
+          "endLine": 694,
+          "spanSha256": "62c1f0be0196d2e37f0ad60aff2034788af2199b4e91b95cd16105b2cfeb0577"
         }
       ]
     },

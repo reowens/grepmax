@@ -90,8 +90,15 @@ documentation questions. Every answer span was read from the pinned
 `d6ba39063ea058a9046537ed34926e4ab4a15a09` source. The 94-file candidate
 corpus also includes related code and documentation that can compete with the
 labeled answers. The fixture SHA-256 is
-`19881958767e9a454e0f47470a50af01772762c910b718a260f7c6401e2c8b91`.
-Query features and multi-file document outputs are pending capture.
+`12e04e3b9465f321c12dabec08a7c46ef23f1b294a6c3bd074b08ac8980651b2`.
+The original two spans for `reuse-text` and `poll-exit` crossed chunk
+boundaries. Narrowing them left every answer in a non-anchor chunk.
+Before scoring the Studio comparison, inspection of the chunker's zero-based
+line numbers further narrowed `reuse-text` to lines 24–25. The questions and
+corpus were identical. The scoring manifest SHA-256 is
+`2fc3cefde75a2b1b1b3d4630ca0a3f7b4e84b49bedbaa7cf7484af1ff3116369`.
+The 2,584-row chunk artifact SHA-256 is
+`425079304226e709f5c0878b89bb9baf48229b52f3919784cac87432762ed2bd`.
 
 #### Freeze the inputs before scoring
 
@@ -193,6 +200,257 @@ keeps the experiment deferred. It compares ONNX CPU with MPS ColBERT on
 released v0.26.96 indexing code, holding Granite CPU fixed. It has no
 completed warmup or timed indexing pass and supplies no result for the
 Pro Granite backend comparison above.
+
+### December 5 P3 versus Pro indexing timing
+
+A paired disposable-store screen used the same 16 non-anchor chunks from
+the frozen corpus and the LanceDB 0.42.1 candidate. P3 ran ONNX Granite and
+ColBERT locally. The Pro ran Granite on Metal and ColBERT on CPU, sending
+results back to P3 through the private tunnel. Each measured request included
+encoding, any transport, and the append to an already-created LanceDB table.
+
+| Phase | P3 local | Pro offload |
+|---|---:|---:|
+| First batch after readiness | 1.643 s | 1.235 s |
+| Warm batch | 1.227 s | 0.384 s |
+
+The Pro processed the warm request in 0.350 s. Both arms wrote all 16 rows,
+and ColBERT token IDs matched. The minimum corresponding dense-vector
+cosine was 0.9753. P3's maximum owned RSS was 510 MiB, with zero owned swap.
+The Pro's maximum physical footprint was 1.20 GiB. Both guards confirmed
+cleanup. The first Pro attempt stopped before inference because the staged
+JavaScript needed the Gemma contract file alongside it. The corrected
+attempt used the completed P3 timing without rerunning that arm.
+
+The 3.2× warm result applies to this one batch. Retrieval quality on all 32
+labeled queries and sustained indexing throughput remain open. Production
+embedding remains local.
+
+### December 5 Mac Studio timing
+
+The Studio used the same pinned models, 16 chunks, MLX arm64 runtime and
+LanceDB 0.42.1 candidate. Its job account rejected SSH port forwarding with
+`administratively prohibited: open failed`. The offload attempt ended before
+submitting an embedding request. The same fixture then ran within a guarded
+Studio-owned process group, using local loopback and a disposable store.
+
+| Phase | Studio encoding | Pro encoding | Studio encoding and local write |
+|---|---:|---:|---:|
+| First batch after readiness | 1.720 s | 1.168 s | 1.738 s |
+| Warm batch | 0.278 s | 0.350 s | 0.290 s |
+
+All 16 rows were written and ColBERT token IDs matched the Pro. The maximum
+absolute difference between corresponding dense-vector elements was 0.000981.
+Peak Studio footprint was 1.12 GiB and both Studio cohorts cleaned up. The
+Studio's compute took about 20% less time on the warm sample, with a slower
+first batch. This first run measured only Studio-local execution.
+
+The transport follow-up found two existing Studio routes. The tailnet
+service answered its health request as EmbeddingGemma 2. The Platform
+`embed-batch` lane targets Darwin ARM64, but the fixed Gmax entry creates an
+ONNX runtime. Neither route serves the Granite Metal and ColBERT CPU pair
+used in the Studio timing. The job account still has a recorded SSH
+forwarding refusal. No inference was dispatched in this transport follow-up.
+
+#### P3-to-Studio end-to-end timing
+
+The follow-up used a fixed, two-batch job over the Studio job account's
+existing SSH command channel. It did not require port forwarding. Studio
+computed the same 16 embeddings with Granite on Metal and ColBERT on CPU.
+P3 received the vectors and wrote them to a disposable LanceDB index.
+
+| Warm batch, including transport and the index write | Time |
+|---|---:|
+| P3 local | 1.227 s |
+| M4 Pro offload | 0.384 s |
+| Mac Studio offload | 0.322 s |
+
+The Studio spent 0.279 s encoding. It saved 0.905 s versus P3 local and
+0.062 s versus the recorded Pro arm. The three arms matched row and token
+IDs. Both ends confirmed process cleanup, and P3 recorded zero owned swap.
+The temporary Studio runtime was removed. Production still routes locally.
+
+#### P3-to-Studio retrieval quality
+
+The paired screen scored all 32 labeled queries with the pinned Gmax
+Searcher, identical query features from P3, and separate disposable
+LanceDB tables. Both tables held the same 2,584 chunks across 94 files.
+The document token IDs and lexical retrieval matched across arms.
+
+| Result | P3 local | Studio offload |
+|---|---:|---:|
+| Answer in the top 10 | 19/32 | 19/32 |
+| Answer ranked first | 6/32 | 4/32 |
+| Mean reciprocal rank at 10 | 0.2875 | 0.2476 |
+
+The screen is inconclusive because P3 retrieved fewer than the 24 answers
+required to validate the baseline. The Studio also lost one P3 top-10 answer
+and gained a different one. For `poll-exit`, the answer was second on P3.
+It dropped out of Studio vector retrieval, remained second in lexical
+retrieval, and was excluded by the three-results-per-file cap. For
+`dead-lease`, the Studio moved the labeled answer from outside the top 10
+to third. Automatic reranking ran on 10 P3 queries and 9 Studio queries.
+
+P3 captured the queries once. An operation guard observed supervisor swap
+after document batch 143 and cleaned up its no-swap workload. The first
+144 complete batches were retained and the final 18 captured in a fresh
+guarded window. Both disposable stores completed scoring, and the Studio
+runtime and model copies were removed. The comparison artifact SHA-256 is
+`6cc4759d33ba9fefd82f55c6322f03ad24a32cc0569162ceebf906c721f8ef50`.
+Keep production indexing local. A rollout decision needs a representative
+baseline that clears the retrieval floor.
+
+##### Local baseline diagnosis
+
+Replayed the 13 P3 misses from the saved query vectors and disposable
+index. All 13 reproduced their original top ten. Full stage traces
+explained where the labeled passages dropped out.
+
+| What happened to the labeled passage | Cases |
+|---|---:|
+| Ranked outside the final ten | 7 |
+| Dropped before final scoring after comparing pooled vectors | 2 |
+| Dropped when combining keyword and vector candidates | 1 |
+| Outside both retrieval lists | 1 |
+| Excluded by the three-results-per-file limit | 1 |
+| Suppressed as an overlapping passage | 1 |
+
+The benchmark missed valid evidence for `definition-boost`. Both systems
+returned the explanatory comment at rank two, but the frozen label expected
+the implementation farther down the same file. The comment independently
+answers the question. Counting it after the fact gives 20/32 for each
+system, still below 24/32. The original scores and rollout rule remain
+the decision record. For `fts-complete`, the file overview suppressed the
+answer-bearing passage. The overview's displayed excerpt omitted the
+completion condition.
+
+Most misses occurred after retrieval. Investigate final ranking first
+with this set as development evidence. Use fresh questions from actual
+search workflows, with equivalent source passages labeled up front, for
+the next rollout decision. Keep the ten-result window, three-per-file cap
+and 24-answer floor fixed for that comparison.
+
+## Plan to improve P3 search and decide on Studio offload
+
+**Goal.** Improve the results people see in Gmax and find out whether the
+Studio can speed up background indexing while preserving those results. The
+Studio's one warm batch took 0.322 s end to end versus 1.227 s on P3. The
+quality comparison is still inconclusive. The first change to investigate
+is how strong keyword matches lose rank after retrieval.
+
+### 1. Find the smallest ranking fix
+
+- [x] Reuse the two disposable stores, the 32 saved query encodings, the full
+  traces for the 13 P3 misses, and the pinned Searcher. Keep the old results as
+  the control. For the seven passages that reached final ranking, record the
+  keyword rank, vector rank, combined score, any rerank score, structure
+  penalties, and final rank. Put the labeled passage beside the results that
+  displaced it. Check `remote-custody` first. Its answer led keyword search and
+  ended up 33rd in final scoring.
+- [x] Compare the current behavior with one targeted change at a time in the
+  disposable replay. Start by preserving strong keyword evidence through final
+  scoring when a candidate has weak or missing vector support. Use the same
+  scoring scale for candidates with and without a rerank score. Confirm the
+  traced scores support that change before writing it. Evaluate the separate
+  overlap issue with `fts-complete`: a file overview should not suppress an
+  answer-bearing body when the displayed overview leaves that answer out.
+- [x] Keep the smaller change that recovers evidence on the development set
+  without losing its previously found answers. Compare rank and count before
+  and after, including named-symbol lookups, documentation preference and
+  archive/history behavior. Keep the normal ten results and three-per-file cap.
+  Look at earlier candidate cutoffs only if the final-ranking changes leave
+  those misses as the leading cause. If neither change helps, retain current
+  ranking and use the traces to identify the next cause before editing.
+
+The seven traces reproduced the same results. On three reranked misses,
+the expected passage had only a fused score, leaving it around 0.03–0.06
+after scoring while the tenth result scored 18–30. For `remote-custody`,
+reranking was off, and the first keyword result finished at 33.
+Reciprocal-rank normalization restored
+`skip-tokens` but lost `ignore-change`. The targeted documentation keyword
+bonus and the file-overview change restored zero top-ten answers. All three
+stayed at 20/32 after crediting the previously verified alternate passage.
+Retained the current ranker. The next development check should preserve
+keyword-only passages at the pooled candidate cutoff before trying another
+final-score adjustment.
+
+### 2. Verify on fresh questions before choosing a host
+
+- [x] Freeze 32 fresh questions drawn from actual Gmax workflows before
+  looking at their rankings. Include four documentation questions,
+  named-symbol lookups, and natural-language questions about code behavior.
+  Label all equivalent passages that contain enough text to answer each
+  question. Check that the indexed chunks contain the credited passages in
+  their displayed excerpts. Keep this set out of ranking development.
+- [x] Freeze the exact ranker, corpus, models and settings before the run.
+  Encode each question once on P3 and reuse those encodings with two
+  disposable indexes. Build one from P3 document vectors and one from Studio
+  document vectors. Reuse the saved vectors for unchanged inputs. Verify
+  matching chunk IDs, keyword results and token IDs. Run the same focused
+  comparison for both arms, then save per-question ranks and any lost answers.
+- [x] Apply the existing limits. P3 must find at least 24 of the 32 answers
+  in the top ten, including at least two of the four documentation answers.
+  The Studio must lose zero P3 top-ten answers. Its mean reciprocal rank at
+  ten may fall by at most 0.02 overall and 0.05 within either the code or
+  documentation group. A weak P3 baseline keeps the result inconclusive. A
+  Studio quality loss keeps production local even if the speedup holds.
+
+The [frozen questions](assets/pro-embedding-query-quality-20261205/studio-holdout-cases.json)
+were authored from Gmax workflows and checked against rendered excerpts
+before scoring. They are source-backed examples. P3 and Studio reused the
+same 94-file corpus and fixed document vectors, with exact search and
+identical lexical results. P3 found **16/32** answers in the top ten,
+including **1/4** documentation answers. Studio found **18/32**, including
+**2/4** documentation answers. Studio gained three and lost `no-reuse`,
+which P3 had ranked seventh. Mean reciprocal rank rose from 0.2643 to
+0.2785. The result is **inconclusive** under the 24/32 P3 floor. The Studio
+also missed an answer P3 found. [Per-query results](assets/pro-embedding-query-quality-20261205/studio-holdout-results.json)
+
+### 3. Verify the route that would run in production
+
+The fresh quality check did not clear the baseline floor. Leave route
+qualification and the canary pending until a new comparison passes.
+
+- [ ] Once quality passes, use the fixed Platform job to carry the Studio's
+  Metal Granite and CPU ColBERT workload. The experiment used a bounded job
+  over SSH, and the current production entry runs ONNX. Bind the prepared
+  Studio runtime to the reviewed source and exact model files. Keep the
+  existing private transport, request validation, cancellation, and cleanup
+  rules. Foreground queries and all index writes stay on P3.
+- [ ] Run a bounded disposable indexing trial through that route. Use the
+  same input for P3 local and Studio offload. Compare total time through the
+  write and P3 CPU cost for repeated batches. Include an ordinary update and
+  a worker refusal or interruption. Confirm the affected file stays queued,
+  previously committed rows remain searchable, and a retry after confirmed
+  cleanup writes the file once. A single warm batch does not establish the
+  cost of running the production route.
+
+### 4. Roll out and roll back
+
+- [ ] After both checks pass, select the release and one canary project.
+  Background embedding is currently a global setting. Use a separate Gmax
+  instance and disposable copy for the first canary, or add an explicit
+  per-project setting before enabling a live canary on the shared daemon.
+  Save the current configuration and index state. The dependency release
+  separately needs qualified Lance 15 helpers.
+- [ ] Advance only after the canary shows the speedup with stable search and
+  no growing queue or failed files. If search regresses, work stalls, or
+  cleanup is uncertain, restore local routing. Wait for confirmed remote
+  cleanup before resubmitting. Restore the saved index or re-embed affected
+  files locally if the new vectors must be withdrawn. Decide about a full
+  reindex only after the canary shows whether existing and newly embedded
+  rows can safely coexist.
+
+**Earlier cutoff follow-up.** Reserving one, four, or eight places for
+keyword results in the pooled candidate list did not add or lose any
+top-ten answers. Every variant stayed at 20/32 on the development set.
+The cap and final ranking were held fixed. Neither `seed-cutoff`
+(keyword rank 81) nor `paused-read` (keyword rank 413) could receive
+those reserved places. No variant was promoted to a new quality
+comparison. [Replay results](assets/pro-embedding-query-quality-20261205/studio-keyword-cutoff-results.json)
+
+The [Studio rollout plan](gmax-studio-rollout.md#fresh-evaluation-and-local-routing-decision)
+owns the fresh evaluation and the decision to keep production on P3.
 
 ### Apple Silicon server comparison design
 

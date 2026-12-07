@@ -1,0 +1,509 @@
+{
+  "baselineTopTen": 20,
+  "candidates": [
+    {
+      "keywordSeats": 1,
+      "topTen": 20,
+      "gains": [],
+      "losses": [],
+      "ranks": [
+        {
+          "id": "archive-root",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "definition-boost",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "artifact-intent",
+          "control": 4,
+          "rank": 4
+        },
+        {
+          "id": "seed-cutoff",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "lexical-warning",
+          "control": 3,
+          "rank": 3
+        },
+        {
+          "id": "per-file-definition",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "shared-parse",
+          "control": 6,
+          "rank": 6
+        },
+        {
+          "id": "reuse-text",
+          "control": 5,
+          "rank": 5
+        },
+        {
+          "id": "replace-rows",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "stale-generation",
+          "control": 5,
+          "rank": 5
+        },
+        {
+          "id": "contextual-text",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "missing-vector-rows",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "ignore-change",
+          "control": 6,
+          "rank": 6
+        },
+        {
+          "id": "gap-during-scan",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "watch-retry-cap",
+          "control": 8,
+          "rank": 8
+        },
+        {
+          "id": "dead-lease",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "poll-exit",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "paused-read",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "reader-liveness",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "fts-lease-order",
+          "control": 3,
+          "rank": 3
+        },
+        {
+          "id": "rollback-meta",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "disk-admission",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "ann-default",
+          "control": 10,
+          "rank": 10
+        },
+        {
+          "id": "copied-prune-state",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "packed-definition",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "query-padding",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "skip-tokens",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "artifact-change",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "remote-custody",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "search-failure-guide",
+          "control": 8,
+          "rank": 8
+        },
+        {
+          "id": "fts-complete",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "cli-startup-guide",
+          "control": 5,
+          "rank": 5
+        }
+      ]
+    },
+    {
+      "keywordSeats": 4,
+      "topTen": 20,
+      "gains": [],
+      "losses": [],
+      "ranks": [
+        {
+          "id": "archive-root",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "definition-boost",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "artifact-intent",
+          "control": 4,
+          "rank": 4
+        },
+        {
+          "id": "seed-cutoff",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "lexical-warning",
+          "control": 3,
+          "rank": 3
+        },
+        {
+          "id": "per-file-definition",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "shared-parse",
+          "control": 6,
+          "rank": 6
+        },
+        {
+          "id": "reuse-text",
+          "control": 5,
+          "rank": 5
+        },
+        {
+          "id": "replace-rows",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "stale-generation",
+          "control": 5,
+          "rank": 5
+        },
+        {
+          "id": "contextual-text",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "missing-vector-rows",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "ignore-change",
+          "control": 6,
+          "rank": 6
+        },
+        {
+          "id": "gap-during-scan",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "watch-retry-cap",
+          "control": 8,
+          "rank": 9
+        },
+        {
+          "id": "dead-lease",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "poll-exit",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "paused-read",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "reader-liveness",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "fts-lease-order",
+          "control": 3,
+          "rank": 3
+        },
+        {
+          "id": "rollback-meta",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "disk-admission",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "ann-default",
+          "control": 10,
+          "rank": 10
+        },
+        {
+          "id": "copied-prune-state",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "packed-definition",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "query-padding",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "skip-tokens",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "artifact-change",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "remote-custody",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "search-failure-guide",
+          "control": 8,
+          "rank": 8
+        },
+        {
+          "id": "fts-complete",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "cli-startup-guide",
+          "control": 5,
+          "rank": 5
+        }
+      ]
+    },
+    {
+      "keywordSeats": 8,
+      "topTen": 20,
+      "gains": [],
+      "losses": [],
+      "ranks": [
+        {
+          "id": "archive-root",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "definition-boost",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "artifact-intent",
+          "control": 4,
+          "rank": 4
+        },
+        {
+          "id": "seed-cutoff",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "lexical-warning",
+          "control": 3,
+          "rank": 3
+        },
+        {
+          "id": "per-file-definition",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "shared-parse",
+          "control": 6,
+          "rank": 6
+        },
+        {
+          "id": "reuse-text",
+          "control": 5,
+          "rank": 5
+        },
+        {
+          "id": "replace-rows",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "stale-generation",
+          "control": 5,
+          "rank": 5
+        },
+        {
+          "id": "contextual-text",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "missing-vector-rows",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "ignore-change",
+          "control": 6,
+          "rank": 6
+        },
+        {
+          "id": "gap-during-scan",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "watch-retry-cap",
+          "control": 8,
+          "rank": 10
+        },
+        {
+          "id": "dead-lease",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "poll-exit",
+          "control": 2,
+          "rank": 2
+        },
+        {
+          "id": "paused-read",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "reader-liveness",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "fts-lease-order",
+          "control": 3,
+          "rank": 3
+        },
+        {
+          "id": "rollback-meta",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "disk-admission",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "ann-default",
+          "control": 10,
+          "rank": 10
+        },
+        {
+          "id": "copied-prune-state",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "packed-definition",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "query-padding",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "skip-tokens",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "artifact-change",
+          "control": 1,
+          "rank": 1
+        },
+        {
+          "id": "remote-custody",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "search-failure-guide",
+          "control": 8,
+          "rank": 8
+        },
+        {
+          "id": "fts-complete",
+          "control": null,
+          "rank": null
+        },
+        {
+          "id": "cli-startup-guide",
+          "control": 5,
+          "rank": 5
+        }
+      ]
+    }
+  ]
+}
