@@ -29,7 +29,7 @@ related_plans:
 current_state: >
   Watcher grace is live on P3 0.26.121. Requeue reason logging passed local regression checks and awaits release. The December 4 read-only resource check found no immediate resource issue.
 next_step: >
-  At the next approved release and P3 handover, verify requeue labels during natural watcher activity. Owner answers to Q2 and Q9 remain open.
+  v0.26.123 runs on the P3 and its requeue labels are recorded in § the December 7 release. Owner answers to Q2 and Q9 remain open.
 summary: "Catch-up embeds 1 file per batch because the 2 s background window cuts every slow batch and the pool admits 1 background file at 2 CPUs; Q1 sets the CPU and search trade-off."
 ---
 
@@ -555,3 +555,5 @@ The [delivery plan](gmax-delivery.md#agent-readiness-review-december-5) owns sel
 6. Collect a natural requeue after the new daemon is ready during an ordinary session with an active watcher lease. Read `journalctl --user -u gmax.service --since "$ready_utc" --utc --no-pager -o short-iso-precise` and filter with `rg '\[watch:[^\]]+\] Batch complete: .* [1-9][0-9]* requeued .* — reasons: '`. Record the UTC time, serving version, PID, watcher label, total requeues and reason/count pairs from the same line. Batch failures have their own log. A quiet window or zero requeues leaves natural observation pending. The watcher plan owns the continuous coverage record, which starts after the last planned restart. [Watcher coverage](gmax-watcher-correctness.md#p3-retained-watcher-evidence-december-5-2026)
 
 This preparation records source inspection, prior checks, matching native file hashes, and read-only unit and plugin inventory. Publication, installation, plugin refresh and the natural-log observation remain pending.
+
+**December 7 release.** The release went out as `v0.26.123` from `f8b7ff45`. `v0.26.122` was tagged at `b141208c` and never published: npm 12 prints `pack --json` keyed by package name, so `scripts/release-draft.cjs` and `release.yml` read `[0]` as undefined; both read either shape since `f8b7ff45`. `just oss-release gmax patch` installed it on the P3 and restarted `gmax.service` onto 0.26.123 (PID 314834, confirmed over IPC), and refreshed the Claude plugin in `~/.claude` and `~/.claude-robot`. Requeues were observed with an active watcher lease during the one-time header-status catch-up of 1,299 files: first at `2026-12-07T21:33:33Z`, `[watch:platform] Batch complete: 8 settled, 8 reindexed, 42 requeued (12.4s) — 1141 remaining — reasons: maintenance-pause=42`. Across 47 batches to about 21:58Z, 21 batches requeued 585 files for `maintenance-pause` and 2 batches requeued 37 for `live-edit-yield`.

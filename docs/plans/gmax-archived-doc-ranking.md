@@ -35,7 +35,7 @@ related_docs:
 current_state: >
   Archive-folder ranking shipped in 0.26.114. Header-status source and a durable, targeted Markdown refresh are implemented. December 5 disposable checks passed for parsing, restart and row replacement. At b4806d89 the disposable legacy-table fixture passed read-only search, writable migration, reopening and stored-status ranking.
 next_step: >
-  Schedule the header-status release and production migration. Capture the before and after store measurements in Phase 2.
+  Header status shipped in v0.26.123 and the P3 migration is recorded in Phase 2. Rerun the Verification pairs on the P3 when ranking work resumes.
 ---
 
 # Gmax archived doc ranking
@@ -181,12 +181,12 @@ The waiver is recorded in search diagnostics as `historyRequested`, next to `doc
 - [x] Complete the disposable legacy-table and ranking fixture. The December 5 focused invocation ran 211 tests across 10 files, with 210 passing. The passing cases include header and boundary parsing, a missing-column refusal, interruption before the metadata commit, reopening after commit, successful replacement, and setting and clearing status on reused chunks. The legacy-table case created an old-schema fixture but stopped before its search and evolution assertions because its synthetic query declared ColBERT width 0. The fixture now uses the configured width, with those assertions unreached in that run. The run used the installed LanceDB 0.41.0 SDK and disposable data. The batch's single focused invocation is spent.
 - The separately selected December 5 invocation ran only the corrected legacy-table case on Node 26.13.1 and LanceDB 0.41.0. Read-only search returned both rows with null status and left the schema unchanged. Writable open returned without the column, so the nullable-field assertion failed. The migration now constructs fields through the CommonJS Arrow entry point used by the SDK's identity check and propagates an addition error if the column is still absent. The swallowed SDK error was unavailable in this run. That run preceded the source fix.
 - On December 5 at 08:31:51 PST, the selected legacy-table case passed on `b4806d89` with LanceDB 0.41.0 (one passed, 12 filtered out). Read-only search returned both old rows without changing the schema. Writable open added nullable Utf8 `doc_status` in one table version and preserved both rows with null status. Reopening kept that version. After setting one row to deprecated, normal search ranked it second with a 0.5 penalty and a deprecated label. History search kept its status and restored the factor to 1.
-- [ ] Record table version, fragment count, live rows and deleted rows from `gmax status --json` before and after separately approved production migration. No production schema evolution, refresh, restart, or release ran for this assignment.
+- [x] Record table version, fragment count, live rows and deleted rows before and after the production migration. Read from `chunks.lance` with pylance 15 (`ds.version`, `get_fragments()`, `count_rows()`, deletion-file counts), because `gmax status --json` reports no table numbers. Before, on 0.26.121 at 13:05 PST December 7: version 117596, 2,044 fragments, 799,452 live rows, 46,305 deleted, no `doc_status`. v0.26.123 started at 13:27:30, added `doc_status` at 13:27:52 and caught up 1,299 Markdown files from 13:31:33 to about 13:58. After: version 117956, 2,113 fragments, 799,462 live rows, 60,853 deleted. Rows with a status: 36,407 `archived`, 1,021 `outdated`, 229 `deprecated`. The store is 21 GB before and after; the pre-migration copy is `~/backups/gmax-store-pre-0.26.122-20261207` on the P3.
 
 ## Phase 3: release and live check
 
 - [x] Phase 1 (`14d030fd`) shipped with watcher correctness in `v0.26.114`. Use the existing installed release for the remaining ranking checks.
-- [ ] Phase 2 ships in a later release, with its own go.
+- [x] Phase 2 ships in a later release, with its own go. It shipped in `v0.26.123` on December 7 with the Lance 15 refresh, and the P3 runs it. The P3 pair `comms data model for conversations, messages and channels` (`--in docs -m 40 --per-file 40`) now lists `docs/modules/comms/comms.md` above `docs/modules/comms/archive/comms-data-model.md`, which carries `[DEPRECATED]`; on 0.26.113 the archived file ranked first.
 - [x] Record the live P3 rankings, history controls and coverage limits.
 
 ## Verification
