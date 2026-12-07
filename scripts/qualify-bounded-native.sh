@@ -156,7 +156,11 @@ platform_run() {
 
   "$rustup" toolchain install "$TOOLCHAIN" --profile minimal
   cargo() { "$rustup" run "$TOOLCHAIN" cargo "$@"; }
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0
+  # The P3 has 24 cores and 61 GB: 8 jobs keep a full Lance rebuild near 10 GB
+  # resident. The Mac keeps 2.
+  local jobs=2
+  [ "$platform" != linux-x64 ] || jobs=8
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$jobs}" CARGO_INCREMENTAL=0
   export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_RELEASE_DEBUG=0
   export CARGO_TARGET_DIR="$CACHE/target-$platform"
   target="$CARGO_TARGET_DIR/release"
