@@ -77,8 +77,11 @@ platform_name() {
 FIXTURE_DEVICE=""
 FIXTURE_MOUNT=""
 FIXTURE_IMAGE=""
+FIXTURE_EXTERNAL=""
 cleanup_fixture() {
-  if [ -n "$FIXTURE_DEVICE" ]; then
+  if [ -n "$FIXTURE_EXTERNAL" ]; then
+    return
+  elif [ -n "$FIXTURE_DEVICE" ]; then
     udisksctl unmount --no-user-interaction -b "$FIXTURE_DEVICE" >/dev/null 2>&1 || true
     # udisks sets autoclear, so unmounting releases the loop device.
     if [ -e "/sys/block/${FIXTURE_DEVICE#/dev/}/loop" ]; then
@@ -102,6 +105,14 @@ mount_fixture() {
     mkdir -p "$work/fixture"
     FIXTURE_MOUNT="$work/fixture"
     hdiutil attach -quiet -nobrowse -mountpoint "$FIXTURE_MOUNT" "$FIXTURE_IMAGE"
+  elif [ -n "${GMAX_QUALIFY_FIXTURE_MOUNT:-}" ]; then
+    # udisks maps a loop device only for a local desktop login. Without one, the
+    # P3 mounts the volume through its root route first
+    # (platform scripts/fleet/p3/gmax-qualify-fixture.sh) and names it here.
+    FIXTURE_MOUNT=$GMAX_QUALIFY_FIXTURE_MOUNT
+    FIXTURE_EXTERNAL=1
+    findmnt -M "$FIXTURE_MOUNT" >/dev/null || fail "GMAX_QUALIFY_FIXTURE_MOUNT $FIXTURE_MOUNT is not a mount point"
+    [ -z "$(ls -A "$FIXTURE_MOUNT" | grep -vx lost+found)" ] || fail "fixture volume $FIXTURE_MOUNT is not empty; mount a fresh one"
   else
     FIXTURE_IMAGE="$work/fixture.img"
     truncate -s "$FIXTURE_SIZE" "$FIXTURE_IMAGE"
