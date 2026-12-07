@@ -11,7 +11,7 @@ export interface BoundedMaintenanceRuntime {
 
 interface NativeManifest {
   schemaVersion: 1;
-  engine: "14.0.2";
+  engine: "15.0.0";
   sourceSha256: string;
   qualified: boolean;
   binaries: Record<string, { file: string; sha256: string }>;
@@ -42,7 +42,7 @@ export async function verifyBoundedRuntimeAt(
   const manifest = JSON.parse(fs.readFileSync(file, "utf8")) as NativeManifest;
   if (
     manifest.schemaVersion !== 1 ||
-    manifest.engine !== "14.0.2" ||
+    manifest.engine !== "15.0.0" ||
     !digestPattern.test(manifest.sourceSha256) ||
     typeof manifest.qualified !== "boolean" ||
     !manifest.binaries ||
@@ -132,7 +132,7 @@ function verifyCapabilities(
         if (
           code !== 0 ||
           report.protocolVersion !== 1 ||
-          report.engine !== "14.0.2" ||
+          report.engine !== "15.0.0" ||
           report.nativeTotalWriteBudgetEnforced !== true ||
           report.budgetKind !== "cumulative-writes" ||
           report.protectedReaderProtocol !== 1

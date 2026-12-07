@@ -405,7 +405,7 @@ describe.skipIf(!python || process.platform !== "linux")(
           },
         );
         expect(result).toMatchObject({
-          engine: "14.0.2",
+          engine: "15.0.0",
           remainingRows: 0,
           batchRows: 32,
         });

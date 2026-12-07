@@ -102,7 +102,7 @@ class BoundedNativeAcceptance(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if not fixture_support.AVAILABLE:
-            raise unittest.SkipTest('pinned pylance 14.0.2 unavailable; NOT QUALIFIED')
+            raise unittest.SkipTest('pinned pylance 15.0.0 unavailable; NOT QUALIFIED')
         cls.binary = (os.environ.get('GMAX_BOUNDED_NATIVE_EXECUTABLE') or
                       os.environ.get('GMAX_BOUNDED_NATIVE'))
         if not cls.binary or not Path(cls.binary).is_file():
@@ -1729,7 +1729,7 @@ if __name__ == '__main__':
         'verdict': ('PASS_BOUNDED_NATIVE_ACCEPTANCE' if result.wasSuccessful()
                     and result.testsRun > 0 and not result.skipped and provenance_unchanged
                     else 'FAIL_BOUNDED_NATIVE_ACCEPTANCE'),
-        'engine': '14.0.2',
+        'engine': '15.0.0',
         'tests': {'executed': result.testsRun,
                   'passed': max(0, result.testsRun - len(result.failures) - len(result.errors) - len(result.skipped)),
                   'skipped': len(result.skipped), 'failures': len(result.failures), 'errors': len(result.errors)},

@@ -12,7 +12,9 @@ use lance::{
     dataset::{
         builder::DatasetBuilder,
         index::DatasetIndexRemapperOptions,
-        optimize::{CompactionMode, CompactionOptions, commit_compaction, plan_compaction},
+        optimize::{
+            CompactionMode, CompactionOptions, CompactionScope, commit_compaction, plan_compaction,
+        },
     },
     index::{DatasetIndexExt, DatasetIndexInternalExt},
 };
@@ -1107,6 +1109,7 @@ pub async fn run(request: Request) -> Result<()> {
         io_buffer_size: Some(32 * 1024 * 1024),
         defer_index_remap: false,
         compaction_mode: Some(CompactionMode::Reencode),
+        scope: CompactionScope::RewriteFragments,
         max_source_fragments: Some(MAX_FRAGMENTS),
         max_source_rows: Some(MAX_ROWS),
         max_source_bytes: Some(request.source_limit_bytes.min(AUTOMATIC_SOURCE_BYTES)),
@@ -1211,14 +1214,14 @@ pub async fn run(request: Request) -> Result<()> {
             }
             let mut plan = plan_compaction(&dataset, &options).await?;
             ensure!(
-                plan.tasks.len() <= 4096,
+                plan.num_tasks() <= 4096,
                 "Too many tasks for bounded metadata"
             );
             let candidates = plan
-                .tasks
-                .iter()
+                .compaction_tasks()
                 .enumerate()
-                .map(|(number, task)| {
+                .map(|(number, planned)| {
+                    let task = planned.task;
                     let source_bytes = task
                         .fragments
                         .iter()
@@ -1283,28 +1286,24 @@ pub async fn run(request: Request) -> Result<()> {
                         Some(request.source_limit_bytes.min(AUTOMATIC_SOURCE_BYTES));
                     plan = plan_compaction(&dataset, &options).await?;
                     ensure!(
-                        plan.tasks.len() <= 1,
+                        plan.num_tasks() <= 1,
                         "Single-fragment fallback produced multiple tasks"
                     );
-                    chosen = (!plan.tasks.is_empty()).then_some(0);
+                    chosen = (plan.num_tasks() == 1).then_some(0);
                 }
             }
-            plan_tasks = plan
-                .compaction_tasks()
-                .enumerate()
-                .filter_map(|(number, task)| (Some(number) == chosen).then_some(task))
+            plan_tasks = chosen
+                .and_then(|number| plan.compaction_tasks().nth(number))
+                .into_iter()
                 .collect();
-            let selected: Vec<Fragment> = plan
-                .tasks
+            let selected: Vec<Fragment> = plan_tasks
                 .iter()
-                .enumerate()
-                .filter_map(|(number, task)| (Some(number) == chosen).then_some(task))
-                .flat_map(|task| task.fragments.iter().cloned())
+                .flat_map(|planned| planned.task.fragments.iter().cloned())
                 .collect();
             selected
         };
         if selected.is_empty() && !repair_plan.as_ref().is_some_and(|p| p.orphans.is_some()) {
-            let no_work_plan = json!({"protocolVersion":2,"engine":"14.0.2","status":"no-work","action":request.action,
+            let no_work_plan = json!({"protocolVersion":2,"engine":"15.0.0","status":"no-work","action":request.action,
                 "expectedVersion":request.expected_version,"beforeVersion":request.expected_version,"protectedVersion":request.expected_version,"planId":sha(b"no-work"),
                 "totalWriteBudgetBytes":request.total_write_budget_bytes,"sharedTotalWriteCapBytes":request.total_write_budget_bytes,
                 "freeSpaceMarginBytes":request.free_space_margin_bytes,"nativeTotalWriteBudgetEnforced":true,
@@ -1437,7 +1436,7 @@ pub async fn run(request: Request) -> Result<()> {
         {
             let plan_id = sha(b"no-recovery");
             emit(with_counts(
-                json!({"phase":"ready","plan":{"protocolVersion":2,"engine":"14.0.2","status":"no-work","action":"recover",
+                json!({"phase":"ready","plan":{"protocolVersion":2,"engine":"15.0.0","status":"no-work","action":"recover",
                 "expectedVersion":request.expected_version,"beforeVersion":request.expected_version,"protectedVersion":request.expected_version,
                 "planId":plan_id,"sharedTotalWriteCapBytes":request.total_write_budget_bytes,"totalWriteBudgetBytes":request.total_write_budget_bytes,
                 "freeSpaceMarginBytes":request.free_space_margin_bytes,"budgetKind":"cumulative-writes","nativeTotalWriteBudgetEnforced":true,"effectiveStoreScheme":"file-object-store"}}),
@@ -1563,7 +1562,7 @@ pub async fn run(request: Request) -> Result<()> {
         receipt.reader_tag.clone()
     };
     let proof = with_counts(
-        json!({"protocolVersion":2,"engine":"14.0.2","status":"qualified","action":request.action,"operation":operation_kind(&receipt),
+        json!({"protocolVersion":2,"engine":"15.0.0","status":"qualified","action":request.action,"operation":operation_kind(&receipt),
         "expectedVersion":request.expected_version,"beforeVersion":receipt.before_version,"protectedVersion":protection_version,"planId":receipt.plan_id,
         "totalWriteBudgetBytes":receipt.total_write_budget_bytes,"sharedTotalWriteCapBytes":receipt.total_write_budget_bytes,
         "freeSpaceMarginBytes":request.free_space_margin_bytes,"nativeTotalWriteBudgetEnforced":true,

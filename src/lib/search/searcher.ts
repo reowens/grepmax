@@ -21,15 +21,15 @@ import { debug } from "../utils/logger";
 import { QUERY_EXECUTION_OPTIONS } from "../utils/query-timeout";
 import { getWorkerPool, type WorkerPool } from "../workers/pool";
 import {
-  type ArtifactPreference,
-  artifactPreference,
-} from "./artifact-preference";
-import {
   archivePenalty,
   containingRoot,
   hasArchiveSegment,
   isArchiveScope,
 } from "./archive";
+import {
+  type ArtifactPreference,
+  artifactPreference,
+} from "./artifact-preference";
 import { lexicalSearchWarning, runSearchStage } from "./degradation";
 import { SearchDiagnosticCollector } from "./diagnostics";
 import { detectIntent, type SearchIntent } from "./intent";

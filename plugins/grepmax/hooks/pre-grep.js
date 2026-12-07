@@ -133,7 +133,13 @@ const NOT_SOURCE =
   /\.(log|ndjson|jsonl|json|csv|txt)$|(^|\/)(logs?|tmp)(\/|$)|\$/;
 // A search kept to docs or plans is reading prose, not looking for code.
 const DOCS_PATH = /(^|\/)(docs?|plans)(\/|$)/;
-const FILE_FILTER_FLAGS = new Set(["-g", "--glob", "-t", "--type", "--include"]);
+const FILE_FILTER_FLAGS = new Set([
+  "-g",
+  "--glob",
+  "-t",
+  "--type",
+  "--include",
+]);
 const isMarkdownFilter = (value) =>
   typeof value === "string" &&
   !value.startsWith("!") &&
@@ -194,7 +200,9 @@ function searchPattern(head, args, cwd) {
       if (name === "--regexp")
         pattern ??= arg.includes("=") ? arg.slice(9) : args[++i];
       else if (VALUE_FLAGS.has(name)) {
-        const value = arg.includes("=") ? arg.slice(name.length + 1) : args[++i];
+        const value = arg.includes("=")
+          ? arg.slice(name.length + 1)
+          : args[++i];
         if (FILE_FILTER_FLAGS.has(name)) fileFilters.push(value);
       }
     } else if (arg.startsWith("-") && arg.length > 1) {
@@ -202,7 +210,8 @@ function searchPattern(head, args, cwd) {
         const value = args[++i];
         if (FILE_FILTER_FLAGS.has(arg)) fileFilters.push(value);
       } else if (VALUE_FLAGS.has(arg.slice(0, 2))) {
-        if (FILE_FILTER_FLAGS.has(arg.slice(0, 2))) fileFilters.push(arg.slice(2));
+        if (FILE_FILTER_FLAGS.has(arg.slice(0, 2)))
+          fileFilters.push(arg.slice(2));
       } else {
         if (/[Ff]/.test(arg)) return null;
         if (head !== "rg" && /[rR]/.test(arg)) recursive = true;

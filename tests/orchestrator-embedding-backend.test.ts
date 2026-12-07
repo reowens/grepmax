@@ -90,7 +90,10 @@ describe("WorkerOrchestrator dense backend selection", () => {
       .mockResolvedValue(undefined);
 
     const input = { projectRoot: root, path: file };
-    const remote = await worker.processFile({ ...input, remoteEmbedding: true });
+    const remote = await worker.processFile({
+      ...input,
+      remoteEmbedding: true,
+    });
     expect(chunkerInit).toHaveBeenCalled();
     expect(skeletonInit).toHaveBeenCalled();
     expect(mocks.colbertLoad).not.toHaveBeenCalled();

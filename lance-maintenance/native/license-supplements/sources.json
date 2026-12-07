@@ -1,12 +1,14 @@
 {
-  "defmt-parser@1.0.0": [
+  "better_io@0.2.0": [
     {
-      "file": "knurling-rs--defmt--4a8cdb44891e--LICENSE-APACHE",
-      "source": "https://raw.githubusercontent.com/knurling-rs/defmt/4a8cdb44891ed57b8ff5a023b6bec7137c48708f/LICENSE-APACHE"
-    },
+      "file": "pcodec--9fa6d040b4fa--LICENSE",
+      "source": "https://raw.githubusercontent.com/pcodec/pcodec/6b3b0f0e70abdfe84e5380fbca64254c6b5a9a02/LICENSE"
+    }
+  ],
+  "dtype_dispatch@0.2.1": [
     {
-      "file": "knurling-rs--defmt--4a8cdb44891e--LICENSE-MIT",
-      "source": "https://raw.githubusercontent.com/knurling-rs/defmt/4a8cdb44891ed57b8ff5a023b6bec7137c48708f/LICENSE-MIT"
+      "file": "pcodec--9fa6d040b4fa--LICENSE",
+      "source": "https://raw.githubusercontent.com/pcodec/pcodec/9259920fd1d900ca1cf76772568fc8982f073f46/LICENSE"
     }
   ],
   "flatbuffers@25.12.19": [
@@ -15,94 +17,88 @@
       "source": "https://raw.githubusercontent.com/google/flatbuffers/7e163021e59cca4f8e1e35a7c828b5c6b7915953/LICENSE"
     }
   ],
-  "fsst@14.0.2": [
+  "fsst@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-arrow-scalar@58.0.0": [
+  "lance-arrow@15.0.0": [
     {
-      "file": "lance-format--lance--24d578702d5a--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/24d578702d5a1dd3cb0ee1e249b4eeacc1e3dc5c/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-arrow-stats@58.0.0": [
+  "lance-bitpacking@15.0.0": [
     {
-      "file": "lance-format--lance--24d578702d5a--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/24d578702d5a1dd3cb0ee1e249b4eeacc1e3dc5c/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-arrow@14.0.2": [
+  "lance-core@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-bitpacking@14.0.2": [
+  "lance-datafusion-exec@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-core@14.0.2": [
+  "lance-datafusion@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-datafusion@14.0.2": [
+  "lance-derive@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-derive@14.0.2": [
+  "lance-encoding@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-encoding@14.0.2": [
+  "lance-file@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-file@14.0.2": [
+  "lance-index-core@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-index-core@14.0.2": [
+  "lance-index@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-index@14.0.2": [
+  "lance-io@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-io@14.0.2": [
+  "lance-jsonb@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-jsonb@14.0.2": [
+  "lance-linalg@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
-    }
-  ],
-  "lance-linalg@14.0.2": [
-    {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
   "lance-namespace-reqwest-client@0.13.0": [
@@ -111,41 +107,53 @@
       "source": "https://raw.githubusercontent.com/lance-format/lance-namespace/8528f9f250336e608d6d592287af6ad67a0ef30e/LICENSE"
     }
   ],
-  "lance-namespace@14.0.2": [
+  "lance-namespace@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-select@14.0.2": [
+  "lance-select@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-table@14.0.2": [
+  "lance-table-runtime@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance-tokenizer@14.0.2": [
+  "lance-table@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
-  "lance@14.0.2": [
+  "lance-tokenizer@15.0.0": [
     {
-      "file": "lance-format--lance--40f15ed1b71b--LICENSE",
-      "source": "https://raw.githubusercontent.com/lance-format/lance/40f15ed1b71b66950961b175829fdf17a763f108/LICENSE"
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
+    }
+  ],
+  "lance@15.0.0": [
+    {
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
+    }
+  ],
+  "pco@1.0.4": [
+    {
+      "file": "pcodec--9fa6d040b4fa--LICENSE",
+      "source": "https://raw.githubusercontent.com/pcodec/pcodec/9fa6d040b4fa27ca3d505b328878489f189c04d5/LICENSE"
     }
   ],
   "quick_cache@0.6.24": [
     {
+      "attribution": "Arthur Silva <arthurprs@gmail.com>; MIT declaration from published Cargo.toml and README.md",
       "file": "MIT-permission.txt",
-      "source": "https://raw.githubusercontent.com/spdx/license-list-data/c4a7237ec8f4654e867546f9f409749300f1bf4c/text/MIT.txt",
-      "attribution": "Arthur Silva <arthurprs@gmail.com>; MIT declaration from published Cargo.toml and README.md"
+      "source": "https://raw.githubusercontent.com/spdx/license-list-data/c4a7237ec8f4654e867546f9f409749300f1bf4c/text/MIT.txt"
     }
   ],
   "rust-standard-library@1.98.0": [

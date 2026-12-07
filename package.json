@@ -98,7 +98,7 @@
   "license": "Apache-2.0",
   "description": "Semantic code search for coding agents. Local embeddings, call graph tracing, compact code context.",
   "dependencies": {
-    "@clack/prompts": "^1.8.1",
+    "@clack/prompts": "^1.9.0",
     "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/server": "2.4.0",
     "@opentelemetry/api": "^1.10.0",
@@ -106,11 +106,11 @@
     "apache-arrow": "^21.2.0",
     "cli-highlight": "^2.1.11",
     "commander": "^15.1.0",
-    "ignore": "^7.0.14",
-    "lmdb": "^3.5.9",
+    "ignore": "^7.0.17",
+    "lmdb": "^3.5.12",
     "numkong": "^7.8.7",
     "onnxruntime-node": "1.30.0",
-    "openai": "7.53.0",
+    "openai": "7.69.0",
     "ora": "^10.0.0",
     "proper-lockfile": "^4.1.2",
     "reflect-metadata": "^0.2.2",
@@ -119,25 +119,24 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.6",
-    "@lancedb/lancedb": "0.41.0",
+    "@biomejs/biome": "2.6.10",
+    "@lancedb/lancedb": "0.42.1",
     "@modelcontextprotocol/client": "2.4.0",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@types/proper-lockfile": "^4.1.4",
     "mcp-sdk-v1-fixture": "npm:@modelcontextprotocol/sdk@1.32.2",
-    "node-gyp": "^13.1.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.3.6",
-    "vitest": "5.1.0"
+    "vite": "^8.4.1",
+    "vitest": "5.1.2"
   },
   "optionalDependencies": {
-    "@lancedb/lancedb-darwin-arm64": "0.41.0",
-    "@lancedb/lancedb-linux-arm64-gnu": "0.41.0",
-    "@lancedb/lancedb-linux-arm64-musl": "0.41.0",
-    "@lancedb/lancedb-linux-x64-gnu": "0.41.0",
-    "@lancedb/lancedb-linux-x64-musl": "0.41.0",
-    "@lancedb/lancedb-win32-arm64-msvc": "0.41.0",
-    "@lancedb/lancedb-win32-x64-msvc": "0.41.0"
+    "@lancedb/lancedb-darwin-arm64": "0.42.1",
+    "@lancedb/lancedb-linux-arm64-gnu": "0.42.1",
+    "@lancedb/lancedb-linux-arm64-musl": "0.42.1",
+    "@lancedb/lancedb-linux-x64-gnu": "0.42.1",
+    "@lancedb/lancedb-linux-x64-musl": "0.42.1",
+    "@lancedb/lancedb-win32-arm64-msvc": "0.42.1",
+    "@lancedb/lancedb-win32-x64-msvc": "0.42.1"
   }
 }

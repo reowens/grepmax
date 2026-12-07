@@ -50,7 +50,7 @@ class PruneTests(unittest.TestCase):
         self.engine = SimpleNamespace(dataset=Mock(return_value=self.dataset))
         self.addCleanup(patch.stopall)
         patch.dict("sys.modules", {"lance": self.engine}).start()
-        patch.object(pruner.importlib.metadata, "version", return_value="14.0.2").start()
+        patch.object(pruner.importlib.metadata, "version", return_value="15.0.0").start()
 
     def prune(self, version=5, cutoff=2500):
         return pruner.prune(str(self.root), version, cutoff, str(self.owner_file), "fixture-exclusive")
@@ -126,7 +126,7 @@ class PruneTests(unittest.TestCase):
         self.engine.dataset.assert_not_called()
 
     def test_engine_mismatch_refuses_before_open(self):
-        with patch.object(pruner.importlib.metadata, "version", return_value="13.0.0"), self.assertRaisesRegex(ValueError, "14.0.2"):
+        with patch.object(pruner.importlib.metadata, "version", return_value="13.0.0"), self.assertRaisesRegex(ValueError, "15.0.0"):
             self.prune()
         self.engine.dataset.assert_not_called()
 
@@ -200,8 +200,9 @@ class PruneTests(unittest.TestCase):
         metadata = tomllib.loads((project / "pyproject.toml").read_text())
         lock = tomllib.loads((project / "uv.lock").read_text())
         entry = next(p for p in lock["package"] if p["name"] == "gmax-lance-maintenance")
-        requirements = [p["name"] + p["specifier"] for p in entry["metadata"]["requires-dist"]]
-        self.assertEqual(metadata["project"]["dependencies"], requirements)
+        # An unpinned requirement such as numpy has no specifier in the lock.
+        requirements = [p["name"] + p.get("specifier", "") for p in entry["metadata"]["requires-dist"]]
+        self.assertEqual(sorted(metadata["project"]["dependencies"]), sorted(requirements))
         self.assertNotIn("dependency-groups", metadata)
         self.assertNotIn("dev-dependencies", entry)
         self.assertFalse(any(p["name"] == "uv" for p in lock["package"]))

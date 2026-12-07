@@ -48,10 +48,10 @@ uv run --locked --project "$GMAX_PACKAGE/mlx-embed-server/gemma" \
   python "$GMAX_PACKAGE/mlx-embed-server/server.py"
 ```
 
-The separate lock pins MLX 0.32.4, Transformers 5.22.2 and MLX-VLM revision
-`763e6379a94d054b8d695d6f3f3ad675d3d366df`. The measured evaluation above used MLX
-0.32.3, Transformers 5.20.2 and MLX-VLM `3d87e88402f3`; these newer versions have
-not been re-measured. The ordinary Granite environment is unchanged. The service binds only
+The separate lock pins MLX 0.32.5, Transformers 5.26.0 and MLX-VLM revision
+`d3effe6db7dbb16747529738b985709da36b864f`. The measured evaluation above used MLX
+0.32.3, Transformers 5.20.2 and MLX-VLM `3d87e88402f3`. Rebuild any existing
+`gemma2` index before querying with the new contract. The service binds only
 127.0.0.1 and exits after 30 idle minutes.
 
 ## Build and query the separate index
