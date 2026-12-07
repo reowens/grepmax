@@ -126,7 +126,8 @@ jobs:
           python3 - <<'PY'
           import gzip, hashlib, json, os, pathlib, shutil, tarfile
           root = pathlib.Path(os.environ['RUNNER_TEMP'])
-          metadata = json.loads((root / 'pack.json').read_text())[0]
+          packed = json.loads((root / 'pack.json').read_text())
+          metadata = packed[0] if isinstance(packed, list) else next(iter(packed.values()))
           assert metadata['filename'] == f"grepmax-{os.environ['RELEASE_VERSION']}.tgz"
           archive = root / 'rebuilt' / metadata['filename']
           actual = hashlib.sha256(archive.read_bytes()).hexdigest()

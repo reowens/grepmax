@@ -67,6 +67,12 @@ function nativeRefusal(nativeDir) {
   return missing.length ? `Qualified native artifacts missing in ${nativeDir}: ${missing.join(', ')}` : null;
 }
 
+// npm 11 prints a list of packed packages; npm 12 prints them keyed by name.
+function packMetadata(text) {
+  const parsed = JSON.parse(text);
+  return Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+}
+
 // Each check returns 1 plain refusal line, or null when the release may proceed.
 function checkPreconditions({ root, nativeDir, toolchain, git = (...args) => run('git', ['-C', root, ...args]) }) {
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
@@ -154,7 +160,7 @@ function buildRelease({ root, commit, version, nativeDir, outDir, pnpm, log = ()
     must('node', ['scripts/prepare-bounded-runtime.cjs', native, 'dist/vendor/maintenance', '--required'], inSource);
     log('Packing');
     fs.mkdirSync(outDir, { recursive: true });
-    const metadata = JSON.parse(must('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], inSource))[0];
+    const metadata = packMetadata(must('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], inSource));
     const archive = `grepmax-${version}.tgz`;
     if (metadata.filename !== archive || metadata.name !== 'grepmax' || metadata.version !== version) {
       throw new Error(`npm pack produced ${metadata.filename}, expected ${archive}`);
@@ -228,7 +234,7 @@ function main(argv, { root = path.resolve(__dirname, '..'), exec = run, build = 
 }
 
 module.exports = { parseArgs, releaseToolchain, toolchainRefusal, nativeRefusal, checkPreconditions, remoteRefusal,
-  versionNotice, receiptText, releaseCreateArgs, dispatchArgs, shellLine, buildRelease, tarSha256, main, NATIVE_FILES, REPO };
+  versionNotice, packMetadata, receiptText, releaseCreateArgs, dispatchArgs, shellLine, buildRelease, tarSha256, main, NATIVE_FILES, REPO };
 if (require.main === module) {
   try { main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exitCode = 1; }
 }
