@@ -427,12 +427,14 @@ Repeated saves to the same file share one pending entry. Ordinary saves become e
 
 Filesystem watching belongs to gmax, in both daemon and standalone watch modes. A desktop monitor may read gmax status and invoke gmax commands, but it is optional. Watching, indexing and search must work with any such app and its helper absent or stopped. Any future shared watcher extraction must be an independent component or package with an interface and lifecycle usable without that app; no app can become a gmax runtime dependency.
 
-The daemon watches only projects that are in use: each Claude Code session (its MCP server and session hooks) holds a lease on its project, and `gmax add` / `gmax index` take a short one. When the last lease ends the project is unwatched; its index stays searchable, and the next session's catch-up scan picks up whatever changed in between. Set `GMAX_WATCH_ALL=1` to watch every registered project instead.
+The daemon watches only projects that are in use: each Claude Code session (its MCP server and session hooks) holds a lease on its project, and `gmax add` / `gmax index` take a short one. When the last lease ends the project is unwatched; its index stays searchable, and the next session's catch-up scan picks up whatever changed in between. Set `GMAX_WATCH_ALL=1` to watch every registered project instead. To keep one project watched with no session open, pin it: `gmax watch pin [dir]` takes a lease that never expires and survives daemon restarts, and `gmax status` marks the project `pinned`. `gmax watch unpin [dir]`, an `unwatch` for every holder or `gmax remove` drops the pin.
 
 ```bash
 gmax watch --daemon -b        # Start daemon manually
 gmax watch stop               # Stop daemon
 gmax watch restart            # Stop it, wait for it to exit, start a fresh one (--json)
+gmax watch pin [dir]          # Keep a project watched with no session open
+gmax watch unpin [dir]        # Drop the pin
 gmax status                   # See all projects + watcher status
 ```
 

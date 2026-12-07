@@ -734,6 +734,12 @@ Examples:
       } else {
         statusStr = style.dim("idle");
       }
+      if (
+        view.leases?.some(
+          (lease) => lease.root === project.root && lease.pinned === true,
+        )
+      )
+        statusStr += style.dim(" pinned");
 
       // Chunks column
       const count = chunkCounts.get(project.root) ?? project.chunkCount;

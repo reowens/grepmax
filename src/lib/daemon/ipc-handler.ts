@@ -156,6 +156,8 @@ export async function handleCommand(
             // treats `unwatch` as unwatch-for-everyone, so clients releasing a
             // single lease must check it first.
             watchLeases: 1,
+            // `watch` accepts `pinned: true` and answers with `pinned: true`.
+            watchPins: 1,
           },
         };
 
@@ -166,8 +168,13 @@ export async function handleCommand(
           holder: typeof cmd.holder === "string" ? cmd.holder : undefined,
           pid: typeof cmd.pid === "number" ? cmd.pid : undefined,
           ttlMs: typeof cmd.ttlMs === "number" ? cmd.ttlMs : undefined,
+          pinned: cmd.pinned === true,
         });
-        return { ok: true, pid: process.pid };
+        return {
+          ok: true,
+          pid: process.pid,
+          ...(cmd.pinned === true ? { pinned: true } : {}),
+        };
       }
 
       case "unwatch": {
