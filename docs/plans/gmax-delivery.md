@@ -169,6 +169,24 @@ ten despite reaching final ranking, and one apparent miss was a labeling
 gap. Counting its equivalent passage gives 20/32 for both systems. Production
 indexing continues locally.
 
+**December 7 qualification and release.** The refresh is committed in `34208693`
+with the release gate green: vitest, script and Python tests, both typechecks,
+Biome, `pnpm audit` (hono, @hono/node-server and cross-spawn overrides; the
+unused `node-gyp` devDependency removed) and the Python audit. Lance 15 needed
+`last_modified: None` in the local commit handler (`c41d0d4e`), and the native
+lock moved to serde_json 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650
+(`b1967ab6`). `scripts/qualify-bounded-native.sh all pro` passed 30 of 30
+native acceptance cases and the fault acceptance on linux-x64 and darwin-arm64,
+`cargo audit` found no vulnerability, and `prepare-bounded-runtime.cjs
+--required` accepted the assembled artifacts (source digest `fe3c0439`). The
+P3 mounts the disk-full test volume through platform
+`scripts/fleet/p3/gmax-qualify-fixture.sh` with `GMAX_QUALIFY_FIXTURE_MOUNT`
+(`1f161aae`) and builds with 8 jobs (`36e8de63`). The MLX tests passed on the
+Pro in both locked environments, 69 run and 9 skipped each. `v0.26.123`
+shipped from `f8b7ff45`; the P3 runs it. Newer releases left for the next
+refresh include openai 7.71.0, Transformers 5.27.0, Arrow 60.2.0 (held by
+Lance 15), uvicorn 0.56.0 and mlx-vlm 0.8.4.
+
 ## Archived and superseded docs: demoted and labelled
 
 Owner ruling: search demotes archived docs and labels them in results; they are
