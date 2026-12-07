@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/lib/utils/project-registry", async (importOriginal) => ({
@@ -9,7 +12,11 @@ vi.mock("../src/lib/utils/project-registry", async (importOriginal) => ({
 
 import { Daemon } from "../src/lib/daemon/daemon";
 import { handleCommand } from "../src/lib/daemon/ipc-handler";
-import { WatchLeases } from "../src/lib/daemon/watch-leases";
+import {
+  MAX_LEASE_TTL_MS,
+  PIN_HOLDER,
+  WatchLeases,
+} from "../src/lib/daemon/watch-leases";
 
 describe("Daemon watch leases", () => {
   let daemon: any;
@@ -203,5 +210,70 @@ describe("Daemon watch leases", () => {
     expect(resp?.leases).toEqual([
       expect.objectContaining({ root: "/p", holder: "cli" }),
     ]);
+  });
+
+  it("keeps a pinned project watched past every expiry until it is unpinned", async () => {
+    let now = 1_000;
+    daemon.watchLeases = new WatchLeases(null, { now: () => now });
+    const resp = await handleCommand(
+      daemon,
+      { cmd: "watch", root: "/p", holder: PIN_HOLDER, pinned: true },
+      {} as any,
+    );
+    expect(resp).toMatchObject({ ok: true, pinned: true });
+
+    now += 10 * MAX_LEASE_TTL_MS;
+    daemon.sweepWatchLeases();
+    await daemon.projectMutex.run("/p", undefined, async () => {});
+    expect(watched.has("/p")).toBe(true);
+
+    await handleCommand(
+      daemon,
+      { cmd: "unwatch", root: "/p", holder: PIN_HOLDER },
+      {} as any,
+    );
+    expect(watched.has("/p")).toBe(false);
+  });
+
+  it("reports a pin in status as live and pinned", async () => {
+    await daemon.requestWatch("/p", { holder: PIN_HOLDER, pinned: true });
+    const resp = await handleCommand(daemon, { cmd: "status" }, {} as any);
+    expect(resp?.leases).toEqual([
+      expect.objectContaining({ root: "/p", holder: PIN_HOLDER, pinned: true }),
+    ]);
+    expect(resp?.leases[0].expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it("answers a plain watch without the pinned flag", async () => {
+    const resp = await handleCommand(
+      daemon,
+      { cmd: "watch", root: "/p", holder: "cli" },
+      {} as any,
+    );
+    expect(resp?.pinned).toBeUndefined();
+  });
+});
+
+describe("WatchLeases persistence", () => {
+  it("restores a pin after a restart however long the daemon was down", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-pin-"));
+    const file = path.join(dir, "watch-leases.json");
+    try {
+      let now = 1_000;
+      const before = new WatchLeases(file, { now: () => now });
+      before.acquire("/pinned", { holder: PIN_HOLDER, ttlMs: 0, pinned: true });
+      before.acquire("/leased", { holder: "cli", ttlMs: 60_000 });
+
+      now += 3 * MAX_LEASE_TTL_MS;
+      const after = new WatchLeases(file, { now: () => now });
+      after.load();
+
+      expect(after.isWanted("/pinned")).toBe(true);
+      expect(after.isWanted("/leased")).toBe(false);
+      expect(after.sweep()).toEqual([]);
+      expect(after.isWanted("/pinned")).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

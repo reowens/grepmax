@@ -938,6 +938,7 @@ export class Daemon {
       holder: lease.holder || "cli",
       pid: lease.pid,
       ttlMs: lease.ttlMs ?? DEFAULT_LEASE_TTL_MS,
+      pinned: lease.pinned,
     });
     if (this.pausedReason !== null || this.processors.has(root))
       return Promise.resolve();

@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { Command } from "commander";
 import { CONFIG, PATHS } from "../config";
+import { PIN_HOLDER } from "../lib/daemon/watch-leases";
 import { initialSync } from "../lib/index/syncer";
 import { startWatcher } from "../lib/index/watcher";
 import {
@@ -843,5 +844,64 @@ watch
     } else {
       console.warn(`Warning: watcher PID ${watcher.pid} did not exit`);
     }
+    await gracefulExit();
+  });
+
+async function failWatchCommand(message: string): Promise<void> {
+  console.error(message);
+  await gracefulExit(1);
+}
+
+watch
+  .command("pin")
+  .description(
+    "Keep the daemon watching a project with no session open, across restarts",
+  )
+  .argument("[dir]", "Project directory (defaults to the current project)")
+  .action(async (dir: string | undefined) => {
+    const root = findProjectRoot(path.resolve(dir ?? process.cwd()));
+    if (!getProject(root))
+      return failWatchCommand(`Project not registered. Run: gmax add ${root}`);
+    const { sendDaemonCommand } = await import("../lib/utils/daemon-client");
+    const resp = await sendDaemonCommand(
+      { cmd: "watch", root, holder: PIN_HOLDER, pinned: true },
+      { timeoutMs: 120_000 },
+    );
+    if (!resp.ok)
+      return failWatchCommand(
+        `Pin failed: ${resp.error ?? "daemon did not answer"}`,
+      );
+    if (resp.pinned !== true) {
+      // An older daemon took it as a plain lease that lapses in 30 minutes.
+      await sendDaemonCommand({ cmd: "unwatch", root, holder: PIN_HOLDER });
+      return failWatchCommand(
+        "The running daemon does not support pins. Run: gmax watch restart",
+      );
+    }
+    console.log(`Pinned ${root}: the daemon watches it until unpinned.`);
+    await gracefulExit();
+  });
+
+watch
+  .command("unpin")
+  .description(
+    "Drop a project's pin; it stays watched only while a session holds it",
+  )
+  .argument("[dir]", "Project directory (defaults to the current project)")
+  .action(async (dir: string | undefined) => {
+    const root = findProjectRoot(path.resolve(dir ?? process.cwd()));
+    if (!getProject(root))
+      return failWatchCommand(`Project not registered. Run: gmax add ${root}`);
+    const { sendDaemonCommand } = await import("../lib/utils/daemon-client");
+    const resp = await sendDaemonCommand({
+      cmd: "unwatch",
+      root,
+      holder: PIN_HOLDER,
+    });
+    if (!resp.ok)
+      return failWatchCommand(
+        `Unpin failed: ${resp.error ?? "daemon did not answer"}`,
+      );
+    console.log(`Unpinned ${root}.`);
     await gracefulExit();
   });

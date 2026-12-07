@@ -16,7 +16,10 @@ import * as path from "node:path";
  *   the lease dies with that process;
  * - the SessionStart / CwdChanged hooks take a session lease that the MCP server
  *   normally outlives;
- * - CLI requests (`gmax add`, `gmax index`, …) take a short TTL lease.
+ * - CLI requests (`gmax add`, `gmax index`, …) take a short TTL lease;
+ * - `gmax watch pin` takes a pinned lease that never expires, for a project the
+ *   host wants watched whether or not a session is open. Only `gmax watch unpin`,
+ *   an unwatch for every holder, or removing the project drops it.
  *
  * A project that falls out of every lease is unwatched; its vectors stay. The
  * catchup scan that runs when it is next watched picks up whatever changed.
@@ -31,13 +34,18 @@ export interface WatchLease {
   /** Lease also ends when this process exits. */
   pid?: number;
   expiresAt: number;
+  /** Never expires; `expiresAt` is only reported, as now plus the TTL ceiling. */
+  pinned?: true;
 }
 
 export interface LeaseRequest {
   holder: string;
   pid?: number;
   ttlMs: number;
+  pinned?: boolean;
 }
+
+export const PIN_HOLDER = "pin";
 
 export const DEFAULT_LEASE_TTL_MS = 30 * 60 * 1000;
 /** Upper bound on a requested TTL — a lease must not outlive its holder by days. */
@@ -74,12 +82,17 @@ export class WatchLeases {
   acquire(root: string, req: LeaseRequest): boolean {
     const wasWanted = this.isWanted(root);
     const ttl = Math.min(Math.max(req.ttlMs, 1000), MAX_LEASE_TTL_MS);
-    this.leases.set(WatchLeases.key(root, req.holder), {
-      root,
-      holder: req.holder,
-      pid: req.pid,
-      expiresAt: this.now() + ttl,
-    });
+    this.leases.set(
+      WatchLeases.key(root, req.holder),
+      req.pinned
+        ? { root, holder: req.holder, expiresAt: this.now(), pinned: true }
+        : {
+            root,
+            holder: req.holder,
+            pid: req.pid,
+            expiresAt: this.now() + ttl,
+          },
+    );
     this.persist();
     return !wasWanted;
   }
@@ -97,6 +110,7 @@ export class WatchLeases {
   }
 
   private isLive(lease: WatchLease): boolean {
+    if (lease.pinned) return true;
     if (lease.expiresAt <= this.now()) return false;
     if (lease.pid !== undefined && !this.isPidAlive(lease.pid)) return false;
     return true;
@@ -137,7 +151,13 @@ export class WatchLeases {
 
   /** Live leases, for `gmax status`. */
   list(): WatchLease[] {
-    return [...this.leases.values()].filter((lease) => this.isLive(lease));
+    return [...this.leases.values()]
+      .filter((lease) => this.isLive(lease))
+      .map((lease) =>
+        lease.pinned
+          ? { ...lease, expiresAt: this.now() + MAX_LEASE_TTL_MS }
+          : lease,
+      );
   }
 
   load(): void {
@@ -158,12 +178,23 @@ export class WatchLeases {
       ) {
         continue;
       }
-      const lease: WatchLease = {
-        root: entry.root,
-        holder: entry.holder,
-        pid: typeof entry.pid === "number" ? entry.pid : undefined,
-        expiresAt: Math.min(entry.expiresAt, this.now() + MAX_LEASE_TTL_MS),
-      };
+      const lease: WatchLease =
+        entry.pinned === true
+          ? {
+              root: entry.root,
+              holder: entry.holder,
+              expiresAt: entry.expiresAt,
+              pinned: true,
+            }
+          : {
+              root: entry.root,
+              holder: entry.holder,
+              pid: typeof entry.pid === "number" ? entry.pid : undefined,
+              expiresAt: Math.min(
+                entry.expiresAt,
+                this.now() + MAX_LEASE_TTL_MS,
+              ),
+            };
       if (this.isLive(lease)) {
         this.leases.set(WatchLeases.key(lease.root, lease.holder), lease);
       }
