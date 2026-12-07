@@ -58,6 +58,7 @@ impl LocalHeadCommit {
                 naming_scheme,
                 e_tag: None,
                 identity: None,
+                last_modified: None,
             });
         }
         locations.sort_by_key(|location| std::cmp::Reverse(location.version));
