@@ -241,7 +241,8 @@ describe("Daemon watch leases", () => {
     expect(resp?.leases).toEqual([
       expect.objectContaining({ root: "/p", holder: PIN_HOLDER, pinned: true }),
     ]);
-    expect(resp?.leases[0].expiresAt).toBeGreaterThan(Date.now());
+    const [pin] = (resp?.leases ?? []) as Array<{ expiresAt: number }>;
+    expect(pin.expiresAt).toBeGreaterThan(Date.now());
   });
 
   it("answers a plain watch without the pinned flag", async () => {

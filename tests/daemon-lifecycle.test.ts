@@ -123,6 +123,7 @@ describe("Daemon readiness gate (IPC)", () => {
       perFileSearch: 1,
       ftsBuild: 1,
       watchLeases: 1,
+      watchPins: 1,
     });
   });
 
