@@ -183,7 +183,8 @@ P3 mounts the disk-full test volume through platform
 `scripts/fleet/p3/gmax-qualify-fixture.sh` with `GMAX_QUALIFY_FIXTURE_MOUNT`
 (`1f161aae`) and builds with 8 jobs (`36e8de63`). The MLX tests passed on the
 Pro in both locked environments, 69 run and 9 skipped each. `v0.26.123`
-shipped from `f8b7ff45`; the P3 runs it. Newer releases left for the next
+shipped from `f8b7ff45`. The P3 runs it, and the Pro has it in `/opt/homebrew`
+with the Claude plugin at 0.26.123 in `~/.claude` and `~/.claude-robot`. Newer releases left for the next
 refresh include openai 7.71.0, Transformers 5.27.0, Arrow 60.2.0 (held by
 Lance 15), uvicorn 0.56.0 and mlx-vlm 0.8.4.
 
