@@ -215,3 +215,9 @@ test('a newer release or an unreadable registry is printed, and the release cont
 test('the version check has no skip flag', () => {
   assert.throws(() => release.parseArgs(['--skip-version-check']), /^Error: Usage/);
 });
+
+test('npm pack metadata reads as a list from npm 11 and keyed by name from npm 12', () => {
+  const entry = { name: 'grepmax', version: '1.2.3', filename: 'grepmax-1.2.3.tgz', files: [] };
+  assert.deepEqual(release.packMetadata(JSON.stringify([entry])), entry);
+  assert.deepEqual(release.packMetadata(JSON.stringify({ grepmax: entry })), entry);
+});
