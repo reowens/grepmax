@@ -1,0 +1,555 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "d6ba39063ea058a9046537ed34926e4ab4a15a09",
+  "corpus": {
+    "trackedTypeScriptUnder": [
+      "src/lib/daemon/",
+      "src/lib/index/",
+      "src/lib/search/",
+      "src/lib/store/",
+      "src/lib/workers/"
+    ],
+    "additionalPaths": [
+      "README.md",
+      "docs/cli-error-guidance.md",
+      "docs/embedding-layout-decision.md",
+      "docs/known-limitations.md",
+      "docs/remote-embedding-worker.md",
+      "docs/runbooks/p3-fts-catch-up.md",
+      "docs/search-degradation.md",
+      "src/config.ts",
+      "src/embedding-batch.ts"
+    ],
+    "fileCount": 94,
+    "orderedPathAndFileSha256": "3bae72bb10821d2d4279ec61415e055133a33718b1b2d695326d1c13ae249047"
+  },
+  "generation": {
+    "tier": "small",
+    "vectorDim": 384,
+    "onnxModel": "onnx-community/granite-embedding-small-english-r2-ONNX",
+    "mlxModel": "ibm-granite/granite-embedding-small-english-r2",
+    "colbertModel": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8",
+    "onnxProfile": "dense=model_quantized.onnx;colbert=1-per-call",
+    "fingerprint": "8e2958f019e85b3201906cbb2ae8dc35ef1d8bbc2787b0c8350ffe45c12717e4"
+  },
+  "colbertDim": 48,
+  "onnxArtifacts": [
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/config.json",
+      "bytes": 1526,
+      "sha256": "1a1710c20911da8c96179716bf44058e54cca6fa7952cce77be83ef05edae3ee"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/tokenizer.json",
+      "bytes": 2128614,
+      "sha256": "feeb83348dcb033bc6b9d2e1f7906ca9eb2d122845000c9416d894d7c2927149"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/tokenizer_config.json",
+      "bytes": 20839,
+      "sha256": "ce06781b38bb393db68c9e0709bddd31ef5d88f2c6fbb3fd9f369778fb85e451"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/onnx/model_quantized.onnx",
+      "bytes": 598902,
+      "sha256": "a3fad524afc3f060216a8ddbb1ac89c9b6498fba8995b5718bde879076a2e9ba"
+    },
+    {
+      "path": "onnx-community/granite-embedding-small-english-r2-ONNX/onnx/model_quantized.onnx_data",
+      "bytes": 51885568,
+      "sha256": "1f4cf47e4adec7f7ae09db03d071ba8667e07f9a4203142c7efa8d37fe453597"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/config.json",
+      "bytes": 1343,
+      "sha256": "69f36f1a2c14ed309d3f7f7197d7123153a3053c2f73c9387a9dd7e135b3761b"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/tokenizer.json",
+      "bytes": 3583588,
+      "sha256": "594291000b476c98ed600cbb1914ff128c79642a9433aac86213c7a5562d7c1a"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/tokenizer_config.json",
+      "bytes": 21177,
+      "sha256": "b90169fbc9d84d112cce181ca326b0a46515e155ff9987e04d2b55ec282c3798"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/skiplist.json",
+      "bytes": 120,
+      "sha256": "2dc13c564fbf6f9e4cd9229600da6f6a75a35da1768be25ae4a6654d4223bbd5"
+    },
+    {
+      "path": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/onnx/model_int8.onnx",
+      "bytes": 56371702,
+      "sha256": "bf220582767b501f17fc8a9b484f92f43c7756908ea87f7ac5053682be495ded"
+    }
+  ],
+  "proMlxDenseSnapshot": {
+    "revision": "2ab6fa8ea2d674564defd37171ae19079b864b33",
+    "snapshotDigest": "ead103a0cc80e4c3fe9f440a496a9bcf2181d0031230dae20bc58031926dc2f1"
+  },
+  "historicalReceipts": {
+    "preparedAssetsSha256": "7aa0e9c61e73617c459face68c5084a72fb135473dca5ad3078f783ed4f8bbb0",
+    "proMlxReadySha256": "785af5068261a95a3a61a45888762e4d082b4bac1d54e61da2decd2e466d4e78"
+  },
+  "queryFeatures": {
+    "state": "pending-capture",
+    "backend": "P3 CPU ONNX Granite and ColBERT",
+    "artifact": "query-features.json",
+    "denseDim": 384,
+    "colbertRows": 32,
+    "colbertDim": 48,
+    "encoding": "JSON UTF-8"
+  },
+  "cases": [
+    {
+      "id": "lease-clamp",
+      "group": "watching",
+      "query": "How long is a watcher lease kept if a client requests a lifetime outside the allowed range?",
+      "answer": "The lifetime is clamped between one second and the maximum lease lifetime.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/watch-leases.ts",
+          "startLine": 76,
+          "endLine": 76,
+          "spanSha256": "3ec03af43e30767b59afa7210c441e34ba8b8d9b269e7dbd6d3b0442593d64f5"
+        }
+      ]
+    },
+    {
+      "id": "lease-release",
+      "group": "watching",
+      "query": "If two clients keep a project watched, does releasing one client's watcher lease remove the other client's lease?",
+      "answer": "A release with a holder only deletes leases for that holder and root.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/watch-leases.ts",
+          "startLine": 90,
+          "endLine": 92,
+          "spanSha256": "edf2e4cd5d2bfc84cad59162582f00898877d93d7075a86a352fb5e5afa835c2"
+        }
+      ]
+    },
+    {
+      "id": "lease-sweep",
+      "group": "watching",
+      "query": "Which projects does a watch lease sweep return after it removes expired leases?",
+      "answer": "It returns roots that were present before the sweep and have no remaining wanted lease afterward.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/watch-leases.ts",
+          "startLine": 126,
+          "endLine": 127,
+          "spanSha256": "187f0289cb73efbfe211226d22e2baef262a01bad6f1e36927a5e7de9e69ed98"
+        }
+      ]
+    },
+    {
+      "id": "watcher-new-folders",
+      "group": "watching",
+      "query": "How long does Gmax wait before resubscribing a watcher after new folders appear?",
+      "answer": "Five minutes.",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-core.ts",
+          "startLine": 36,
+          "endLine": 36,
+          "spanSha256": "1ba3dcb814bc5d7b7db4c247bf1abb8ecbdff4112fb8be95d113fd9147dbb3bc"
+        }
+      ]
+    },
+    {
+      "id": "watcher-vanished",
+      "group": "watching",
+      "query": "What are the retry delays when a directory vanishes during watcher subscription?",
+      "answer": "Two, four and eight seconds.",
+      "expected": [
+        {
+          "path": "src/lib/index/watcher-core.ts",
+          "startLine": 31,
+          "endLine": 31,
+          "spanSha256": "ea085f0e0ed0aa2d7562244a66316e3337cd5e6361204994b3a969a84287dbb7"
+        }
+      ]
+    },
+    {
+      "id": "read-concurrency",
+      "group": "watching",
+      "query": "What happens if I set GMAX_HEAVY_READ_CONCURRENCY to zero?",
+      "answer": "The daemon falls back to its default heavy-read concurrency.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/read-verbs.ts",
+          "startLine": 116,
+          "endLine": 118,
+          "spanSha256": "453f9b7bc0cbd24e355cdd43fdbf468d5d0306b967bc96b4189384b452521f74"
+        }
+      ]
+    },
+    {
+      "id": "heartbeat",
+      "group": "watching",
+      "query": "What does the daemon do with its heartbeat when the streaming socket is no longer writable?",
+      "answer": "It clears the heartbeat timer instead of writing to that socket.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/ipc-handler.ts",
+          "startLine": 95,
+          "endLine": 99,
+          "spanSha256": "beff26b801ac5e211fef407df3ef085b1fbf07450d2dc2d7ab15271b465649c2"
+        }
+      ]
+    },
+    {
+      "id": "keepStoredRows",
+      "group": "indexing",
+      "query": "keepStoredRows",
+      "answer": "The function matches reusable newly prepared chunks to stored rows.",
+      "expected": [
+        {
+          "path": "src/lib/index/kept-rows.ts",
+          "startLine": 99,
+          "endLine": 103,
+          "spanSha256": "c87e9f3942996e11e4a3f2a23af77a7e2cf25cd47cedc30d7a06f435f6e7fc0e"
+        }
+      ]
+    },
+    {
+      "id": "no-reuse",
+      "group": "indexing",
+      "query": "What does reindexing keep if the file has no old rows or no reused embeddings?",
+      "answer": "It keeps no IDs and sends all new records to be written.",
+      "expected": [
+        {
+          "path": "src/lib/index/kept-rows.ts",
+          "startLine": 104,
+          "endLine": 104,
+          "spanSha256": "8c4e6c44e3502163c71d94570e70a7a0a51672706b8174c5efb9162b8f80829d"
+        }
+      ]
+    },
+    {
+      "id": "walk-protection",
+      "group": "indexing",
+      "query": "Does a directory scan that failed to finish allow Gmax to delete missing rows?",
+      "answer": "An incomplete root protects paths against removal.",
+      "expected": [
+        {
+          "path": "src/lib/index/walker.ts",
+          "startLine": 21,
+          "endLine": 22,
+          "spanSha256": "1ac4cc5fc8de48a78f9dd49d3ea71ae80c5d075e4740a17f686984d09212900c"
+        }
+      ]
+    },
+    {
+      "id": "cache-version",
+      "group": "indexing",
+      "query": "Where can I find the current version of the file metadata hash?",
+      "answer": "The current metadata hash version is 1.",
+      "expected": [
+        {
+          "path": "src/lib/index/cache-coherence.ts",
+          "startLine": 4,
+          "endLine": 4,
+          "spanSha256": "fa3c1ea55a04da9b1db19eba1e51d806e4a4842168bc31380e1e3008dd674d0c"
+        }
+      ]
+    },
+    {
+      "id": "typed-vector",
+      "group": "indexing",
+      "query": "When a reusable vector is already a Float32Array, does the reuse helper return the original buffer?",
+      "answer": "It returns a copy using slice.",
+      "expected": [
+        {
+          "path": "src/lib/index/embedding-reuse.ts",
+          "startLine": 41,
+          "endLine": 44,
+          "spanSha256": "e0f0906fe072f1b6d23c61a1cd11bcf560475ffc7e31fc868670e12e8f459da4"
+        }
+      ]
+    },
+    {
+      "id": "generation-check",
+      "group": "indexing",
+      "query": "Can an embedding generation declare zero dimensions or a fractional width?",
+      "answer": "No. The fingerprint rejects dimensions that are not positive integers.",
+      "expected": [
+        {
+          "path": "src/lib/index/embedding-generation.ts",
+          "startLine": 62,
+          "endLine": 63,
+          "spanSha256": "64f108f393941463e2e569040f7afe12ea8fc22f093fa3570f833f9a0182401c"
+        }
+      ]
+    },
+    {
+      "id": "worker-count",
+      "group": "indexing",
+      "query": "Will an explicit worker thread setting accept a number above the machine's available cores?",
+      "answer": "No. The parser rejects numbers outside one through the core count.",
+      "expected": [
+        {
+          "path": "src/config.ts",
+          "startLine": 88,
+          "endLine": 95,
+          "spanSha256": "d59f8ff560593b13069696daa8ad9270788878ac1a36ffce6273e0c3d2b1c8e5"
+        }
+      ]
+    },
+    {
+      "id": "resolveHeavyReadConcurrency",
+      "group": "search",
+      "query": "resolveHeavyReadConcurrency",
+      "answer": "This function reads the heavy-read concurrency override.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/read-verbs.ts",
+          "startLine": 112,
+          "endLine": 114,
+          "spanSha256": "50592f00c69d62df7da71935f796d23451c8a98f1a54e90f01fec0a4daaa7311"
+        }
+      ]
+    },
+    {
+      "id": "archive-boost",
+      "group": "search",
+      "query": "Can I set the archive ranking multiplier higher than one with GMAX_ARCHIVE_PENALTY?",
+      "answer": "Only positive values up to one are accepted.",
+      "expected": [
+        {
+          "path": "src/lib/search/archive.ts",
+          "startLine": 4,
+          "endLine": 8,
+          "spanSha256": "73fa904ca43843d02fa04ffea04a07dc37036361ba1a688f2c91f5ca327164ea"
+        }
+      ]
+    },
+    {
+      "id": "archive-alias",
+      "group": "search",
+      "query": "Which directory names count as archives in Gmax's document search?",
+      "answer": "Both archive and archived, case-insensitive.",
+      "expected": [
+        {
+          "path": "src/lib/search/archive.ts",
+          "startLine": 1,
+          "endLine": 1,
+          "spanSha256": "a7646a47e66b3e2233010a02000179bd4974457c3bb972a32fc4ccd2032f020c"
+        }
+      ]
+    },
+    {
+      "id": "abort-search",
+      "group": "search",
+      "query": "Does an aborted embedding or rerank get converted into a generic search error?",
+      "answer": "Abort errors and sandbox refusals are rethrown unchanged.",
+      "expected": [
+        {
+          "path": "src/lib/search/degradation.ts",
+          "startLine": 21,
+          "endLine": 26,
+          "spanSha256": "8311cb7bd92db09e9ce8414dcb54f369ffd2a3a02cac87247e4afadf82edee55"
+        }
+      ]
+    },
+    {
+      "id": "paused-length",
+      "group": "search",
+      "query": "How long can a keyword query be when Gmax is serving bounded reads?",
+      "answer": "The paused keyword path rejects a query longer than 4,096 characters.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/paused-reads.ts",
+          "startLine": 95,
+          "endLine": 96,
+          "spanSha256": "cb0cd056cfaf9295aac74790c0c512c2c81bd3135cbc04a98f564ca97def4dbb"
+        }
+      ]
+    },
+    {
+      "id": "paused-limit",
+      "group": "search",
+      "query": "What maximum result count is configured for keyword search while Gmax is paused?",
+      "answer": "20 results.",
+      "expected": [
+        {
+          "path": "src/lib/daemon/paused-reads.ts",
+          "startLine": 12,
+          "endLine": 12,
+          "spanSha256": "036e96ff933c15e237e289c929cfc7de79cee81ff68456639e0f99662d30afcd"
+        }
+      ]
+    },
+    {
+      "id": "prune-receipt-path",
+      "group": "storage",
+      "query": "Where is the pruning receipt stored inside a Lance table directory?",
+      "answer": "In .gmax-prune-state.json.",
+      "expected": [
+        {
+          "path": "src/lib/store/prune-state.ts",
+          "startLine": 19,
+          "endLine": 20,
+          "spanSha256": "40f53ecf2297f362423a620a5eadf5257aac2dd6f793064c7693215f5e51912e"
+        }
+      ]
+    },
+    {
+      "id": "prune-receipt-missing",
+      "group": "storage",
+      "query": "What does the prune receipt reader return if there is no saved receipt file?",
+      "answer": "It returns null on ENOENT.",
+      "expected": [
+        {
+          "path": "src/lib/store/prune-state.ts",
+          "startLine": 31,
+          "endLine": 33,
+          "spanSha256": "54e080c5c97822fd41942fb22d21a849e2733824934311fedd84252775a27184"
+        }
+      ]
+    },
+    {
+      "id": "prune-receipt-size",
+      "group": "storage",
+      "query": "What prevents the cleanup helper from overwriting an oversized prune receipt?",
+      "answer": "The writer refuses a target above 16 KiB or a target that is not a file.",
+      "expected": [
+        {
+          "path": "src/lib/store/prune-state.ts",
+          "startLine": 69,
+          "endLine": 72,
+          "spanSha256": "21110cb8fcae817d7da9d32f2d8c7a19d7978d8e55f7579c3c31e3b7ce3387a0"
+        }
+      ]
+    },
+    {
+      "id": "granite-existing",
+      "group": "embedding",
+      "query": "Can a request that requires an already-running Granite session load one if it is missing?",
+      "answer": "No. It throws embedding_unavailable if the session is not ready.",
+      "expected": [
+        {
+          "path": "src/lib/workers/embeddings/granite.ts",
+          "startLine": 131,
+          "endLine": 133,
+          "spanSha256": "74aed83add6c026a4c131da36fbeae1a6574ba17f505a913e2291e02b76bd8ac"
+        }
+      ]
+    },
+    {
+      "id": "onnx-override",
+      "group": "embedding",
+      "query": "What does the ONNX embedding worker do with an absent or invalid thread-count override?",
+      "answer": "It uses one thread.",
+      "expected": [
+        {
+          "path": "src/lib/workers/embeddings/onnx-options.ts",
+          "startLine": 26,
+          "endLine": 29,
+          "spanSha256": "18990d689e1c34fd0d2e977c3bfca2dc1d7c405a87429e3ae4f85fff0553d155"
+        }
+      ]
+    },
+    {
+      "id": "onnx-file-budget",
+      "group": "embedding",
+      "query": "How does the ONNX CPU thread budget change when more background files are embedding at once?",
+      "answer": "The available CPU budget is divided across background files, with a floor and caps.",
+      "expected": [
+        {
+          "path": "src/lib/workers/embeddings/onnx-options.ts",
+          "startLine": 17,
+          "endLine": 21,
+          "spanSha256": "b11c3f3caf16beee93db78c77c246438bc9df3b32ac48ccbcbefa2a69890bfb8"
+        }
+      ]
+    },
+    {
+      "id": "colbert-padding",
+      "group": "embedding",
+      "query": "What tokens fill the remaining positions in a short ColBERT query?",
+      "answer": "It appends mask tokens through the query length.",
+      "expected": [
+        {
+          "path": "src/lib/workers/colbert-tokenizer.ts",
+          "startLine": 78,
+          "endLine": 80,
+          "spanSha256": "ae900831584333844e4b65ff5e9136be7a83ff946d9f6c3a2e4a2f075495433f"
+        }
+      ]
+    },
+    {
+      "id": "batch-content-hash",
+      "group": "embedding",
+      "query": "Does an embedding request's input digest encode the order and IDs of the chunks as well as the text?",
+      "answer": "Yes. It hashes the ordered JSON pairs of ID and text.",
+      "expected": [
+        {
+          "path": "src/lib/workers/remote-embedding/protocol.ts",
+          "startLine": 101,
+          "endLine": 104,
+          "spanSha256": "8a7a949cb47a94e54fbacd2a0e00f748a918838ef52174081a4d3493da48b4bd"
+        }
+      ]
+    },
+    {
+      "id": "doc-wait",
+      "group": "documentation",
+      "query": "Where does the CLI documentation say what to do while the daemon is still initializing?",
+      "answer": "Wait for startup and check status before retrying.",
+      "expected": [
+        {
+          "path": "docs/cli-error-guidance.md",
+          "startLine": 10,
+          "endLine": 11,
+          "spanSha256": "2afd98b67d163cd9e51d19c4bdc90fd4fb950211b1fefb979ec3a0ca86001247"
+        }
+      ]
+    },
+    {
+      "id": "doc-query-degraded",
+      "group": "documentation",
+      "query": "Does the search degradation guide promise keyword results when query embeddings are unavailable?",
+      "answer": "No. The query fails and the guide directs the operator to configuration and status.",
+      "expected": [
+        {
+          "path": "docs/search-degradation.md",
+          "startLine": 14,
+          "endLine": 16,
+          "spanSha256": "ae2a3b1a457d0dc1213bcb0d67d042e4d3c6d70e13adcd197f158538b3574872"
+        }
+      ]
+    },
+    {
+      "id": "doc-fts-size",
+      "group": "documentation",
+      "query": "Where does the runbook list the row and content budgets per full-text catch-up batch?",
+      "answer": "The limits are 100,000 physical rows and 64 MiB of live UTF-8 content.",
+      "expected": [
+        {
+          "path": "docs/runbooks/p3-fts-catch-up.md",
+          "startLine": 10,
+          "endLine": 13,
+          "spanSha256": "1cf3fd4ee903d441a8e7a570690f61a2537b76c494ae8e04f1e898b30e4106c6"
+        }
+      ]
+    },
+    {
+      "id": "doc-job-paths",
+      "group": "documentation",
+      "query": "What file names does the remote embedding worker documentation give for a job's input and returned embeddings?",
+      "answer": "It reads embedding-input.json and writes embeddings.json.",
+      "expected": [
+        {
+          "path": "docs/remote-embedding-worker.md",
+          "startLine": 19,
+          "endLine": 20,
+          "spanSha256": "6e31684eb299a424419db81429ae5fe7de4684eb34beee1a2dec9ec60f0e9833"
+        }
+      ]
+    }
+  ]
+}

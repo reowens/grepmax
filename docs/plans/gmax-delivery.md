@@ -40,7 +40,7 @@ summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Productio
 | File watching | The installed P3 build returned all 16 original-folder cases in `f12d85da`. The separate 3 h 57 min journal interval remains its own observation. | Run the disposable nested and ignored folder checks and repeat the Pro check. Start the continuous 24-hour observation after the last planned P3 restart. [Watcher evidence](gmax-watcher-correctness.md) |
 | Archived-document ranking | `91f6bf78` implements header status and durable refresh. The focused disposable run passed 210 of 211 tests, including restart and status changes with reused embeddings. On `b4806d89` the single legacy-table fixture passed read-only search, writable migration, reopening, ranking and history mode. | Schedule production migration and release separately. [Ranking plan](gmax-archived-doc-ranking.md#phase-2-frontmatter-status-column) |
 | Container and workers | The matrix in `de8ab21b` records host and task coverage and the evidence needed for each remaining lane. The earlier P3 and Dell receipts retain their selected scope. | Select the worker, task and inputs for any further acceptance. Select the private destination and choose between the qualified 0.26.110 container and qualifying a current image. [Worker matrix](gmax-local-workers.md#current-use-and-next-task), [container plan](gmax-p3-container.md) |
-| Mac embedding | `10b9c7d5` freezes 32 labeled questions across 94 files and a quality decision rule. The Dell handover remains complete and P3 continues to embed locally. | Capture fixed same-model queries and results for the quality comparison. Locate the 81-file indexing inputs and obtain a warm P3 baseline in a separately selected timing window. [Embedding evaluation](gmax-remote-background-embedding.md), [indexing timing](colbert-backend-evaluation.md) |
+| Mac embedding | The Studio completed the warm batch in 0.322 s versus 1.227 s on P3. The latest independent comparison found 24/32 answers on P3 and 25/32 on Studio. Studio retained every P3 hit, but the overall mean reciprocal rank drop was 0.0257 against an allowance of 0.0200. Production indexing stays local. | Diagnose the two first-place losses from the saved traces. Preserve the prepared route for the next full batch, with the live trial and isolated canary conditional on passing quality. The coordinator owns the batch through the rollout decision. [Studio rollout plan](gmax-studio-rollout.md#independent-evaluation-of-the-passage-ranker) |
 | Search speed | The disposable IVF-flat comparison draft contains 20 questions for 35 paired searches. Gmax continues to use exact search. | Supply a consistent writable snapshot and fixed vectors, validate paths and expected answers against that snapshot, and select a measurement window. Record latency, missed answers, index coverage, and disk cost. [Comparison plan](gmax-performance-followups.md#5-evaluate-lancedb-ivf-flat-for-search-latency) |
 
 The coordinator still owns the worker-cap and embedded-path decisions. Keep the current worker cap and warning pending a decision on refusing excess configuration. Keep absolute paths in indexed text pending a decision on a new embedding generation for checkout portability.
@@ -113,6 +113,61 @@ rebuild, and Gemma's evaluation has not been re-measured on these versions (that
 needs a model load). The MLX tests that load no weights pass on an Apple Silicon
 Mac in both environments. The 3 `test_registry_verification.py` deadline tests
 now read the deadline from `release.yml` (`7c3c07a`, in 0.26.113).
+
+### December 5 dependency refresh
+
+Updated the npm, Rust, and Python locks. LanceDB 0.42.1 and its seven native
+packages use Lance 15.0.0. The Rust and Python maintenance helpers follow that
+engine, and the Rust helper uses Arrow 59.3.3 and Lance's public compaction
+task API. Existing prune and FTS receipts retain their original engine
+versions. The Python maintenance project now declares NumPy directly because
+the standalone recovery script imports it and pylance 15 makes it optional.
+Transformers.js 4.3.2 continues to select ONNX Runtime 1.30.0.
+
+The version check passed for 37 npm, 23 Rust, and 165 Python entries. Five Rust
+Arrow crates are at the newest version admitted by Lance and their other
+parents. The official SDK runtime was generated in a scratch directory from
+the registry tarball verified against the lockfile integrity. Native
+compilation and qualification, application tests, and Apple Silicon runtime
+checks were outside this update. No release or deployment was selected.
+
+The Gemma contract now uses MLX 0.32.5, Transformers 5.26.0, and MLX-VLM at
+`d3effe6db7db`. Existing Gemma indexes require a rebuild when adopting the new
+contract. The prior evaluation remains tied to its original dependencies.
+
+The December 5 isolated P3 install resolved the frozen pnpm lock with
+lifecycle scripts disabled, and the TypeScript CLI build completed. The
+focused storage check opened a disposable
+LanceDB 0.41.0 table using the vendored 0.42.1 SDK, searched its existing FTS
+index, appended and retrieved a vector, and reopened both rows. Both guarded
+operations completed with zero owned swap. The Pro comparison's 94 source
+files and 32 labeled queries were staged from the pinned commit and matched
+the recorded corpus and answer-span digests. This preparation captured no
+embedding vectors or timings.
+
+The isolated Rust release build hit its 180-second guard deadline while
+compiling DataFusion dependencies. Owned RSS peaked at 1.70 GiB, owned swap
+peaked at zero, and the guard drained and removed the cgroup. The source
+digest was `2c932673f977cd74f601f8667dddf79a4d5c948d0d387014530212397a84edcb`.
+The 35-minute continuation stopped after 633.7 seconds when Lance
+bitpacking reached the 2 GiB RSS limit. A single-job retry with optimization
+level 1 for that crate reached the same limit. Both drained their cgroups
+with zero owned swap. The locked pylance 15 environment and native dependency
+notices for 423 packages are ready. A release helper binary and native
+qualification are still pending a build environment that can compile this
+crate within its approved resource limits.
+
+The [P3 and Pro paired timing](gmax-remote-background-embedding.md#december-5-p3-versus-pro-indexing-timing)
+completed on disposable data. The warm end-to-end batch took 1.227 s on P3,
+0.384 s with Pro offload, and 0.322 s with Studio offload over the fixed SSH
+job. The [32-query Studio quality screen](gmax-remote-background-embedding.md#p3-to-studio-retrieval-quality)
+was inconclusive. Both arms retrieved 19 answers in the top 10, below the
+24-answer baseline floor, and the Studio missed one answer P3 found.
+The [baseline replay](gmax-remote-background-embedding.md#local-baseline-diagnosis)
+reproduced all 13 P3 misses. Seven labeled answers ranked outside the final
+ten despite reaching final ranking, and one apparent miss was a labeling
+gap. Counting its equivalent passage gives 20/32 for both systems. Production
+indexing continues locally.
 
 ## Archived and superseded docs: demoted and labelled
 

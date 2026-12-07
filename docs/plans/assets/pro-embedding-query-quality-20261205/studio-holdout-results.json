@@ -1,0 +1,260 @@
+{
+  "manifestSha256": "3bbbafa487117c6cbdb1cac3435e7e5e668331ec6da5b8ba481c52619268ee4c",
+  "verdict": "inconclusive",
+  "all": {
+    "p3": {
+      "1": 5,
+      "3": 11,
+      "5": 12,
+      "10": 16
+    },
+    "studio": {
+      "1": 5,
+      "3": 10,
+      "5": 15,
+      "10": 18
+    },
+    "p3Mrr": 0.2642609126984127,
+    "studioMrr": 0.2784722222222222,
+    "delta": 0.014211309523809501,
+    "gains": [
+      "paused-limit",
+      "granite-existing",
+      "doc-fts-size"
+    ],
+    "losses": [
+      "no-reuse"
+    ]
+  },
+  "documentation": {
+    "p3": {
+      "1": 0,
+      "3": 0,
+      "5": 0,
+      "10": 1
+    },
+    "studio": {
+      "1": 0,
+      "3": 0,
+      "5": 0,
+      "10": 2
+    },
+    "p3Mrr": 0.03571428571428571,
+    "studioMrr": 0.06666666666666667,
+    "delta": 0.030952380952380953,
+    "gains": [
+      "doc-fts-size"
+    ],
+    "losses": []
+  },
+  "code": {
+    "p3": {
+      "1": 5,
+      "3": 11,
+      "5": 12,
+      "10": 15
+    },
+    "studio": {
+      "1": 5,
+      "3": 10,
+      "5": 15,
+      "10": 16
+    },
+    "p3Mrr": 0.29691043083900226,
+    "studioMrr": 0.3087301587301587,
+    "delta": 0.011819727891156429,
+    "gains": [
+      "paused-limit",
+      "granite-existing"
+    ],
+    "losses": [
+      "no-reuse"
+    ]
+  },
+  "development": {
+    "baselineHits": 20,
+    "candidates": {
+      "reciprocal": {
+        "hits": 20,
+        "gains": [
+          "skip-tokens"
+        ],
+        "losses": [
+          "ignore-change"
+        ]
+      },
+      "keyword": {
+        "hits": 20,
+        "gains": [],
+        "losses": []
+      },
+      "anchor": {
+        "hits": 20,
+        "gains": [],
+        "losses": []
+      }
+    }
+  },
+  "ranks": [
+    {
+      "id": "lease-clamp",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "lease-release",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "lease-sweep",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "watcher-new-folders",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "watcher-vanished",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "read-concurrency",
+      "p3": 1,
+      "studio": 2
+    },
+    {
+      "id": "heartbeat",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "keepStoredRows",
+      "p3": 1,
+      "studio": 1
+    },
+    {
+      "id": "no-reuse",
+      "p3": 7,
+      "studio": null
+    },
+    {
+      "id": "walk-protection",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "cache-version",
+      "p3": 3,
+      "studio": 4
+    },
+    {
+      "id": "typed-vector",
+      "p3": 2,
+      "studio": 1
+    },
+    {
+      "id": "generation-check",
+      "p3": 1,
+      "studio": 1
+    },
+    {
+      "id": "worker-count",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "resolveHeavyReadConcurrency",
+      "p3": 1,
+      "studio": 1
+    },
+    {
+      "id": "archive-boost",
+      "p3": 2,
+      "studio": 2
+    },
+    {
+      "id": "archive-alias",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "abort-search",
+      "p3": 9,
+      "studio": 4
+    },
+    {
+      "id": "paused-length",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "paused-limit",
+      "p3": null,
+      "studio": 3
+    },
+    {
+      "id": "prune-receipt-path",
+      "p3": 7,
+      "studio": 9
+    },
+    {
+      "id": "prune-receipt-missing",
+      "p3": 2,
+      "studio": 2
+    },
+    {
+      "id": "prune-receipt-size",
+      "p3": 2,
+      "studio": 2
+    },
+    {
+      "id": "granite-existing",
+      "p3": null,
+      "studio": 5
+    },
+    {
+      "id": "onnx-override",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "onnx-file-budget",
+      "p3": 3,
+      "studio": 4
+    },
+    {
+      "id": "colbert-padding",
+      "p3": 1,
+      "studio": 1
+    },
+    {
+      "id": "batch-content-hash",
+      "p3": 4,
+      "studio": 4
+    },
+    {
+      "id": "doc-wait",
+      "p3": 7,
+      "studio": 6
+    },
+    {
+      "id": "doc-query-degraded",
+      "p3": null,
+      "studio": null
+    },
+    {
+      "id": "doc-fts-size",
+      "p3": null,
+      "studio": 10
+    },
+    {
+      "id": "doc-job-paths",
+      "p3": null,
+      "studio": null
+    }
+  ]
+}
