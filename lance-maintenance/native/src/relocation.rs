@@ -421,6 +421,7 @@ pub async fn execute(
         new_fragments: staged,
         fields_modified: vec![],
         compacted_sstables: vec![],
+        mem_wal_dir_id: None,
         fields_for_preserving_frag_bitmap: vec![],
         update_mode: None,
         inserted_rows_filter: None,

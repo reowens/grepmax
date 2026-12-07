@@ -11,12 +11,12 @@ import unittest
 
 
 try:
-    AVAILABLE = importlib.metadata.version("pylance") == "14.0.2"
+    AVAILABLE = importlib.metadata.version("pylance") == "15.0.0"
 except importlib.metadata.PackageNotFoundError:
     AVAILABLE = False
 
 
-@unittest.skipUnless(AVAILABLE, "locked pylance 14.0.2 is required")
+@unittest.skipUnless(AVAILABLE, "locked pylance 15.0.0 is required")
 class FtsDeltaNativeTests(unittest.TestCase):
     def test_delta_preserves_rows_tags_files_and_other_index(self):
         spec = importlib.util.spec_from_file_location(
@@ -68,7 +68,7 @@ class FtsDeltaNativeTests(unittest.TestCase):
             admissions = []
             result = helper.run(args, lambda: admissions.append(True))
             self.assertEqual(admissions, [True])
-            self.assertEqual(result["engine"], "14.0.2")
+            self.assertEqual(result["engine"], "15.0.0")
             self.assertEqual(result["batchRows"], 8)
             self.assertEqual(result["remainingRows"], 0)
             self.assertEqual(result["afterVersion"], version + 1)

@@ -9,10 +9,11 @@ overrides:
   # Legacy client fixture only: keep its unused HTTP dependencies patched in dev.
   qs: "^6.17.1"
   ip-address: "^10.7.4"
-  hono: "^4.13.14"
-  "@hono/node-server": "^2.1.5"
+  hono: "^4.13.16"
+  "@hono/node-server": "^2.1.6"
+  cross-spawn: "^7.1.1" # @modelcontextprotocol/client
   protobufjs: "^7.6.5" # .>@huggingface/transformers>onnxruntime-web
-  undici: "^8.12.2" # node-gyp; openai optional peer >=5 <9
+  undici: "^8.12.2" # openai optional peer >=5 <9
   # These two force past the parent's range, so they need justifying:
   # sharp — @huggingface/transformers declares ^0.35.4; patch needs >=0.35.5.
   # Safe here because transformers is in ignoredOptionalDependencies and gmax

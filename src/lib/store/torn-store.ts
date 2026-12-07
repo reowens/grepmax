@@ -41,7 +41,9 @@ export function isTornStoreError(err: unknown): boolean {
     /Invalid range \d+\.\.\d+ for object of size 0 bytes/.test(msg) ||
     /file size is smaller than 16 bytes/.test(msg) ||
     /magic number does not match/.test(msg) ||
-    /manifest length does not match/.test(msg)
+    /manifest length does not match/.test(msg) ||
+    // Lance 15 wording for a truncated manifest.
+    /manifest is only \d+ bytes \(minimum \d+\)/.test(msg)
   );
 }
 

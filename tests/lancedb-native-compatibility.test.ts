@@ -141,7 +141,8 @@ describe("Pinned LanceDB native-store compatibility", () => {
         cleanupOlderThan: cutoff,
         deleteUnverified: true,
       });
-      expect(optimize).toHaveBeenCalledWith(cutoff.getTime(), true);
+      // LanceDB 0.42 passes compaction options as a third argument.
+      expect(optimize).toHaveBeenCalledWith(cutoff.getTime(), true, undefined);
     } finally {
       optimize.mockRestore();
     }

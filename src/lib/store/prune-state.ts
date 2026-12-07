@@ -50,7 +50,8 @@ export function readPruneState(storeDir: string): PruneState | null {
         state.result?.version !== state.version ||
         (state.result?.engine !== "12.0.0" &&
           state.result?.engine !== "13.0.0" &&
-          state.result?.engine !== "14.0.2") ||
+          state.result?.engine !== "14.0.2" &&
+          state.result?.engine !== "15.0.0") ||
         state.result?.rewritten !== false))
   )
     throw new Error("Prune state is invalid; cleanup remains pending");

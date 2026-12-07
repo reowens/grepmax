@@ -280,7 +280,10 @@ export class WorkerOrchestrator {
 
     const content = buffer.toString("utf-8");
     const chunkStart = performance.now();
-    const { chunks, skeletonResult } = await this.chunkFile(input.path, content);
+    const { chunks, skeletonResult } = await this.chunkFile(
+      input.path,
+      content,
+    );
     dbg(
       "orch",
       `chunked ${input.path} → ${chunks.length} chunks ${(performance.now() - chunkStart).toFixed(0)}ms`,

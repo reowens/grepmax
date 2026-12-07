@@ -19,7 +19,7 @@ export const BOUNDED_MAINTENANCE_BLOCKED_REASON =
 
 export interface BoundedMaintenancePlan {
   protocolVersion: 1;
-  engine: "14.0.2";
+  engine: "15.0.0";
   status: "blocked" | "no-work" | "qualified";
   reason?: string;
   expectedVersion: number;
@@ -214,7 +214,7 @@ export function parseBoundedMaintenancePlan(
   const p = value as BoundedMaintenancePlan;
   if (
     p.protocolVersion !== 1 ||
-    p.engine !== "14.0.2" ||
+    p.engine !== "15.0.0" ||
     p.budgetKind !== "cumulative-writes" ||
     p.rewritten !== false ||
     typeof p.nativeTotalWriteBudgetEnforced !== "boolean" ||
@@ -344,7 +344,7 @@ export interface MaintenanceReaderProtection {
 export interface MeteredMaintenancePlan {
   operation?: BoundedMaintenanceResult["operation"];
   protocolVersion: 2;
-  engine: "14.0.2";
+  engine: "15.0.0";
   status: "qualified" | "no-work";
   expectedVersion: number;
   beforeVersion: number;
@@ -413,7 +413,7 @@ export function parseMeteredMaintenancePlan(
   if (
     (p.operation !== undefined && !repairOperations.has(p.operation)) ||
     p.protocolVersion !== 2 ||
-    p.engine !== "14.0.2" ||
+    p.engine !== "15.0.0" ||
     !["qualified", "no-work"].includes(p.status) ||
     !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 1 ||

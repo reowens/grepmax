@@ -362,7 +362,7 @@ if __name__ == '__main__':
                 'verdict': 'PASS_BOUNDED_NATIVE_FAULT_ACCEPTANCE' if passed else 'FAIL_BOUNDED_NATIVE_FAULT_ACCEPTANCE',
                 'binarySha256': binary_sha256, 'sourceDigest': source,
                 'provenanceUnchanged': unchanged, 'qualificationFeature': True,
-                'engine': '14.0.2', 'testCases': result.executed_cases,
+                'engine': '15.0.0', 'testCases': result.executed_cases,
                 'tests': {'executed': result.testsRun,
                           'passed': max(0, result.testsRun - len(result.errors) - len(result.failures) - len(result.skipped)),
                           'skipped': len(result.skipped), 'failures': len(result.failures), 'errors': len(result.errors)},

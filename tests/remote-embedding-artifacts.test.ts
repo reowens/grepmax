@@ -1,7 +1,6 @@
 import * as childProcess from "node:child_process";
-import { EventEmitter } from "node:events";
-import { PassThrough } from "node:stream";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import {
   mkdir,
   mkdtemp,
@@ -12,7 +11,16 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
+
+// vitest 5.1.2 cannot spy on a Node built-in's namespace export, so execFile is
+// a pass-through mock that a test can override and reset.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: vi.fn(actual.execFile) };
+});
+
 import { resolveEmbeddingGeneration } from "../src/lib/index/embedding-generation";
 import {
   type PreparedEmbeddingFile,
@@ -183,11 +191,16 @@ describe("prepared embedding artifact verifier, fake file bytes only", () => {
       const started = new Promise<void>((resolve) => {
         announce = resolve;
       });
-      const exec = vi.spyOn(childProcess, "execFile").mockImplementation(((
-        bin,
-        args,
-        options,
-        callback,
+      const realExecFile = (
+        await vi.importActual<typeof import("node:child_process")>(
+          "node:child_process",
+        )
+      ).execFile;
+      const exec = vi.mocked(childProcess.execFile).mockImplementation(((
+        bin: string,
+        args: string[],
+        options: { env: NodeJS.ProcessEnv },
+        callback: (error: Error | null, stdout: string) => void,
       ) => {
         expect(bin).toBe(file);
         expect(args.slice(0, 3)).toEqual(["-I", "-B", "-S"]);
@@ -206,7 +219,7 @@ describe("prepared embedding artifact verifier, fake file bytes only", () => {
           else queueMicrotask(release);
         });
         return child;
-      }) as typeof childProcess.execFile);
+      }) as unknown as typeof childProcess.execFile);
       try {
         const output = await dense.runBatch(["example"]);
         expect(output[0]).toBeInstanceOf(Float32Array);
@@ -223,7 +236,7 @@ describe("prepared embedding artifact verifier, fake file bytes only", () => {
         release();
         await expect(interrupted).rejects.toThrow("Stop this job");
       } finally {
-        exec.mockRestore();
+        exec.mockImplementation(realExecFile);
       }
     } finally {
       await f.cleanup();

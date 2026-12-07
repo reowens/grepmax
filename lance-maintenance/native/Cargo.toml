@@ -2,11 +2,12 @@
 name = "gmax-bounded-maintenance"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 publish = false
 
 [dependencies]
-lance = { version = "=14.0.2", default-features = false, optional = true }
-lance-io = { version = "=14.0.2", default-features = false, optional = true }
+lance = { version = "=15.0.0", default-features = false, optional = true }
+lance-io = { version = "=15.0.0", default-features = false, optional = true }
 object_store = { version = "=0.14.2", default-features = false, features = ["fs"] }
 async-trait = "0.1"
 bytes = "1"
@@ -17,16 +18,16 @@ serde_json = "1"
 url = "2"
 sha2 = "0.11"
 anyhow = "1"
-arrow-select = { version = "58", optional = true }
-arrow-array = { version = "58", optional = true }
-arrow-ipc = { version = "58", optional = true }
-arrow-schema = { version = "58", features = ["serde"], optional = true }
-arrow-row = { version = "58", optional = true }
-lance-table = { version = "=14.0.2", default-features = false, optional = true }
-lance-index = { version = "=14.0.2", default-features = false, optional = true }
+arrow-select = { version = "59", optional = true }
+arrow-array = { version = "59", optional = true }
+arrow-ipc = { version = "59", optional = true }
+arrow-schema = { version = "59", features = ["serde"], optional = true }
+arrow-row = { version = "59", optional = true }
+lance-table = { version = "=15.0.0", default-features = false, optional = true }
+lance-index = { version = "=15.0.0", default-features = false, optional = true }
 libc = "0.2"
-uuid = { version = "=1.29.2", features = ["v4"], optional = true }
-prost = { version = "=0.14.4", optional = true }
+uuid = { version = "=1.29.3", features = ["v4"], optional = true }
+prost = { version = "=0.14.6", optional = true }
 
 [features]
 default = []

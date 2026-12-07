@@ -216,10 +216,13 @@ it("demotes an archived doc by the docs factor and the archive factor, once each
 
 it("leaves code in an archive folder at its code boost and unlabelled", async () => {
   vi.stubEnv("GMAX_CONCENTRATION_THRESHOLD", "2");
+  // Single-line bodies take no answer-passage factor, which would favor
+  // whichever function leads the dense list and hide the comparison.
   const code = (id: string, file: string): VectorRecord => ({
     ...row(id, file),
     chunk_type: "function",
     role: "DEFINITION",
+    end_line: 0,
   });
   const { instance } = searcher([
     code("archived-seed", "packages/db/src/archive/seed-pilot.ts"),

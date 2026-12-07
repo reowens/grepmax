@@ -27,7 +27,7 @@ set -euo pipefail
 
 TOOLCHAIN=1.98.0
 PYTHON_VERSION=3.13
-# The native engine is Lance 14.0.2, and the acceptance harness reads its
+# The native engine is Lance 15.0.0, and the acceptance harness reads its
 # stores with an independent pylance of the same version from the
 # lance-maintenance lock (tests/python/test_bounded_cleanup_acceptance.py:23).
 FIXTURE_SIZE=192M

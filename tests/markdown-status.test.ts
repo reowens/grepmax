@@ -11,11 +11,11 @@ import {
 import { TreeSitterChunker } from "../src/lib/index/chunker";
 import { embeddingReuseKey } from "../src/lib/index/embedding-reuse";
 import { ProjectFilePolicy } from "../src/lib/index/file-policy";
-import { refreshMarkdownDocStatus } from "../src/lib/index/markdown-status-refresh";
 import {
   markdownDocStatus,
   readMarkdownDocStatus,
 } from "../src/lib/index/markdown-status";
+import { refreshMarkdownDocStatus } from "../src/lib/index/markdown-status-refresh";
 import { chunkSource, prepareChunks } from "../src/lib/index/prepared-chunks";
 import { createWalkState } from "../src/lib/index/walker";
 import { docStatusTag } from "../src/lib/output/doc-status";
