@@ -10,6 +10,8 @@ import {
 export interface EmbeddingMigrationProgress {
   filesDone: number;
   filesLeft: number;
+  /** Old-generation files whose retries ran out; they do not hold the finish. */
+  filesFailed: number;
 }
 
 interface Deps {
@@ -18,6 +20,8 @@ interface Deps {
   chunkerVersion: number;
   /** No queued, active or catchup work for the root. */
   idle: (root: string) => boolean;
+  /** Files of the root whose automatic retries ran out in this daemon run. */
+  failed: (root: string) => ReadonlySet<string>;
   log?: (message: string) => void;
 }
 
@@ -50,9 +54,7 @@ export class EmbeddingMigrations {
     const known = this.progress.get(root);
     if (!known || Date.now() - known.at >= REFRESH_INTERVAL_MS)
       this.schedule(root);
-    return known
-      ? { filesDone: known.filesDone, filesLeft: known.filesLeft }
-      : undefined;
+    return known ? progressOf(known) : undefined;
   }
 
   /** Recount soon (batched to one count per interval), then maybe finish. */
@@ -95,9 +97,7 @@ export class EmbeddingMigrations {
 
   private current(root: string): EmbeddingMigrationProgress | undefined {
     const known = this.progress.get(root);
-    return known
-      ? { filesDone: known.filesDone, filesLeft: known.filesLeft }
-      : undefined;
+    return known ? progressOf(known) : undefined;
   }
 
   private async count(root: string): Promise<void> {
@@ -110,10 +110,15 @@ export class EmbeddingMigrations {
       return;
     }
     const prefix = root.endsWith("/") ? root : `${root}/`;
-    const { done, left } = await metaCache.countGeneration(prefix, target);
+    const { done, left, failed } = await metaCache.countGeneration(
+      prefix,
+      target,
+      this.deps.failed(root),
+    );
     this.progress.set(root, {
       filesDone: done,
       filesLeft: left,
+      filesFailed: failed,
       at: Date.now(),
     });
     if (left > 0 || !this.deps.idle(root)) return;
@@ -130,11 +135,19 @@ export class EmbeddingMigrations {
       });
       this.progress.delete(root);
       this.deps.log?.(
-        `embedding migration finished for ${root}: ${done} files on the new generation`,
+        `embedding migration finished for ${root}: ${done} files on the new generation${failed ? `, ${failed} failed and keep their old rows until they index` : ""}`,
       );
     } catch (err) {
       if (!(err instanceof ProjectRegistryConflictError)) throw err;
       this.deps.log?.(`migration finish deferred for ${root}: ${err.message}`);
     }
   }
+}
+
+function progressOf(p: EmbeddingMigrationProgress): EmbeddingMigrationProgress {
+  return {
+    filesDone: p.filesDone,
+    filesLeft: p.filesLeft,
+    filesFailed: p.filesFailed,
+  };
 }

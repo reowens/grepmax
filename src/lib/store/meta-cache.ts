@@ -95,20 +95,25 @@ export class MetaCache {
    * Counts a project's entries by embedding generation mark: `done` carry
    * `mark`, `left` carry another mark or none. One ordered range read.
    */
+  /** Files under `prefix` on generation `mark`, and those not yet on it;
+   * old-generation files in `failed` are counted apart from `left`. */
   async countGeneration(
     prefix: string,
     mark: string,
-  ): Promise<{ done: number; left: number }> {
+    failed: ReadonlySet<string> = new Set(),
+  ): Promise<{ done: number; left: number; failed: number }> {
     let done = 0;
     let left = 0;
+    let failedOld = 0;
     for await (const { key, value } of this.db.getRange({ start: prefix })) {
       if (typeof key !== "string") continue;
       if (!key.startsWith(prefix)) break;
       if (!value || value === true) continue;
       if (value.generation === mark) done++;
+      else if (failed.has(key)) failedOld++;
       else left++;
     }
-    return { done, left };
+    return { done, left, failed: failedOld };
   }
 
   put(filePath: string, entry: MetaEntry, rowsUpdated = false): void {
