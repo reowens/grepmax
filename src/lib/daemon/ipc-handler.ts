@@ -242,7 +242,9 @@ export async function handleCommand(
         console.log(
           `[daemon] shutdown command received via IPC: reason=${reason} from_pid=${fromPid} from_ppid=${fromPpid} from_version=${fromVer} from_argv=[${fromArgv}] from_parent_cmd=[${fromParentCmd}]`,
         );
-        setImmediate(() => daemon.shutdown());
+        setImmediate(
+          () => void daemon.shutdown().finally(() => process.exit(0)),
+        );
         return { ok: true };
       }
 
