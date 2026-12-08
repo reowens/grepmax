@@ -7,6 +7,7 @@ import {
 import * as ort from "onnxruntime-node";
 import { CONFIG, MODEL_IDS, PATHS } from "../../../config";
 import { ONNX_DENSE_FILE } from "../../index/embedding-generation";
+import { matchHfWhitespace } from "../hf-whitespace";
 import { cpuSessionOptions } from "./onnx-options";
 
 const LOG_MODELS =
@@ -87,6 +88,7 @@ export class GraniteModel {
     log(`Worker: Loading Granite ONNX session from ${modelPath}`);
 
     this.tokenizer = await AutoTokenizer.from_pretrained(tokenizerPath);
+    matchHfWhitespace(this.tokenizer);
 
     this.session = await ort.InferenceSession.create(
       modelPath,
