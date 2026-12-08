@@ -297,7 +297,7 @@ gmax llm on/off/start/stop/status          # local LLM server — see the warnin
 
 ## Workflow
 
-1. **Add** — `Bash(gmax add)` to register and index a new project
+1. **Add** — once the person says yes, `Bash(gmax add)` to register and index a new project
 2. **Explore** — `Bash(gmax project)` for overview of a new codebase, then
    `Bash(gmax audit --agent)` for the dependency shape (god nodes, hubs, cycles)
 3. **Search** — `Bash(gmax "query" --agent)` to find code. Add `--symbol` for function/class names.

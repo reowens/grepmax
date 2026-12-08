@@ -41,7 +41,7 @@ Notation: s=/d= score/distance (higher s / lower d = better; s is per-query-norm
   test hops: direct = calls it, N-hop = N calls away, via-import = imports but call unseen ·
   test via=X,Y: caller symbols inside the test file (often helpers, not the tests) ·
   (not indexed) = external/builtin, no definition in the index.
-Recovery: "not added yet" → gmax add; stale → gmax index; broken → gmax doctor --fix.`;
+Recovery: "not added yet" → ask the person, then gmax add (on a no, gmax decline); stale → gmax index; broken → gmax doctor --fix.`;
 
 /** Full CLI reference; this does not establish current-repo availability. */
 export const SESSION_START_HINT = `${SESSION_START_PREFIX}\n\n${AGENT_CHEATSHEET}`;
