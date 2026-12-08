@@ -83,6 +83,7 @@
     ".claude-plugin",
     "plugins",
     "scripts/postinstall.js",
+    "grammars",
     "mlx-embed-server",
     "lance-maintenance/prune.py",
     "lance-maintenance/fts.py",

@@ -4,12 +4,14 @@ const h = vi.hoisted(() => ({
   existsSync: vi.fn(),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
+  renameSync: vi.fn(),
   fetch: vi.fn(),
 }));
 vi.mock("node:fs", () => ({
   existsSync: h.existsSync,
   mkdirSync: h.mkdirSync,
   writeFileSync: h.writeFileSync,
+  renameSync: h.renameSync,
 }));
 vi.mock("../src/lib/core/languages", () => ({
   LANGUAGES: [
@@ -24,6 +26,7 @@ beforeEach(() => {
   h.existsSync.mockReset().mockReturnValue(false);
   h.mkdirSync.mockReset();
   h.writeFileSync.mockReset();
+  h.renameSync.mockReset();
   h.fetch.mockReset();
   vi.stubGlobal("fetch", h.fetch);
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -48,18 +51,22 @@ describe("grammar downloads", () => {
     expect(h.fetch).toHaveBeenCalledTimes(2);
     expect(h.fetch.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
     expect(h.writeFileSync).toHaveBeenCalledOnce();
+    expect(h.renameSync).toHaveBeenCalledWith(
+      h.writeFileSync.mock.calls[0][0],
+      expect.stringMatching(/tree-sitter-scala\.wasm$/),
+    );
   });
   it("bounds retries and reports required missing grammars directly", async () => {
     h.fetch.mockResolvedValue({ ok: false, status: 404 });
     const pending = expect(
       ensureGrammars(() => {}, { silent: true, strict: true }),
-    ).rejects.toThrow("Required grammars could not be downloaded: scala");
+    ).rejects.toThrow("Required grammars could not be installed: scala");
     await vi.advanceTimersByTimeAsync(1500);
     await pending;
     expect(h.fetch).toHaveBeenCalledTimes(3);
     expect(h.writeFileSync).not.toHaveBeenCalled();
     expect(console.error).toHaveBeenCalledWith(
-      "  Error downloading scala:",
+      "  Error installing scala:",
       expect.objectContaining({ message: expect.stringContaining("HTTP 404") }),
     );
   });
