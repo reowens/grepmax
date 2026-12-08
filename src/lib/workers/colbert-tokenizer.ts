@@ -63,7 +63,7 @@ export class ColBERTTokenizer {
     const encoded = await this.tokenizer(text, {
       add_special_tokens: false,
       truncation: true,
-      max_length: QUERY_MAXLEN - 2, // Reserve space for [CLS] and [Q]
+      max_length: QUERY_MAXLEN - 3, // Reserve space for [CLS], [Q] and [SEP]
     });
 
     const { input_ids } = encoded;

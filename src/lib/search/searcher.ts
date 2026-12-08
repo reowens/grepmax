@@ -63,6 +63,10 @@ function readSymbolArray(val: unknown): string[] {
   return [];
 }
 
+function byKey(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function materializeSearchRow<T extends Record<string, unknown>>(row: T): T {
   // Arrow StructRow.toJSON copies schema fields directly, preserving nested
   // vectors and bigint row IDs. Spreading the proxy repeats schema lookups and
@@ -645,7 +649,6 @@ export class Searcher {
       dense: queryVector,
       colbert: queryMatrixRaw,
       colbertDim,
-      pooled_colbert_48d: queryPooled,
     } = await runSearchStage("query-embedding", () =>
       pool.encodeQuery(query, signal),
     );
@@ -734,7 +737,6 @@ export class Searcher {
         "content",
         "parent_symbol",
         "referenced_symbols",
-        "pooled_colbert_48d",
         ...(hasDocStatus ? ["doc_status"] : []),
         ...(needDefinedSymbols ? ["defined_symbols"] : []),
       ];
@@ -781,6 +783,13 @@ export class Searcher {
           ftsResults = (await ftsQuery.toArray(QUERY_EXECUTION_OPTIONS)).map(
             materializeSearchRow,
           ) as VectorRecord[];
+          // LanceDB returns rows with equal full-text scores in an order that
+          // varies between processes; order them by id so ranking is stable.
+          ftsResults.sort(
+            (a, b) =>
+              Number(b._score ?? 0) - Number(a._score ?? 0) ||
+              byKey(String(a.id ?? ""), String(b.id ?? "")),
+          );
           timings.ftsMs = Math.round(performance.now() - ftsStart);
         } catch (e) {
           ftsSearchFailed = true;
@@ -854,7 +863,7 @@ export class Searcher {
       });
 
       const fused = Array.from(candidateScores.entries())
-        .sort((a, b) => b[1] - a[1])
+        .sort((a, b) => b[1] - a[1] || byKey(a[0], b[0]))
         .map(([key]) => docMap.get(key))
         .filter(Boolean) as VectorRecord[];
 
@@ -979,8 +988,8 @@ export class Searcher {
       // Free docMap — topCandidates already holds record references
       docMap.clear();
 
-      // Item 9: Two-stage rerank
-      // Stage 1: Cheap pooled cosine filter
+      // Keep the fused top STAGE2_K as rerank candidates, and never fewer
+      // than the caller asked for.
       let stage2Candidates = topCandidates;
       const envStage2K = Number.parseInt(process.env.GMAX_STAGE2_K ?? "", 10);
       const STAGE2_K =
@@ -996,34 +1005,9 @@ export class Searcher {
       const FUSED_WEIGHT =
         Number.isFinite(envBlend) && envBlend >= 0 ? envBlend : 0.5;
 
-      if (queryPooled && topCandidates.length > STAGE2_K) {
-        const cosineScores = topCandidates.map((doc) => {
-          const docVec = doc.pooled_colbert_48d;
-          // Reject missing or short vectors. Also treat an all-zero vector as
-          // "no pooled signal" rather than a genuine cosine of 0 — chunks indexed
-          // before the pooled-IPC fix (orchestrator.ts) stored all-zero padding,
-          // and on a mixed index those must sort below chunks that carry real
-          // pooled vectors, not tie with orthogonal ones.
-          if (!docVec || docVec.length < queryPooled.length) return -1;
-          // Manual cosine sim since we don't have helper here easily
-          // Assuming vectors are normalized (which they should be from orchestrator)
-          let dot = 0;
-          let nonZero = false;
-          for (let i = 0; i < queryPooled.length; i++) {
-            const c = docVec[i] || 0;
-            if (c !== 0) nonZero = true;
-            dot += queryPooled[i] * c;
-          }
-          return nonZero ? dot : -1;
-        });
-
-        // Sort by cosine score and keep top N
-        const withScore = topCandidates.map((doc, i) => ({
-          doc,
-          score: cosineScores[i],
-        }));
-        withScore.sort((a, b) => b.score - a.score);
-        stage2Candidates = withScore.slice(0, STAGE2_K).map((x) => x.doc);
+      const stage2Keep = Math.max(STAGE2_K, finalLimit);
+      if (topCandidates.length > stage2Keep) {
+        stage2Candidates = topCandidates.slice(0, stage2Keep);
       }
 
       diagnostics?.capture("pooled", stage2Candidates);
@@ -1039,7 +1023,6 @@ export class Searcher {
           pagerankEnabled,
           seedsActive: seedCtx.active,
           symbolQuery,
-          pooledFilterApplied: !!queryPooled && topCandidates.length > STAGE2_K,
           testArtifactRequested: preference.tests,
           documentationRequested: preference.documentation,
           historyRequested: preference.history,

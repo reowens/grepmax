@@ -167,6 +167,17 @@ describe("Searcher result window", () => {
     expect(result.data).toHaveLength(50);
     expect(pool.rerank).not.toHaveBeenCalled();
   });
+  it("returns more results than the stage-two cut when the query has a pooled vector", async () => {
+    pool.encodeQuery.mockResolvedValue({
+      dense: [],
+      colbert: [],
+      colbertDim: CONFIG.COLBERT_DIM,
+      pooled_colbert_48d: [1],
+    });
+    const result = await makeSearcher().search("query", 50, { rerank: false });
+
+    expect(result.data).toHaveLength(50);
+  });
   it("keeps concurrent per-file overrides local and preserves the configured default", async () => {
     vi.stubEnv("GMAX_CONCENTRATION_THRESHOLD", "2");
     vi.stubEnv("GMAX_MAX_PER_FILE", "5");
@@ -352,16 +363,7 @@ describe("Searcher result window", () => {
   });
 
   it("bounds the trace and reports known pooled/stage-one exclusions", async () => {
-    const input = Array.from({ length: 250 }, (_, i) => ({
-      ...makeRecord(i),
-      pooled_colbert_48d: [i + 1],
-    }));
-    pool.encodeQuery.mockResolvedValue({
-      dense: [],
-      colbert: [],
-      colbertDim: CONFIG.COLBERT_DIM,
-      pooled_colbert_48d: [1],
-    });
+    const input = Array.from({ length: 250 }, (_, i) => makeRecord(i));
     const result = await makeSearcher(input).search(
       "process incoming requests",
       10,
@@ -380,14 +382,13 @@ describe("Searcher result window", () => {
       pooled: 40,
       scored: 40,
     });
-    expect(result.diagnostics?.settings.pooledFilterApplied).toBe(true);
-    expect(result.diagnostics?.trace.candidates[0].outcome).toBe("pooled-cut");
-    expect(result.diagnostics?.trace.candidates[0].ranks).toMatchObject({
-      stage1: 1,
-      pooled: 0,
-      scored: 0,
-    });
-    expect(result.diagnostics?.trace.candidates[199].ranks.pooled).toBe(1);
+    // The cut keeps the fused order: stage-one rank 1 survives, rank 41 does not.
+    const byStage1 = (rank: number) =>
+      result.diagnostics?.trace.candidates.find((c) => c.ranks.stage1 === rank);
+    expect(byStage1(1)?.ranks.pooled).toBe(1);
+    expect(byStage1(40)?.ranks.pooled).toBe(40);
+    expect(byStage1(41)?.outcome).toBe("pooled-cut");
+    expect(byStage1(41)?.ranks.pooled).toBe(0);
   });
 
   it("identifies overlap deduplication independently of final trimming", async () => {
