@@ -1,7 +1,7 @@
 ---
 
 name: grepmax
-description: Use for questions about where or how something happens in this codebase when you do not know the exact name. In an indexed repo, search with gmax first, then Read the returned lines. Use Grep for exact names.
+description: 'Search code by meaning with gmax. Use when someone asks "where is", "how does", "find the code that", "what handles", or about a flow or behavior whose names you do not know. Call the gmax semantic_search tool if it is listed, otherwise run gmax "<question>" --agent, then Read the returned lines. Use Grep for exact names.'
 allowed-tools: "Bash(gmax:*), Read"
 ---
 
@@ -9,7 +9,7 @@ allowed-tools: "Bash(gmax:*), Read"
 
 - **Know the exact string/symbol?** → `Grep` tool (fastest, zero overhead)
 - **Know the file already?** → `Read` tool directly
-- **Searching by concept/behavior in an indexed repo?** → run `Bash(gmax "<question in plain words>" --agent)` first, then `Read` the returned file:line pointers
+- **Searching by concept/behavior in an indexed repo?** → call the gmax `semantic_search` tool if it is in your tool list, otherwise run `Bash(gmax "<question in plain words>" --agent)`; then `Read` the returned file:line pointers
 - **New to the codebase?** → `Bash(gmax audit --agent)` (god nodes, hubs, cycles in one pass)
 - **Need full function body?** → `Bash(gmax extract <symbol>)` (complete source with line numbers)
 - **Quick symbol overview?** → `Bash(gmax peek <symbol>)` (signature + callers + callees)
@@ -19,16 +19,19 @@ allowed-tools: "Bash(gmax:*), Read"
 
 ## Quick start
 
-Session/directory context reports the current repo's cached setup state. A CLI
-hint or watch lease does not attach MCP tools: use them only if advertised in
-the current client's tool catalog. For an explicit setup/status question use
-`gmax status --current --json` (or an advertised `repo_status` tool), which reads
-bounded metadata and optionally pings the daemon without opening the index or
-starting services. `not_registered` applies to this repo; another indexed project
-does not make it searchable. Preserve pending, error, offline and unknown states.
+Session context says whether the current repo is indexed.
 
-A search is ordinary tool use. Use `rg` for literal text/files. Do not run setup,
-reindexing, repair or model loads merely to make a search work.
+- **Indexed:** call the gmax `semantic_search` tool when it is in your tool list
+  (the Claude Code plugin starts the gmax MCP server); otherwise use the CLI.
+- **Not indexed:** ask the person once whether to index it. On a yes run
+  `gmax add`; on a no run `gmax decline` so later sessions do not ask. Never
+  index without a yes, and use Grep and `rg` until then.
+- **Setup questions:** `gmax status --current --json` (or the `repo_status`
+  tool) reads cached metadata and pings the daemon without opening the index.
+  Another indexed project does not make this repo searchable.
+
+Use `rg` for literal text/files. Do not reindex or repair just to make a search
+work.
 
 Use `--agent` for the most token-efficient output (one line per result with signature hints).
 
@@ -45,13 +48,15 @@ Projects must be added before search works. These commands auto-start the daemon
 ```
 gmax add                        # add + index current directory
 gmax add ~/projects/myapp       # add a specific project
+gmax decline                    # the person said no: stop offering to index this repo
 gmax status                     # see all indexed projects and their state
 gmax remove                     # remove current project from the index
 gmax index                      # reindex an already-added project
 ```
 
-If search reports that the current repo is not registered, report that state.
-Adding/indexing is a separate action and must be within the user's authorization.
+Indexing runs only after the person says yes. If search reports the current repo
+is not registered, ask them once; on a no run `gmax decline`. A later `gmax add`
+indexes the repo and clears the no.
 
 ## CLI commands
 
@@ -327,4 +332,4 @@ gmax llm on/off/start/stop/status          # local LLM server — see the warnin
 
 1. Report the failure line to the user as gmax printed it. `Bash(gmax status)` is read-only and may be run to add its state to that report.
 2. Fall back to `Grep` or `rg` for the search.
-3. Do not run `gmax add`, `gmax index` or `gmax repair`. Adding and indexing a project is the user's job, not an agent's.
+3. Do not run `gmax index` or `gmax repair`, and run `gmax add` only after the person says yes to indexing.

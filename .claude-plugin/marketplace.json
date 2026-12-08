@@ -9,7 +9,7 @@
     {
       "name": "grepmax",
       "source": "./plugins/grepmax",
-      "description": "Semantic code search for Claude Code. Automatically indexes your project and provides intelligent search capabilities.",
+      "description": "Semantic code search for Claude Code. Search code by meaning through the gmax MCP tool or CLI; indexes a project when you ask.",
       "version": "0.26.124",
       "author": {
         "name": "Robert Owens",

@@ -385,6 +385,8 @@ function repoContext(
   indexState: string,
   daemonState = "unobserved",
   cliHint: string | null = null,
+  extra: Record<string, unknown> = {},
+  options?: { subagent?: boolean },
 ) {
   // Loading the formatter must not access metadata, sockets or the live home.
   const context = {
@@ -402,14 +404,23 @@ function repoContext(
     fs.readFileSync(path.join(hooksDir, "repo-status.js"), "utf8"),
     context,
   );
-  return context.module.exports.formatRepoContext({
-    repoRoot: "/project",
-    matchedRoot: indexState === "not_registered" ? null : "/project",
-    indexState,
-    cachedChunks: 12,
-    daemon: { state: daemonState },
-    cliHint,
-  });
+  return (
+    context.module.exports.formatRepoContext as (
+      status: unknown,
+      options?: { subagent?: boolean },
+    ) => string
+  )(
+    {
+      repoRoot: "/project",
+      matchedRoot: indexState === "not_registered" ? null : "/project",
+      indexState,
+      cachedChunks: 12,
+      daemon: { state: daemonState },
+      cliHint,
+      ...extra,
+    },
+    options,
+  );
 }
 
 async function preGrep(
@@ -445,6 +456,40 @@ async function preGrep(
   return { write, readRepoStatus };
 }
 
+async function preGrepHouse(pattern: string) {
+  const write = vi.fn();
+  const stdin = new EventEmitter();
+  Object.assign(stdin, { setEncoding: vi.fn() });
+  const context: Record<string, unknown> = {
+    process: { stdin, cwd: () => "/project", stdout: { write } },
+    setTimeout: vi.fn(),
+    require: (name: string) => {
+      if (name === "./repo-status")
+        return {
+          readRepoStatus: () => ({
+            cliHint: "gmax \"<concept>\" --root '/project' --agent",
+            houseRules: true,
+          }),
+        };
+      throw Error(`unexpected require ${name}`);
+    },
+  };
+  vm.runInNewContext(
+    fs
+      .readFileSync(path.join(hooksDir, "pre-grep.js"), "utf8")
+      .replace(/main\(\);\s*$/, "globalThis.done=main();"),
+    context,
+  );
+  stdin.emit(
+    "data",
+    JSON.stringify({ cwd: "/project", tool_input: { pattern } }),
+  );
+  stdin.emit("end");
+  await context.done;
+  return JSON.parse(write.mock.calls[0][0]).hookSpecificOutput
+    .additionalContext as string;
+}
+
 describe("Claude semantic discovery guidance", () => {
   it("directs indexed-repo behavior questions to gmax, then Read", () => {
     const text = repoContext(
@@ -455,14 +500,16 @@ describe("Claude semantic discovery guidance", () => {
     expect(text).toContain("This repo has a semantic index");
     expect(text).toContain("when you do not know the exact name");
     expect(text).toContain(
-      "run gmax \"<question in plain words>\" --root '/project' --agent first",
+      "search it first with the gmax semantic_search tool if it is in your tool list, otherwise run gmax \"<question in plain words>\" --root '/project' --agent.",
     );
-    expect(text).toContain("then Read the file:line pointers");
+    expect(text).toContain("Then Read the file:line pointers");
     expect(text).toContain("Use Grep for exact names");
     expect(text).toContain(
       "See the grepmax skill or gmax help-agent for result notation.",
     );
-    expect(text).toContain("does not register an MCP server");
+    // One machine's rules stay behind the houseRules setting.
+    expect(text).not.toContain("does not register an MCP server");
+    expect(text).not.toContain("MCP attachment is client-owned");
     // Caveats that sent agents back to rg are gone.
     expect(text).not.toContain("freshness and embedding compatibility");
     expect(text).not.toContain("model/startup restrictions");
@@ -485,16 +532,67 @@ describe("Claude semantic discovery guidance", () => {
     expect(text).not.toContain("gmax help-agent");
   });
 
-  it("preserves not-registered and offline caveats", () => {
+  it("asks once in an unindexed repo, and tells a subagent not to index", () => {
     const absent = repoContext("not_registered");
-    expect(absent).toContain("Other registered projects do not cover it");
+    expect(absent).toContain("gmax searches code by meaning");
+    expect(absent).toContain("Ask the person once whether to index this repo");
+    expect(absent).toContain("run gmax add '/project'");
+    expect(absent).toContain("run gmax decline '/project'");
+    expect(absent).not.toContain("Other registered projects do not cover it");
+    expect(absent).not.toContain("requires separate authorization");
+    const declined = repoContext("not_registered", "unobserved", null, {
+      declined: true,
+    });
+    expect(declined).not.toContain("Ask the person");
+    expect(declined).not.toContain("gmax add");
+    const subagent = repoContext(
+      "not_registered",
+      "unobserved",
+      null,
+      {},
+      {
+        subagent: true,
+      },
+    );
+    expect(subagent).not.toContain("Ask the person");
+    expect(subagent).toContain("Do not run gmax add");
+  });
+
+  it("states offline daemons without the house startup rule", () => {
+    for (const state of ["offline", "paused", "initializing"]) {
+      const text = repoContext("indexed", state);
+      expect(text).toContain("Daemon state does not establish query readiness");
+      expect(text).toContain(`the gmax daemon is ${state}`);
+      expect(text).not.toContain("Do not start services");
+    }
+    expect(repoContext("indexed")).not.toContain("run gmax");
+  });
+
+  it("restores the old not-registered, MCP and offline lines with houseRules", () => {
+    const house = { houseRules: true };
+    const absent = repoContext("not_registered", "unobserved", null, house);
+    expect(absent).toContain(
+      "Gmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization.",
+    );
+    expect(absent).not.toContain("Ask the person");
     expect(absent).not.toContain("run gmax");
     for (const state of ["offline", "paused", "initializing"]) {
-      expect(repoContext("indexed", state)).toContain(
+      expect(repoContext("indexed", state, null, house)).toContain(
         "Daemon state does not establish query readiness. Do not start services or load models",
       );
     }
-    expect(repoContext("indexed")).not.toContain("run gmax");
+    const indexed = repoContext(
+      "indexed",
+      "unobserved",
+      "gmax \"<concept>\" --root '/project' --agent",
+      house,
+    );
+    expect(indexed).toContain(
+      "MCP attachment is client-owned: use a Gmax tool only if it is advertised in your actual tool catalog. This hook/CLI hint does not register an MCP server.",
+    );
+    expect(indexed).toContain(
+      "run gmax \"<question in plain words>\" --root '/project' --agent first",
+    );
   });
 
   it.each([
@@ -528,10 +626,19 @@ describe("Claude semantic discovery guidance", () => {
       ]);
       expect(output.hookSpecificOutput.hookEventName).toBe("PreToolUse");
       expect(output.hookSpecificOutput.additionalContext).toBe(
-        `This repo has a semantic index: when you are guessing names for a behavior, run gmax "${query}" --root '/project' --agent -m 5 first, then Read the file:line pointers it returns. Use Grep for exact names and honor explicit query/startup limits.`,
+        `This repo has a semantic index: when you are guessing names for a behavior, search it first with the gmax semantic_search tool if it is in your tool list, otherwise run gmax "${query}" --root '/project' --agent -m 5. Then Read the file:line pointers it returns. Use Grep for exact names.`,
       );
     },
   );
+
+  it("keeps the house wording in the Grep hint when houseRules is on", async () => {
+    const { write } = await preGrep("heartbeat|ping|keepalive", undefined, {});
+    expect(write).toHaveBeenCalledTimes(1);
+    const house = await preGrepHouse("heartbeat|ping|keepalive");
+    expect(house).toBe(
+      `This repo has a semantic index: when you are guessing names for a behavior, run gmax "heartbeat ping keepalive" --root '/project' --agent -m 5 first, then Read the file:line pointers it returns. Use Grep for exact names and honor explicit query/startup limits.`,
+    );
+  });
 
   it.each([
     "heartbeat",
@@ -697,7 +804,7 @@ describe("Claude semantic discovery guidance on shell searches", () => {
     expect(
       JSON.parse(write.mock.calls[0][0]).hookSpecificOutput.additionalContext,
     ).toContain(
-      "run gmax \"keep alive heartbeat ping\" --root '/project' --agent -m 5 first",
+      "otherwise run gmax \"keep alive heartbeat ping\" --root '/project' --agent -m 5.",
     );
   });
 

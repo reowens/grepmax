@@ -101,7 +101,7 @@ gmax test handleAuth --agent            # tests exercising the symbol
 ## If gmax search returns nothing
 
 1. The project might not be indexed: run `gmax status` to check
-2. If not indexed: run `gmax add` to register and index
+2. If not indexed: say so in your report and do not run `gmax add`; whether to index is the person's choice
 3. Try different query terms — gmax finds concepts, not exact strings
 4. Fall back to Grep for exact string matching
 

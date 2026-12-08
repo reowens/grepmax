@@ -37,6 +37,10 @@ export const config = new Command("config")
     "--worker-threads <n|auto>",
     "Set the number of embedding worker processes, or auto for the default",
   )
+  .option(
+    "--house-rules <on|off>",
+    "Use the stricter agent session text (never index or start services without separate authorization)",
+  )
   .addHelpText(
     "after",
     `
@@ -47,6 +51,7 @@ Examples:
   gmax config --query-log on           Enable query logging
   gmax config --worker-threads 2       Run at most 2 worker processes
   gmax config --worker-threads auto    Back to the computed default
+  gmax config --house-rules on         Stricter agent session text
 `,
   )
   .action(async (_opts, cmd) => {
@@ -55,6 +60,7 @@ Examples:
       modelTier?: string;
       queryLog?: string;
       workerThreads?: string;
+      houseRules?: string;
     } = cmd.optsWithGlobals();
 
     const globalConfig = readGlobalConfig();
@@ -65,7 +71,8 @@ Examples:
       options.embedMode !== undefined ||
       options.modelTier !== undefined ||
       options.queryLog !== undefined ||
-      options.workerThreads !== undefined;
+      options.workerThreads !== undefined ||
+      options.houseRules !== undefined;
 
     if (!hasUpdates) {
       // Show current config
@@ -99,6 +106,7 @@ Examples:
         configValue: globalConfig.workerThreads,
       });
       console.log(`  Worker threads: ${threads.value} (${threads.source})`);
+      console.log(`  House rules: ${globalConfig.houseRules ? "on" : "off"}`);
       if (project?.lastIndexed) {
         console.log(`  Last indexed: ${project.lastIndexed}`);
       }
@@ -107,6 +115,31 @@ Examples:
       );
       await gracefulExit();
       return;
+    }
+
+    if (options.houseRules !== undefined) {
+      if (!["on", "off"].includes(options.houseRules)) {
+        console.error(
+          `Invalid house-rules value: ${options.houseRules} (use on or off)`,
+        );
+        await gracefulExit(1);
+        return;
+      }
+      const enabled = options.houseRules === "on";
+      writeGlobalConfig({ ...globalConfig, houseRules: enabled });
+      globalConfig.houseRules = enabled;
+      console.log(
+        `House rules ${enabled ? "on" : "off"}. New agent sessions pick it up.`,
+      );
+      if (
+        options.queryLog === undefined &&
+        options.workerThreads === undefined &&
+        !options.embedMode &&
+        !options.modelTier
+      ) {
+        await gracefulExit();
+        return;
+      }
     }
 
     // Validate inputs

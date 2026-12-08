@@ -323,7 +323,9 @@ async function main() {
   const response = {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
-      additionalContext: `This repo has a semantic index: when you are guessing names for a behavior, run ${command} first, then Read the file:line pointers it returns. Use ${isBash ? "rg" : "Grep"} for exact names and honor explicit query/startup limits.`,
+      additionalContext: status.houseRules
+        ? `This repo has a semantic index: when you are guessing names for a behavior, run ${command} first, then Read the file:line pointers it returns. Use ${isBash ? "rg" : "Grep"} for exact names and honor explicit query/startup limits.`
+        : `This repo has a semantic index: when you are guessing names for a behavior, search it first with the gmax semantic_search tool if it is in your tool list, otherwise run ${command}. Then Read the file:line pointers it returns. Use ${isBash ? "rg" : "Grep"} for exact names.`,
     },
   };
   process.stdout.write(JSON.stringify(response));

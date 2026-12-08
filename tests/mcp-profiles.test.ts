@@ -112,9 +112,9 @@ vi.mock("../src/lib/llm/investigate", () => ({
 import { mcp } from "../src/commands/mcp";
 
 const coreNames = [
+  "semantic_search",
   "repo_status",
   "list_projects",
-  "semantic_search",
   "list_symbols",
   "extract_symbol",
   "code_skeleton",
@@ -231,6 +231,10 @@ it.each([undefined, "full"])(
 it("core is exactly eight, fixed across factory reuse and tool calls", async () => {
   const server = await start("core");
   expect([...server.tools.keys()]).toEqual(coreNames);
+  // Search is listed up front rather than deferred behind tool search.
+  expect(server.tools.get("semantic_search").config._meta).toEqual({
+    "anthropic/alwaysLoad": true,
+  });
   expect(server.options.instructions).not.toMatch(
     /peek_symbol|find_tests|surprising_connections/,
   );

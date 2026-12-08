@@ -16,6 +16,7 @@ import {
   resolveEmbeddingGeneration,
 } from "../index/embedding-generation";
 import { isGitWorktreeRoot, WORKTREE_REFUSAL } from "./blocked-roots";
+import { clearDeclined } from "./repo-status";
 
 export interface ProjectEntry {
   root: string;
@@ -246,6 +247,10 @@ export function registerProject(entry: ProjectEntry): void {
     }
     saveRegistry(entries);
   });
+  // Adding a project the person once declined means they changed their mind.
+  try {
+    clearDeclined(entry.root, PATHS.globalRoot);
+  } catch {}
 }
 
 export interface FullSyncProjectStamp {
