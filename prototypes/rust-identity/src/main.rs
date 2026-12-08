@@ -1,0 +1,429 @@
+mod chunker;
+mod js;
+mod store;
+mod tokens;
+
+use anyhow::{Context, Result, bail};
+use chunker::PreparedRow;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use store::StoredRow;
+
+const USAGE: &str = "usage: gmax-rust-identity --store <dir/chunks.lance> --files <list> --out <report> \
+--work <dir> [--node <bin>] [--gmax-root <install>] [--models <dir>] [--force] [--vectors]\n\
+       gmax-rust-identity --find <dir/chunks.lance> <SQL LIKE pattern>\n\
+       gmax-rust-identity --grammars";
+
+struct Args {
+    store: String,
+    files: PathBuf,
+    out: PathBuf,
+    work: PathBuf,
+    node: String,
+    gmax_root: PathBuf,
+    models: PathBuf,
+    vectors: bool,
+    force: bool,
+}
+
+fn args() -> Result<Args> {
+    let home = PathBuf::from(std::env::var("HOME").context("HOME")?);
+    let mut m: BTreeMap<String, String> = BTreeMap::new();
+    let mut vectors = false;
+    let mut force = false;
+    let mut it = std::env::args().skip(1);
+    while let Some(k) = it.next() {
+        if k == "--vectors" {
+            vectors = true;
+            continue;
+        }
+        if k == "--force" {
+            force = true;
+            continue;
+        }
+        let Some(k) = k.strip_prefix("--") else { bail!("{USAGE}") };
+        m.insert(k.to_string(), it.next().context(USAGE)?);
+    }
+    let req = |k: &str| m.get(k).cloned().context(USAGE);
+    Ok(Args {
+        store: req("store")?,
+        files: req("files")?.into(),
+        out: req("out")?.into(),
+        work: req("work")?.into(),
+        node: m.get("node").cloned().unwrap_or_else(|| "node".into()),
+        gmax_root: m
+            .get("gmax-root")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/lib/node_modules/grepmax")),
+        models: m.get("models").map(PathBuf::from).unwrap_or_else(|| home.join(".gmax/models")),
+        vectors,
+        force,
+    })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Where two texts first differ, as line number and both lines.
+fn text_diff(ours: &str, theirs: &str) -> String {
+    let a: Vec<&str> = ours.split('\n').collect();
+    let b: Vec<&str> = theirs.split('\n').collect();
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let (x, y) = (a.get(i), b.get(i));
+        if x != y {
+            return format!(
+                "first difference at text line {} (rust {} lines, stored {} lines)\n        rust:   {:?}\n        stored: {:?}",
+                i + 1,
+                a.len(),
+                b.len(),
+                x.copied().unwrap_or("<none>"),
+                y.copied().unwrap_or("<none>")
+            );
+        }
+    }
+    "texts equal".into()
+}
+
+fn ids_diff(ours: &[i64], theirs: &[i64]) -> Option<String> {
+    if ours == theirs {
+        return None;
+    }
+    let first = ours.iter().zip(theirs).position(|(a, b)| a != b).unwrap_or(ours.len().min(theirs.len()));
+    let lo = first.saturating_sub(3);
+    Some(format!(
+        "lengths rust {} vs gmax {}; first difference at position {first}; rust[{lo}..] {:?} gmax[{lo}..] {:?}",
+        ours.len(),
+        theirs.len(),
+        &ours[lo.min(ours.len())..(first + 4).min(ours.len())],
+        &theirs[lo.min(theirs.len())..(first + 4).min(theirs.len())]
+    ))
+}
+
+fn compare_rows(ours: &PreparedRow, theirs: &StoredRow) -> Vec<(String, String, String)> {
+    let mut d = Vec::new();
+    let mut f = |name: &str, a: String, b: String| {
+        if a != b {
+            d.push((name.to_string(), a, b));
+        }
+    };
+    f("start_line", ours.start_line.to_string(), theirs.start_line.to_string());
+    f("end_line", ours.end_line.to_string(), theirs.end_line.to_string());
+    f("chunk_index", ours.chunk_index.to_string(), format!("{:?}", theirs.chunk_index.unwrap_or(i64::MIN)));
+    f("is_anchor", ours.is_anchor.to_string(), theirs.is_anchor.to_string());
+    f("chunk_type", ours.chunk_type.clone(), theirs.chunk_type.clone());
+    f("complexity", format!("{:?}", ours.complexity), format!("{:?}", theirs.complexity));
+    f("is_exported", ours.is_exported.to_string(), theirs.is_exported.to_string());
+    f("defined_symbols", format!("{:?}", ours.defined_symbols), format!("{:?}", theirs.defined_symbols));
+    f(
+        "referenced_symbols",
+        format!("{:?}", ours.referenced_symbols),
+        format!("{:?}", theirs.referenced_symbols),
+    );
+    f(
+        "type_referenced_symbols",
+        format!("{:?}", ours.type_referenced_symbols),
+        format!("{:?}", theirs.type_referenced_symbols),
+    );
+    f(
+        "member_referenced_symbols",
+        format!("{:?}", ours.member_referenced_symbols),
+        format!("{:?}", theirs.member_referenced_symbols),
+    );
+    f("role", ours.role.clone(), theirs.role.clone());
+    f("parent_symbol", ours.parent_symbol.clone(), theirs.parent_symbol.clone());
+    if ours.content != theirs.content {
+        d.push(("content".into(), text_diff(&ours.content, &theirs.content), String::new()));
+    }
+    d
+}
+
+struct FileResult {
+    path: String,
+    status: String,
+    chunk_diffs: Vec<String>,
+    rows: Vec<(PreparedRow, Option<StoredRow>)>,
+}
+
+/// `--find <store> <LIKE>`: which stored paths still match the file on disk.
+async fn find(store: &str, like: &str) -> Result<()> {
+    for (path, hashes) in store::find_paths(store, like).await? {
+        let Ok(bytes) = std::fs::read(&path) else {
+            println!("missing {path}");
+            continue;
+        };
+        let hash = sha256_hex(&bytes);
+        let state = if hashes == [hash.clone()] {
+            "single"
+        } else if hashes.contains(&hash) {
+            "kept"
+        } else {
+            "differs"
+        };
+        println!("{state} {} {path}", bytes.iter().filter(|&&b| b == b'\n').count());
+    }
+    Ok(())
+}
+
+/// `--grammars`: the linked grammars' fingerprints, in grammar-info.cjs's format.
+fn grammars() -> Vec<String> {
+    let mut out = Vec::new();
+    for ext in [".ts", ".tsx", ".py", ".swift", ".sh"] {
+        let g = chunker::grammar_for(ext).unwrap().unwrap();
+        let l = &g.language;
+        let kinds: Vec<String> = (0..l.node_kind_count() as u16)
+            .map(|i| format!("{}:{}", l.node_kind_for_id(i).unwrap_or(""), l.node_kind_is_named(i) as u8))
+            .collect();
+        let fields: Vec<&str> =
+            (1..=l.field_count() as u16).map(|i| l.field_name_for_id(i).unwrap_or("")).collect();
+        let digest = sha256_hex(format!("{}\n--\n{}", kinds.join("\n"), fields.join("\n")).as_bytes());
+        out.push(format!(
+            "{} abi={} kinds={} fields={} states={} digest={}",
+            g.name,
+            l.abi_version(),
+            l.node_kind_count(),
+            l.field_count(),
+            l.parse_state_count(),
+            &digest[..16]
+        ));
+    }
+    out
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.len() == 4 && argv[1] == "--find" {
+        return find(&argv[2], &argv[3]).await;
+    }
+    if argv.len() == 2 && argv[1] == "--grammars" {
+        grammars().iter().for_each(|l| println!("{l}"));
+        return Ok(());
+    }
+    let a = args()?;
+    if a.vectors {
+        bail!(
+            "--vectors is P4-2: it loads the dense and ColBERT ONNX models and needs the owner's yes; \
+             this build has no embedding path"
+        );
+    }
+    std::fs::create_dir_all(&a.work)?;
+    let paths: Vec<String> = std::fs::read_to_string(&a.files)?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(String::from)
+        .collect();
+    let (version, stored) = store::read_rows(&a.store, &paths).await?;
+
+    let mut results: Vec<FileResult> = Vec::new();
+    for path in &paths {
+        let mut r = FileResult { path: path.clone(), status: String::new(), chunk_diffs: vec![], rows: vec![] };
+        let Some(rows) = stored.get(path) else {
+            r.status = "SKIPPED: no rows on the store copy".into();
+            results.push(r);
+            continue;
+        };
+        let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
+        let hash = sha256_hex(&bytes);
+        // A row gmax kept unchanged across an edit keeps the hash of the
+        // revision that wrote it (kept-rows.ts), so a file's rows can carry
+        // several hashes. The file matches when its disk hash is one of them.
+        let at_disk = rows.iter().filter(|r| r.hash == hash).count();
+        if at_disk == 0 && !a.force {
+            let mut hashes: Vec<&str> = rows.iter().map(|r| r.hash.as_str()).collect();
+            hashes.sort();
+            hashes.dedup();
+            r.status = format!("SKIPPED: hash differs (disk {hash}, stored {hashes:?})");
+            results.push(r);
+            continue;
+        }
+        let kept_note = if at_disk == rows.len() {
+            "every row at the disk hash".to_string()
+        } else {
+            format!("{at_disk} rows at the disk hash, {} kept from earlier revisions", rows.len() - at_disk)
+        };
+        let src = js::u16s(&String::from_utf8_lossy(&bytes));
+        let ours = chunker::prepare(path, &src).map_err(anyhow::Error::msg)?;
+        let by_index: BTreeMap<i64, &StoredRow> =
+            rows.iter().filter_map(|s| s.chunk_index.map(|i| (i, s))).collect();
+        if ours.len() != rows.len() {
+            r.chunk_diffs.push(format!("  chunk count: rust {} vs stored {}", ours.len(), rows.len()));
+        }
+        for row in &ours {
+            let theirs = by_index.get(&row.chunk_index).copied();
+            match theirs {
+                None => r.chunk_diffs.push(format!(
+                    "  chunk {}: no stored row (rust lines {}-{})",
+                    row.chunk_index, row.start_line, row.end_line
+                )),
+                Some(t) => {
+                    for (col, x, y) in compare_rows(row, t) {
+                        if col == "content" {
+                            r.chunk_diffs.push(format!("  chunk {} content: {x}", row.chunk_index));
+                        } else {
+                            r.chunk_diffs.push(format!("  chunk {} {col}: rust {x} | stored {y}", row.chunk_index));
+                        }
+                    }
+                }
+            }
+            r.rows.push((row.clone(), theirs.cloned()));
+        }
+        for idx in by_index.keys() {
+            if !ours.iter().any(|o| o.chunk_index == *idx) {
+                r.chunk_diffs.push(format!("  chunk {idx}: stored row with no rust chunk"));
+            }
+        }
+        r.status = format!(
+            "{} lines; compared {} rust chunks / {} stored rows; {kept_note}",
+            bytes.iter().filter(|&&b| b == b'\n').count(),
+            ours.len(),
+            rows.len()
+        );
+        results.push(r);
+    }
+
+    // Token ids: gmax's own tokenizer path in Node, on the Rust embedding inputs.
+    let tok_in = a.work.join("tokens-in.jsonl");
+    let tok_out = a.work.join("tokens-out.jsonl");
+    let mut input = String::new();
+    for r in &results {
+        for (row, _) in &r.rows {
+            let key = format!("{}#{}", r.path, row.chunk_index);
+            input.push_str(&json!({"key": key, "text": row.content}).to_string());
+            input.push('\n');
+        }
+    }
+    std::fs::write(&tok_in, input)?;
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node/tokenize.cjs");
+    let status = std::process::Command::new(&a.node)
+        .arg(&script)
+        .arg(&a.gmax_root)
+        .arg(&tok_in)
+        .arg(&tok_out)
+        .status()?;
+    if !status.success() {
+        bail!("node tokenizer failed: {status}");
+    }
+    let mut gmax: BTreeMap<String, Value> = BTreeMap::new();
+    for line in std::fs::read_to_string(&tok_out)?.lines() {
+        let v: Value = serde_json::from_str(line)?;
+        gmax.insert(v["key"].as_str().unwrap().to_string(), v);
+    }
+    let ids = |v: &Value| -> Vec<i64> {
+        v.as_array().map(|a| a.iter().map(|x| x.as_i64().unwrap()).collect()).unwrap_or_default()
+    };
+    let tk = tokens::Tokenizers::new(&a.models)?;
+
+    let mut report = String::new();
+    writeln!(report, "gmax Rust identity check, P4-1 (chunks and token ids; no embedding model loaded)")?;
+    writeln!(report, "store: {} (Lance version {version}, opened read-only)", a.store)?;
+    writeln!(report, "gmax side of tokens: {} (transformers {})", a.gmax_root.display(), gmax["__special__"]["transformers"])?;
+    let node_special = &gmax["__special__"]["colbert"];
+    let mut special_diffs = Vec::new();
+    for (name, id) in tk.special {
+        if node_special[name].as_i64() != Some(id) {
+            special_diffs.push(format!("{name}: rust {id} vs gmax {}", node_special[name]));
+        }
+    }
+    writeln!(
+        report,
+        "ColBERT special ids: rust {:?}; {}",
+        tk.special,
+        if special_diffs.is_empty() { "equal to gmax".to_string() } else { special_diffs.join(", ") }
+    )?;
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node/grammar-info.cjs");
+    let wasm = std::process::Command::new(&a.node)
+        .arg(&script)
+        .arg(&a.gmax_root)
+        .args(["typescript", "tsx", "python", "swift", "bash"])
+        .output()?;
+    let wasm = String::from_utf8_lossy(&wasm.stdout);
+    let wasm: Vec<&str> = wasm.lines().collect();
+    for (native, w) in grammars().iter().zip(wasm.iter().map(Some).chain(std::iter::repeat(None))) {
+        let same = w.is_some_and(|w| *w == native);
+        writeln!(
+            report,
+            "grammar {}: native {native} | wasm {}",
+            if same { "EQUAL" } else { "DIFFERS" },
+            w.copied().unwrap_or("<missing>")
+        )?;
+    }
+    writeln!(report)?;
+
+    let (mut pass_files, mut compared_files) = (0, 0);
+    let mut hf_truncation_diffs = 0;
+    for r in &results {
+        if r.rows.is_empty() {
+            writeln!(report, "FILE {}\n  {}", r.path, r.status)?;
+            continue;
+        }
+        compared_files += 1;
+        let mut tok_diffs = Vec::new();
+        let (mut tok_checked, mut stored_checked) = (0, 0);
+        for (row, stored_row) in &r.rows {
+            let key = format!("{}#{}", r.path, row.chunk_index);
+            let g = gmax.get(&key).context("missing gmax tokens")?;
+            let c = tk.colbert_doc(&row.content)?;
+            let d = tk.dense(&row.content)?;
+            let h = tk.dense_hf(&row.content)?;
+            tok_checked += 1;
+            let checks = [
+                ("colbert ids", &c.ids, ids(&g["colbert"]["ids"])),
+                ("colbert attention_mask", &c.mask, ids(&g["colbert"]["mask"])),
+                ("dense ids", &d.ids, ids(&g["dense"]["ids"])),
+                ("dense attention_mask", &d.mask, ids(&g["dense"]["mask"])),
+            ];
+            for (name, ours, theirs) in checks {
+                if let Some(msg) = ids_diff(ours, &theirs) {
+                    tok_diffs.push(format!("  chunk {} {name}: {msg}", row.chunk_index));
+                }
+            }
+            if !g["dense"]["type_ids"].is_null() {
+                tok_diffs.push(format!("  chunk {} dense token_type_ids: gmax returned some, rust expects none", row.chunk_index));
+            }
+            if ids_diff(&h.ids, &ids(&g["dense"]["ids"])).is_some() {
+                hf_truncation_diffs += 1;
+            }
+            if let Some(stored_ids) = stored_row.as_ref().and_then(|s| s.doc_token_ids.as_ref()) {
+                stored_checked += 1;
+                if let Some(msg) = ids_diff(&c.ids, stored_ids) {
+                    tok_diffs.push(format!("  chunk {} stored doc_token_ids: {msg}", row.chunk_index));
+                }
+            }
+        }
+        let chunks_ok = r.chunk_diffs.is_empty();
+        let tokens_ok = tok_diffs.is_empty();
+        if chunks_ok && tokens_ok {
+            pass_files += 1;
+        }
+        writeln!(
+            report,
+            "FILE {}\n  {}\n  chunks: {}\n  tokens: {} ({tok_checked} chunks vs gmax tokenizer; colbert ids vs stored doc_token_ids on {stored_checked})",
+            r.path,
+            r.status,
+            if chunks_ok { "PASS (every compared column equal)".to_string() } else { format!("FAIL ({} differences)", r.chunk_diffs.len()) },
+            if tokens_ok { "PASS".to_string() } else { format!("FAIL ({} differences)", tok_diffs.len()) },
+        )?;
+        for d in r.chunk_diffs.iter().chain(&tok_diffs) {
+            writeln!(report, "{d}")?;
+        }
+    }
+    writeln!(report)?;
+    writeln!(
+        report,
+        "SUMMARY: {pass_files}/{compared_files} compared files pass chunks and tokens; {} skipped",
+        results.len() - compared_files
+    )?;
+    writeln!(
+        report,
+        "contrast: the tokenizers crate's own truncation (max_length 256, keeps [SEP]) differs from gmax's dense ids on {hf_truncation_diffs} chunks"
+    )?;
+    std::fs::write(&a.out, &report)?;
+    print!("{report}");
+    Ok(())
+}
