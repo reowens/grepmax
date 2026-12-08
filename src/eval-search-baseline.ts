@@ -82,7 +82,16 @@ function wrapQuery<T extends object>(
             unknown
           >[];
           const sink = capture[stage];
-          rows.forEach((row, i) => {
+          // Rank full-text hits the way the searcher orders them: score, then id.
+          const ranked =
+            stage === "fts"
+              ? [...rows].sort(
+                  (a, b) =>
+                    Number(b._score ?? 0) - Number(a._score ?? 0) ||
+                    (String(a.id ?? "") < String(b.id ?? "") ? -1 : String(a.id ?? "") > String(b.id ?? "") ? 1 : 0),
+                )
+              : rows;
+          ranked.forEach((row, i) => {
             const id = String(row.id ?? `${row.path}:${row.chunk_index}`);
             const score = Number(
               stage === "vector" ? row._distance : row._score,
