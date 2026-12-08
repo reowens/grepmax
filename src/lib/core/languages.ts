@@ -5,8 +5,12 @@ export interface LanguageDefinition {
   extensions: string[];
   grammar?: {
     name: string;
-    url: string;
-  };
+  } & (
+    | { url: string; sha256?: string }
+    // A WASM shipped in the package's grammars/ directory. sha256 pins it, so
+    // a cached copy with any other hash (an older download) is replaced.
+    | { bundled: string; sha256: string }
+  );
   definitionTypes?: string[];
 }
 
@@ -182,7 +186,11 @@ export const LANGUAGES: LanguageDefinition[] = [
     extensions: [".swift"],
     grammar: {
       name: "swift",
-      url: "https://github.com/alex-pinkus/tree-sitter-swift/releases/download/0.7.1-pypi/tree-sitter-swift.wasm",
+      // tree-sitter-swift 0.7.4 has no release WASM; NOTICE says how this one
+      // was built from the 0.7.4 crate.
+      bundled: "tree-sitter-swift.wasm",
+      sha256:
+        "a27a5ac9039a3b44729f3d4da146c13ba3825725b29f043328725452156bfd83",
     },
     definitionTypes: [
       "function_declaration",
@@ -310,5 +318,5 @@ export function languageFamilyForPath(path: string): string | null {
 
 export function getGrammarUrl(grammarName: string): string | undefined {
   const lang = LANGUAGES.find((l) => l.grammar?.name === grammarName);
-  return lang?.grammar?.url;
+  return lang?.grammar && "url" in lang.grammar ? lang.grammar.url : undefined;
 }

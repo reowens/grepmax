@@ -43,3 +43,16 @@ built against the unmodified Lance 12.0.0 storage engine. Exact locked
 dependency licenses and attributions are bundled in
 dist/vendor/maintenance/THIRD-PARTY-NOTICES.txt. Binary checksums, source
 digest and platform acceptance evidence accompany the executable.
+
+The distribution includes grammars/tree-sitter-swift.wasm, a WebAssembly build
+of tree-sitter-swift 0.7.4 (https://github.com/alex-pinkus/tree-sitter-swift),
+licensed under MIT; its license is grammars/LICENSE-tree-sitter-swift.
+Upstream publishes no 0.7.4 WASM, and the 0.7.4 scanner's out-of-memory branch
+calls fprintf and exit, which WASM parsers cannot import. The file is built
+from the published 0.7.4 crate (sha256
+2688c06564afa397313e0db17d140a73e2c6a47f3884794614246167c9dd5dfd) with
+upstream commit 9e7f67b1 applied, which changes only that branch to a trap,
+using `tree-sitter build --wasm -o tree-sitter-swift.wasm` from tree-sitter
+CLI 0.26.9 (wasi-sdk 29). The same recipe on the 0.7.3 crate reproduces the
+official 0.7.3 release WASM byte for byte. Its sha256 is
+a27a5ac9039a3b44729f3d4da146c13ba3825725b29f043328725452156bfd83.

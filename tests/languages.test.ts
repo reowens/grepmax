@@ -151,9 +151,12 @@ describe("getGrammarUrl", () => {
     expect(url).toContain("tree-sitter-python");
   });
 
-  it("returns URL for swift grammar", () => {
-    const url = getGrammarUrl("swift");
-    expect(url).toContain("tree-sitter-swift");
+  it("ships swift as a pinned bundled grammar with no URL", () => {
+    expect(getGrammarUrl("swift")).toBeUndefined();
+    expect(getLanguageByExtension(".swift")?.grammar).toMatchObject({
+      bundled: "tree-sitter-swift.wasm",
+      sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
   });
 
   it("returns URL for kotlin grammar", () => {
