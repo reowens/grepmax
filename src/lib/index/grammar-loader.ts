@@ -45,14 +45,14 @@ const fetchGrammar = async (grammar: Grammar): Promise<Uint8Array> => {
           fs.readFileSync(path.join(BUNDLED_GRAMMARS_DIR, grammar.bundled)),
         )
       : await downloadFile(grammar.url);
-  if (grammar.sha256 && sha256(bytes) !== grammar.sha256)
+  if (sha256(bytes) !== grammar.sha256)
     throw new Error(`${grammar.name} grammar does not match its pinned sha256`);
   return bytes;
 };
 
 const isCurrent = (dest: string, grammar: Grammar, upgrade: boolean) => {
   if (!fs.existsSync(dest)) return false;
-  if (!grammar.sha256 || !upgrade) return true;
+  if (!upgrade) return true;
   try {
     return sha256(fs.readFileSync(dest)) === grammar.sha256;
   } catch {

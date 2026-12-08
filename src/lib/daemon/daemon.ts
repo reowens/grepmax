@@ -10,6 +10,7 @@ import {
   resolveEmbeddingGeneration,
 } from "../index/embedding-generation";
 import { projectEmbeddingStatus } from "../index/embedding-status";
+import { ensureGrammars } from "../index/grammar-loader";
 import { type GlobalConfig, readGlobalConfig } from "../index/index-config";
 import type { InitialSyncResult } from "../index/sync-helpers";
 import { generateSummaries, initialSync } from "../index/syncer";
@@ -648,6 +649,12 @@ export class Daemon {
       this.assertStandaloneWatchersStopped();
       if (this.pausedReason === null) {
         this.vectorDb.markIndexOwner();
+        // A cached grammar older than its pin (an upgraded install) is
+        // replaced before any worker loads it.
+        await ensureGrammars((msg) => console.log(`[daemon] ${msg}`), {
+          silent: true,
+        });
+        this.assertStartupActive();
         try {
           this.workerPool = this.createWorkerPool(
             this.activeGeneration,
