@@ -12,7 +12,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getLanguageByExtension } from "../core/languages";
-import { GRAMMARS_DIR } from "../index/grammar-loader";
+import { GRAMMARS_DIR, readGrammarWasm } from "../index/grammar-loader";
 import { getBodyField } from "./body-fields";
 import {
   type ChunkMetadata,
@@ -469,7 +469,9 @@ export class Skeletonizer {
 
     try {
       const language = Language
-        ? ((await Language.load(wasmPath)) as TreeSitterLanguage | null)
+        ? ((await Language.load(
+            readGrammarWasm(wasmPath),
+          )) as TreeSitterLanguage | null)
         : null;
       this.languages.set(lang, language);
       return language;
