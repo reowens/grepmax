@@ -13,6 +13,7 @@ async function main() {
         hookEventName: "SubagentStart",
         additionalContext: formatRepoContext(
           await getRepoStatus(input.cwd || process.cwd()),
+          { subagent: true },
         ),
       },
     }),

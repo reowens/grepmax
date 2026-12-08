@@ -498,9 +498,9 @@ export function mcpLogQuery(
 // ---------------------------------------------------------------------------
 
 export const MCP_CORE_TOOLS = [
+  "semantic_search",
   "repo_status",
   "list_projects",
-  "semantic_search",
   "list_symbols",
   "extract_symbol",
   "code_skeleton",
@@ -1103,7 +1103,7 @@ export const mcp = new Command("mcp")
         if (!proj) {
           if (typeof args.root === "string") {
             return err(
-              "Project not added to gmax yet. Run `gmax add` to index it first.",
+              "Project not added to gmax yet. Ask the person before indexing it with `gmax add`.",
             );
           }
           const indexed = storeProjects().filter(
@@ -1111,7 +1111,7 @@ export const mcp = new Command("mcp")
           );
           if (indexed.length === 0) {
             return err(
-              "No indexed projects yet. cd into a repo and run `gmax add` to index it first.",
+              "No indexed projects yet. Ask the person before indexing a repo with `gmax add`.",
             );
           }
           return err(
@@ -1122,7 +1122,7 @@ export const mcp = new Command("mcp")
         }
         if (proj.status === "pending" || proj.chunkCount === 0) {
           return err(
-            "Project not indexed yet. Run `gmax add` to index it first.",
+            "Project not indexed yet. It is registered; search works once indexing finishes (see `gmax status`).",
           );
         }
         void ensureWatcher(resolvedRoot);
@@ -1515,7 +1515,7 @@ export const mcp = new Command("mcp")
       const { proj, root } = resolveRegisteredProject();
       if (!proj) {
         return err(
-          "Project not added to gmax yet. Run `gmax add` to index it first.",
+          "Project not added to gmax yet. Ask the person before indexing it with `gmax add`.",
         );
       }
       void ensureWatcher(root);
@@ -1658,7 +1658,7 @@ export const mcp = new Command("mcp")
       const { proj, root } = resolveRegisteredProject();
       if (!proj) {
         return err(
-          "Project not added to gmax yet. Run `gmax add` to index it first.",
+          "Project not added to gmax yet. Ask the person before indexing it with `gmax add`.",
         );
       }
       void ensureWatcher(root);
@@ -2438,7 +2438,7 @@ export const mcp = new Command("mcp")
       const { proj, root } = resolveRegisteredProject();
       if (!proj) {
         return err(
-          "Project not added to gmax yet. Run `gmax add` to index it first.",
+          "Project not added to gmax yet. Ask the person before indexing it with `gmax add`.",
         );
       }
 
@@ -2514,7 +2514,7 @@ export const mcp = new Command("mcp")
         ];
         if (projects.length === 0 && inventory.length === 0) {
           return ok(
-            "No projects indexed yet. cd into a repo and run `gmax add` to index it.",
+            "No projects indexed yet. Ask the person before indexing a repo with `gmax add`.",
           );
         }
         const currentName = resolveMcpProject(
@@ -2942,7 +2942,7 @@ export const mcp = new Command("mcp")
 
           if (top.length === 0) {
             return ok(
-              `No indexed files found for ${root}. Run \`gmax add\` to register and index this project.`,
+              `No indexed files found for ${root}. Ask the person before indexing it with \`gmax add\`.`,
             );
           }
 
@@ -3754,7 +3754,7 @@ export const mcp = new Command("mcp")
         "semantic_search",
         {
           description:
-            "Search code by meaning in the current registered repo. Use for conceptual discovery; keep literal text/file lookup with rg. Cross-project search requires explicit scope:'all'. Archived docs rank lower and are labelled [ARCHIVED]; pass history:true when looking for old plans or decisions.",
+            "Search code by meaning in the current registered repo. Use first for where/how questions (where is X, how does Y happen, what handles Z) when you do not know the exact name; keep literal text/file lookup with rg. Cross-project search requires explicit scope:'all'. Archived docs rank lower and are labelled [ARCHIVED]; pass history:true when looking for old plans or decisions.",
           inputSchema: {
             query: z
               .string()
@@ -3846,6 +3846,7 @@ export const mcp = new Command("mcp")
               )
               .optional(),
           },
+          _meta: { "anthropic/alwaysLoad": true },
         },
         handleSemanticSearch,
       );

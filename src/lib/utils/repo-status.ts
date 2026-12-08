@@ -30,6 +30,10 @@ export interface RepoStatus {
   };
   mcp: "client_catalog_required";
   cliHint: string | null;
+  /** The person chose not to index this repo (`gmax decline`). */
+  declined: boolean;
+  /** `houseRules: true` in the global config selects the stricter text. */
+  houseRules: boolean;
 }
 
 // Ship one dependency-free implementation with the hooks; plugins/ is already
@@ -39,8 +43,18 @@ const implementation = require(
 ) as {
   readRepoStatus(dir?: string): RepoStatus;
   getRepoStatus(dir?: string): Promise<RepoStatus>;
-  formatRepoContext(status: RepoStatus): string;
+  formatRepoContext(
+    status: RepoStatus,
+    options?: { subagent?: boolean },
+  ): string;
+  recordDeclined(dir?: string): { root: string; home: string };
+  clearDeclined(dir: string, home?: string): number;
 };
 
-export const { readRepoStatus, getRepoStatus, formatRepoContext } =
-  implementation;
+export const {
+  readRepoStatus,
+  getRepoStatus,
+  formatRepoContext,
+  recordDeclined,
+  clearDeclined,
+} = implementation;

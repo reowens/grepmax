@@ -12,6 +12,7 @@ import { compact } from "./commands/compact";
 import { config } from "./commands/config";
 import { context } from "./commands/context";
 import { dead } from "./commands/dead";
+import { decline } from "./commands/decline";
 import { diff } from "./commands/diff";
 import { doctor } from "./commands/doctor";
 import { installDroid, uninstallDroid } from "./commands/droid";
@@ -94,6 +95,7 @@ program.hook("preAction", (_thisCommand, actionCommand) => {
 program.addCommand(search, { isDefault: true });
 program.addCommand(add);
 program.addCommand(remove);
+program.addCommand(decline);
 program.addCommand(index);
 program.addCommand(status);
 program.addCommand(helpAgent);

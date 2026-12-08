@@ -40,6 +40,8 @@ export interface GlobalConfig {
   llmEnabled?: boolean;
   /** Worker process count; absent means the computed default. */
   workerThreads?: number;
+  /** Stricter agent session text (see README, House rules). */
+  houseRules?: boolean;
 }
 
 const GLOBAL_CONFIG_PATH = path.join(PATHS.globalRoot, "config.json");

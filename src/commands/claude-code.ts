@@ -135,12 +135,11 @@ async function installPlugin() {
 
     console.log("\nNext steps:");
     console.log("1. Restart Claude Code if it's running");
-    console.log("2. Run `gmax add` in your project to index it");
     console.log(
-      "3. Plugin hooks surface current-repo status and CLI suggestions; they do not register MCP tools",
+      "2. In a repo gmax has not indexed, your agent asks once whether to index it (`gmax add`); a no is remembered (`gmax decline`)",
     );
     console.log(
-      "   MCP tools require a separate explicit STDIO registration: gmax mcp",
+      "3. The plugin starts the gmax MCP server (core tools, semantic_search first) and its hooks point the agent at it",
     );
     console.log("\nTo update the plugin after upgrading gmax:");
     console.log("  gmax install-claude-code");

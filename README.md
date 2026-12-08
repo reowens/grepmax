@@ -208,7 +208,7 @@ instead of overwritten. Reconnect existing sessions as needed to consume updates
 
 ### How it works per client
 
-- **Claude Code:** Startup, cwd-change and subagent hooks report current-repo setup; semantic hints require an indexed repo. CLI guidance and existing watch-lease lifecycle remain separate from MCP registration. Hooks honor startup restrictions; installing the plugin does not attach MCP tools.
+- **Claude Code:** The plugin starts the gmax MCP server with the core tool profile (`semantic_search` first), so search is in the agent's tool list when `gmax` is on PATH. Startup, cwd-change and subagent hooks report current-repo setup. In an indexed repo they tell the agent to use gmax for where/how questions. In a repo gmax has not indexed, the main session asks you once whether to index it: a yes runs `gmax add`, a no runs `gmax decline` and later sessions stop asking. Nothing is indexed without your yes. See [House rules](#house-rules) for stricter session text.
 - **OpenCode:** Tool shim with dynamic SKILL + session plugin for daemon startup. Model calls gmax tool directly.
 - **Codex:** MCP server registration + AGENTS.md skill instructions.
 - **Factory Droid:** Skills + SessionStart/SessionEnd hooks for daemon lifecycle.
@@ -255,8 +255,8 @@ A successful direct server listing, hook or CLI hint does not prove attachment;
 automatic catalog refresh on cwd changes is not promised.
 
 Select the startup catalog using the registration's environment:
-`GMAX_MCP_TOOL_PROFILE=core` exposes exactly `repo_status`, `list_projects`,
-`semantic_search`, `list_symbols`, `extract_symbol`, `code_skeleton`,
+`GMAX_MCP_TOOL_PROFILE=core` exposes exactly `semantic_search`, `repo_status`,
+`list_projects`, `list_symbols`, `extract_symbol`, `code_skeleton`,
 `trace_calls` and `impact_analysis`. Explicit core is recommended for new or
 selected clients. `GMAX_MCP_TOOL_PROFILE=full`, or leaving it unset, preserves
 all 28 existing names and arguments. Full adds `peek_symbol`, `find_tests`,
@@ -276,8 +276,8 @@ only this key, and use that client's supported restart/reconnect. Confirm the
 eight names in its actual catalog; shipping this option does not activate it in
 existing sessions. Restore the prior key/value (or remove the newly added key)
 and reconnect to roll back. No automatic refresh or child-session inheritance
-is promised. An unregistered current repo still requires separate indexing
-authorization and never silently falls back to another corpus.
+is promised. An unregistered current repo is indexed only when the person asks
+(`gmax add`) and never silently falls back to another corpus.
 
 `gmax mcp` uses the official MCP SDK v2.3.0 and serves both legacy (2025 handshake) and modern (2026-07-28 discovery and per-request metadata) clients over the same stdio entry. SDK major 2, JSON-RPC 2.0 and the date-versioned MCP protocol are distinct; a catalog listing alone does not establish the actual request protocol. Discovery and catalog listing perform no daemon, model or watcher startup. Index-reading tools acquire watch leases lazily; one timer renews the primary projects actually used, and disconnect closes the SDK connection and its timer.
 
@@ -727,6 +727,21 @@ docs/generated/
 *.test.ts
 fixtures/
 ```
+
+### House rules
+
+`gmax config --house-rules on` sets `"houseRules": true` in `~/.gmax/config.json`
+(or `$GMAX_HOME/config.json`). Agent session text then uses the stricter wording:
+indexing needs separate authorization, discovery never starts services or loads
+models, other registered projects never stand in for the current one, and hooks
+claim no MCP attachment. The default is off. `gmax config --house-rules off`
+turns it off.
+
+### Declined projects
+
+When you tell the agent not to index a repo, it runs `gmax decline`, which adds
+the repo root to `declined.json` in the gmax home. Later sessions in that repo
+stop asking. `gmax add` in that repo indexes it and removes the entry.
 
 ### Environment Variables
 

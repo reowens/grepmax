@@ -78,6 +78,71 @@ function selectedHome(cwd) {
   return matches.length ? matches[0].home : PRIMARY_HOME;
 }
 
+// Machine-wide settings live in the primary home (or GMAX_HOME when set).
+function settingsHome() {
+  return process.env.GMAX_HOME
+    ? path.resolve(process.env.GMAX_HOME)
+    : PRIMARY_HOME;
+}
+
+// `houseRules: true` in config.json restores the stricter session text some
+// machines want: no indexing without separate authorization, no service starts
+// during discovery, no MCP claims. Off by default.
+function readHouseRules() {
+  try {
+    return (
+      readJson(path.join(settingsHome(), "config.json")).houseRules === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Repos the person said not to index, kept next to projects.json so later
+// sessions stop asking. `gmax add` clears an entry.
+const DECLINED_FILE = "declined.json";
+
+function readDeclined(home) {
+  try {
+    const data = readJson(path.join(home, DECLINED_FILE));
+    return Array.isArray(data?.roots)
+      ? data.roots.filter(
+          (root) => typeof root === "string" && path.isAbsolute(root),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDeclined(home, roots) {
+  fs.mkdirSync(home, { recursive: true });
+  const file = path.join(home, DECLINED_FILE);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ roots }, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+function isDeclined(home, cwd) {
+  return readDeclined(home).some((root) => within(canonical(root), cwd));
+}
+
+function recordDeclined(dir = process.cwd()) {
+  const root = repoRootFor(canonical(dir));
+  const home = selectedHome(root);
+  const roots = readDeclined(home);
+  if (!roots.includes(root)) writeDeclined(home, [...roots, root]);
+  return { root, home };
+}
+
+function clearDeclined(dir, home = selectedHome(canonical(dir))) {
+  const root = canonical(dir);
+  const roots = readDeclined(home);
+  const kept = roots.filter((entry) => !within(root, canonical(entry)));
+  if (kept.length !== roots.length) writeDeclined(home, kept);
+  return roots.length - kept.length;
+}
+
 function readRepoStatus(dir = process.cwd()) {
   const cwd = canonical(dir);
   const result = {
@@ -92,6 +157,8 @@ function readRepoStatus(dir = process.cwd()) {
     daemon: { state: "unobserved" },
     mcp: "client_catalog_required",
     cliHint: null,
+    declined: false,
+    houseRules: readHouseRules(),
   };
   try {
     if (!fs.statSync(cwd).isDirectory()) return result;
@@ -108,6 +175,7 @@ function readRepoStatus(dir = process.cwd()) {
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
       result.indexState = "not_registered";
+      result.declined = isDeclined(home, cwd);
       return result;
     }
     if (
@@ -131,6 +199,7 @@ function readRepoStatus(dir = process.cwd()) {
     const project = matches[0];
     if (!project) {
       result.indexState = "not_registered";
+      result.declined = isDeclined(home, cwd);
       return result;
     }
     result.matchedRoot = project.root;
@@ -211,7 +280,7 @@ async function getRepoStatus(dir = process.cwd()) {
   return status;
 }
 
-function formatRepoContext(status) {
+function formatHouseContext(status) {
   const lines = [
     `Gmax current repo: ${JSON.stringify(status.repoRoot)}; index=${status.indexState}; matchedRoot=${JSON.stringify(status.matchedRoot)}; daemon=${status.daemon.state}.`,
   ];
@@ -241,6 +310,54 @@ function formatRepoContext(status) {
   if (status.cliHint)
     lines.push(
       `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation.`,
+    );
+  return lines.join("\n");
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+// `subagent` drops the ask: only the main session can put a question to the
+// person, so a subagent is told not to index instead.
+function formatRepoContext(status, options = {}) {
+  if (status.houseRules) return formatHouseContext(status);
+  const lines = [
+    `Gmax current repo: ${JSON.stringify(status.repoRoot)}; index=${status.indexState}; matchedRoot=${JSON.stringify(status.matchedRoot)}; daemon=${status.daemon.state}.`,
+  ];
+  const root = shellQuote(status.repoRoot);
+  if (status.indexState === "not_registered") {
+    if (options.subagent)
+      lines.push(
+        "gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, asked in the main session.",
+      );
+    else if (status.declined)
+      lines.push(
+        "gmax (search code by meaning) has not indexed this repo, and the person chose not to index it. Use Grep and rg. Do not offer to index it again unless they ask.",
+      );
+    else
+      lines.push(
+        `gmax has not indexed this repo. gmax searches code by meaning, which answers "where is X" or "how does Y happen" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add ${root} (if the gmax command is missing, install it first with npm install -g grepmax). If they say no, run gmax decline ${root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg.`,
+      );
+  } else if (status.indexState === "indexed")
+    lines.push(
+      `Registry reports indexed${status.cachedChunks === null ? "" : ` (${status.cachedChunks} cached chunks)`}. Counts are cached and do not prove the index is current.`,
+    );
+  else
+    lines.push(
+      "Current-repo search readiness is unverified. Pending, error, offline and legacy/unknown metadata do not mean the repo is not set up; if a search fails, use Grep.",
+    );
+  if (
+    status.daemon.state === "offline" ||
+    status.daemon.state === "paused" ||
+    status.daemon.state === "initializing"
+  )
+    lines.push(
+      `Daemon state does not establish query readiness: the gmax daemon is ${status.daemon.state}, so a search may be slow or fail until it is running.`,
+    );
+  if (status.cliHint)
+    lines.push(
+      `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, search it first with the gmax semantic_search tool if it is in your tool list, otherwise run ${status.cliHint.replace("<concept>", "<question in plain words>")}. Then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation.`,
     );
   return lines.join("\n");
 }
@@ -276,4 +393,6 @@ module.exports = {
   getRepoStatus,
   formatRepoContext,
   runStatusCli,
+  recordDeclined,
+  clearDeclined,
 };
