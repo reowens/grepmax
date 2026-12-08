@@ -644,17 +644,17 @@ export class Daemon {
           ? { onStoreDamage: (error) => this.handleStoreDamage(error) }
           : PAUSED_CACHE_OPTIONS,
       );
+      // A cached grammar older than its pin (an upgraded install) is replaced
+      // before any worker loads it.
+      if (this.pausedReason === null)
+        await ensureGrammars((msg) => console.log(`[daemon] ${msg}`), {
+          silent: true,
+        });
       await this.recoverBoundedMaintenanceBeforeWriters();
       this.assertStartupActive();
       this.assertStandaloneWatchersStopped();
       if (this.pausedReason === null) {
         this.vectorDb.markIndexOwner();
-        // A cached grammar older than its pin (an upgraded install) is
-        // replaced before any worker loads it.
-        await ensureGrammars((msg) => console.log(`[daemon] ${msg}`), {
-          silent: true,
-        });
-        this.assertStartupActive();
         try {
           this.workerPool = this.createWorkerPool(
             this.activeGeneration,
