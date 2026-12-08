@@ -2,6 +2,7 @@ mod chunker;
 mod js;
 mod store;
 mod tokens;
+mod vectors;
 
 use anyhow::{Context, Result, bail};
 use chunker::PreparedRow;
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 use store::StoredRow;
 
 const USAGE: &str = "usage: gmax-rust-identity --store <dir/chunks.lance> --files <list> --out <report> \
---work <dir> [--node <bin>] [--gmax-root <install>] [--models <dir>] [--force] [--vectors]\n\
+--work <dir> [--node <bin>] [--gmax-root <install>] [--models <dir>] [--force] [--vectors [--ort-lib <libonnxruntime>] [--lancedb-root <dir>]]\n\
        gmax-rust-identity --find <dir/chunks.lance> <SQL LIKE pattern>\n\
        gmax-rust-identity --grammars";
 
@@ -27,6 +28,8 @@ struct Args {
     models: PathBuf,
     vectors: bool,
     force: bool,
+    ort_lib: PathBuf,
+    lancedb_root: PathBuf,
 }
 
 fn args() -> Result<Args> {
@@ -48,17 +51,23 @@ fn args() -> Result<Args> {
         m.insert(k.to_string(), it.next().context(USAGE)?);
     }
     let req = |k: &str| m.get(k).cloned().context(USAGE);
+    let gmax_root =
+        m.get("gmax-root").map(PathBuf::from).unwrap_or_else(|| home.join(".local/lib/node_modules/grepmax"));
     Ok(Args {
         store: req("store")?,
         files: req("files")?.into(),
         out: req("out")?.into(),
         work: req("work")?.into(),
         node: m.get("node").cloned().unwrap_or_else(|| "node".into()),
-        gmax_root: m
-            .get("gmax-root")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/lib/node_modules/grepmax")),
         models: m.get("models").map(PathBuf::from).unwrap_or_else(|| home.join(".gmax/models")),
+        ort_lib: m.get("ort-lib").map(PathBuf::from).unwrap_or_else(|| {
+            gmax_root.join("node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1")
+        }),
+        lancedb_root: m
+            .get("lancedb-root")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")),
+        gmax_root,
         vectors,
         force,
     })
@@ -149,6 +158,85 @@ struct FileResult {
     rows: Vec<(PreparedRow, Option<StoredRow>)>,
 }
 
+/// P4-2: embeds every compared chunk (this loads both ONNX models) and compares
+/// with the stored embedding columns, then 1 vector search against LanceDB Node.
+async fn vectors_report(a: &Args, results: &[FileResult], tk: &tokens::Tokenizers, report: &mut String) -> Result<()> {
+    let paths: Vec<String> = results.iter().filter(|r| !r.rows.is_empty()).map(|r| r.path.clone()).collect();
+    let stored = store::read_vectors(&a.store, &paths).await?;
+    let env = vectors::init(&a.ort_lib)?;
+    let mut dense_s = vectors::session(&env, &a.models.join(tokens::DENSE_MODEL).join(vectors::DENSE_FILE))?;
+    let mut colbert_s = vectors::session(&env, &a.models.join(tokens::COLBERT_MODEL).join(vectors::COLBERT_FILE))?;
+    writeln!(report, "\nP4-2 vectors (ONNX Runtime from {})", a.ort_lib.display())?;
+    let (mut n, mut dense_same, mut colbert_same) = (0, 0, 0);
+    let mut probe: Option<(String, Vec<f32>)> = None;
+    for r in results {
+        for (row, _) in &r.rows {
+            let Some(sv) = stored.get(&(r.path.clone(), row.chunk_index)) else {
+                writeln!(report, "  {}#{}: no stored vectors", r.path, row.chunk_index)?;
+                continue;
+            };
+            n += 1;
+            let d = tk.dense(&row.content)?;
+            let dense = vectors::dense(&mut dense_s, &d.ids, &d.mask)?;
+            let c = tk.colbert_doc(&row.content)?;
+            let col = vectors::colbert(&mut colbert_s, &c.ids, &c.mask)?;
+            let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+            if bytes(&dense) == bytes(&sv.vector) {
+                dense_same += 1;
+            } else {
+                writeln!(
+                    report,
+                    "  {}#{} dense: max abs diff {:.3e}, cosine {:.9}",
+                    r.path,
+                    row.chunk_index,
+                    vectors::max_abs_diff(&dense, &sv.vector),
+                    vectors::cosine(&dense, &sv.vector)
+                )?;
+            }
+            let int8_same = col.int8 == sv.colbert;
+            let scale_same = col.scale.to_bits() == sv.scale.to_bits();
+            let pooled_same = bytes(&col.pooled) == bytes(&sv.pooled);
+            if int8_same && scale_same && pooled_same {
+                colbert_same += 1;
+            } else {
+                let differing = col.int8.iter().zip(&sv.colbert).filter(|(x, y)| x != y).count();
+                let max_int8 = col.int8.iter().zip(&sv.colbert).map(|(x, y)| (*x as i32 - *y as i32).abs()).max().unwrap_or(0);
+                writeln!(
+                    report,
+                    "  {}#{} colbert: int8 len {} vs {}, {differing} values differ (max {max_int8}); scale {} vs {}; pooled max abs diff {:.3e}, cosine {:.9}",
+                    r.path,
+                    row.chunk_index,
+                    col.int8.len(),
+                    sv.colbert.len(),
+                    col.scale,
+                    sv.scale,
+                    vectors::max_abs_diff(&col.pooled, &sv.pooled),
+                    vectors::cosine(&col.pooled, &sv.pooled)
+                )?;
+            }
+            if probe.is_none() && !row.is_anchor {
+                probe = Some((sv.id.clone(), dense));
+            }
+        }
+    }
+    writeln!(report, "P4-2 SUMMARY: dense byte-identical {dense_same}/{n}; colbert (int8, scale, pooled) identical {colbert_same}/{n}")?;
+    if let Some((id, v)) = probe {
+        let ours = store::nearest_ids(&a.store, &v, 10).await?;
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node/search.cjs");
+        let out = std::process::Command::new(&a.node).arg(&script).arg(&a.lancedb_root).arg(a.store.trim_end_matches('/').trim_end_matches("chunks.lance").trim_end_matches('/')).arg(&id).output()?;
+        if !out.status.success() {
+            bail!("node search failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        let theirs: Vec<String> = serde_json::from_slice(&out.stdout)?;
+        writeln!(
+            report,
+            "search: top 10 for row {id}: {} (rust lance with the rust vector {ours:?}; LanceDB Node with the stored vector {theirs:?})",
+            if ours == theirs { "EQUAL" } else { "DIFFER" }
+        )?;
+    }
+    Ok(())
+}
+
 /// `--find <store> <LIKE>`: which stored paths still match the file on disk.
 async fn find(store: &str, like: &str) -> Result<()> {
     for (path, hashes) in store::find_paths(store, like).await? {
@@ -205,12 +293,6 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     let a = args()?;
-    if a.vectors {
-        bail!(
-            "--vectors is P4-2: it loads the dense and ColBERT ONNX models and needs the owner's yes; \
-             this build has no embedding path"
-        );
-    }
     std::fs::create_dir_all(&a.work)?;
     let paths: Vec<String> = std::fs::read_to_string(&a.files)?
         .lines()
@@ -423,6 +505,9 @@ async fn main() -> Result<()> {
         report,
         "contrast: the tokenizers crate's own truncation (max_length 256, keeps [SEP]) differs from gmax's dense ids on {hf_truncation_diffs} chunks"
     )?;
+    if a.vectors {
+        vectors_report(&a, &results, &tk, &mut report).await?;
+    }
     std::fs::write(&a.out, &report)?;
     print!("{report}");
     Ok(())

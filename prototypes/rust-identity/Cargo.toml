@@ -15,6 +15,9 @@ arrow-schema = "59"
 fancy-regex = "0.14"
 futures = "0.3"
 lance = { version = "=15.0.0", default-features = false }
+# ONNX Runtime is loaded at run time (load-dynamic) from a 1.30.0 library, so
+# building neither downloads nor links one.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
