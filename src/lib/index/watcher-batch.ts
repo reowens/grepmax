@@ -49,6 +49,7 @@ export async function processBatchCore(
   metaCache: MetaCacheLike,
   pool: WorkerPoolLike,
   signal?: AbortSignal,
+  generation: { target: string | null; mark?: string } = { target: null },
 ): Promise<BatchResult> {
   let reindexed = 0;
   const changedIds: string[] = [];
@@ -82,7 +83,7 @@ export async function processBatchCore(
 
       const cached = metaCache.get(absPath);
       if (
-        isMetaEntryCacheCurrent(cached, absPath) &&
+        isMetaEntryCacheCurrent(cached, absPath, generation.target) &&
         isFileCached(cached, stats)
       ) {
         continue;
@@ -102,10 +103,11 @@ export async function processBatchCore(
         size: result.size,
         hashVersion: CURRENT_META_HASH_VERSION,
         hasVectors: result.vectors.length > 0,
+        ...(generation.mark ? { generation: generation.mark } : {}),
       };
 
       if (
-        isMetaEntryCacheCurrent(cached, absPath) &&
+        isMetaEntryCacheCurrent(cached, absPath, generation.target) &&
         cached.hash === result.hash &&
         cached.hasVectors === result.vectors.length > 0
       ) {

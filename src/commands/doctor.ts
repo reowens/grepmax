@@ -749,11 +749,45 @@ export const doctor = new Command("doctor")
               : "ok";
       } catch {}
 
+      // A stamped chunker version behind the current one migrates in place
+      // (embedding state `migrating`); only an unstamped index needs a reindex.
+      const migratingProjects = projects.filter(
+        (p) =>
+          p.status === "indexed" &&
+          projectEmbeddingStatus(p, globalConfig).state === "migrating",
+      );
       const staleChunkerProjects = projects.filter(
         (p) =>
           p.status === "indexed" &&
-          (p.chunkerVersion ?? 1) < CONFIG.CHUNKER_VERSION,
+          (p.chunkerVersion ?? 1) < CONFIG.CHUNKER_VERSION &&
+          !migratingProjects.includes(p),
       );
+      const migrationProgress = new Map<
+        string,
+        { filesDone: number | null; filesLeft: number | null }
+      >();
+      if (daemonUp && migratingProjects.length > 0) {
+        try {
+          const { sendDaemonCommand } = await import(
+            "../lib/utils/daemon-client"
+          );
+          const ping = await sendDaemonCommand({ cmd: "ping" });
+          const entries = Array.isArray(ping.embeddingMigrations)
+            ? (ping.embeddingMigrations as Array<{
+                root: string;
+                filesDone: number | null;
+                filesLeft: number | null;
+              }>)
+            : [];
+          for (const entry of entries) migrationProgress.set(entry.root, entry);
+        } catch {}
+      }
+      const migrationCounts = (root: string) => {
+        const progress = migrationProgress.get(root);
+        return progress && progress.filesDone !== null
+          ? { done: progress.filesDone, left: progress.filesLeft }
+          : null;
+      };
 
       const staleEmbeddingProjects = projects.filter(
         (p) =>
@@ -783,6 +817,7 @@ export const doctor = new Command("doctor")
           `stale_temp=${staleTempFiles.length}`,
           `stale_temp_bytes=${staleTempBytes}`,
           `stale_chunker=${staleChunkerProjects.length}`,
+          `migrating_embedding=${migratingProjects.length}`,
           `stale_embedding=${staleEmbeddingProjects.length}`,
           `legacy_embedding=${legacyEmbeddingCount}`,
           `schema_dim=${physicalDim ?? "none"}`,
@@ -808,6 +843,19 @@ export const doctor = new Command("doctor")
               `severity=${gap.severity}`,
               `note=${gap.notes.join("; ")}`,
               `fix=gmax index --reset (in ${p.root})`,
+            ].join("\t"),
+          );
+        }
+        for (const p of migratingProjects) {
+          const counts = migrationCounts(p.root);
+          console.log(
+            [
+              "migrating_embedding_project",
+              `name=${p.name || path.basename(p.root)}`,
+              `files_done=${counts?.done ?? "unknown"}`,
+              `files_left=${counts?.left ?? "unknown"}`,
+              "search=partial",
+              "fix=none (the daemon re-embeds each file while the project is watched)",
             ].join("\t"),
           );
         }
@@ -937,6 +985,18 @@ export const doctor = new Command("doctor")
           }
         }
 
+        if (migratingProjects.length > 0) {
+          console.log(
+            `INFO  Migrating embedding: ${migratingProjects.length} project(s) moving to a new embedding generation in place; search stays up and is flagged partial until each finishes`,
+          );
+          for (const p of migratingProjects) {
+            const counts = migrationCounts(p.root);
+            console.log(
+              `       - ${p.name || path.basename(p.root)}: ${counts ? `${counts.done} files done, ${counts.left} left` : daemonUp ? "counting files" : "resumes when the daemon watches it"}`,
+            );
+          }
+        }
+
         if (staleEmbeddingProjects.length > 0) {
           console.log(
             `WARN  Stale embedding: ${staleEmbeddingProjects.length} project(s) use a different embedding generation — run 'gmax repair --rebuild'`,
@@ -1001,6 +1061,8 @@ export const doctor = new Command("doctor")
                     cachedPath,
                     mc.get(cachedPath),
                     vectorPaths.has(cachedPath),
+                    // An in-place migration is reported under Embedding, not here.
+                    null,
                   );
                   if (reconciliation.action === "reprocess") pending++;
                   else if (reconciliation.action === "stamp") legacy++;

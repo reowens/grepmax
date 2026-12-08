@@ -30,6 +30,11 @@ export interface RepoStatus {
   };
   mcp: "client_catalog_required";
   cliHint: string | null;
+  /** Set while the daemon moves this repo to a new embedding generation. */
+  embeddingMigration?: {
+    filesDone: number | null;
+    filesLeft: number | null;
+  };
   /** The person chose not to index this repo (`gmax decline`). */
   declined: boolean;
   /** `houseRules: true` in the global config selects the stricter text. */

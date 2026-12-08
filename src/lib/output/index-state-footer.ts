@@ -39,6 +39,8 @@ export interface IndexState {
   lastReconciledAt?: number;
   overflowCount?: number;
   catchupMs?: number;
+  /** Files on the new embedding generation and files still on the old one. */
+  migration?: { filesDone: number; filesLeft: number };
   /** Optional bounded evidence; scan coverage does not imply ingestion drained. */
   watcherRecovery?: WatcherRecoveryState;
 }
@@ -100,6 +102,13 @@ export function formatIndexStateFooter(
       return `[index: verifying ~${n} files · coverage not yet verified]`;
     }
     return `Index verifying ${n} file${n === 1 ? "" : "s"} — coverage is not yet verified.`;
+  }
+
+  if (state.migration && state.migration.filesLeft > 0) {
+    const { filesDone, filesLeft } = state.migration;
+    return opts.agent
+      ? `[index: migrating embeddings · ${filesDone} files done · ${filesLeft} left · results may be incomplete — retry for full coverage]`
+      : `⚠️  Index moving to a new embedding generation (${filesDone} files done, ${filesLeft} left) — results may be incomplete.`;
   }
 
   const count =

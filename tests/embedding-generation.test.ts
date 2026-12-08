@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { MODEL_IDS, MODEL_TIERS } from "../src/config";
+import { CONFIG, MODEL_IDS, MODEL_TIERS } from "../src/config";
 import {
+  canMigrateInPlace,
   compareEmbeddingGeneration,
   computeEmbeddingFingerprint,
+  embeddingGenerationMark,
   isOnnxFallbackCompatible,
   parseEmbeddingGeneration,
   resolveEmbeddingGeneration,
@@ -182,5 +184,154 @@ describe("computeEmbeddingFingerprint", () => {
     expect(computeEmbeddingFingerprint({ ...base, [field]: value })).not.toBe(
       computeEmbeddingFingerprint(base),
     );
+  });
+});
+
+describe("in-place migration rule", () => {
+  const configured = resolveEmbeddingGeneration({ modelTier: "small" });
+  const persisted = (
+    overrides: Partial<{
+      tier: string;
+      vectorDim: number;
+      onnxModel: string;
+      mlxModel: string;
+      colbertModel: string;
+      onnxProfile: string | undefined;
+      chunkerVersion: number | undefined;
+    }> = {},
+  ) => {
+    const identity = {
+      tier: overrides.tier ?? configured.tier,
+      vectorDim: overrides.vectorDim ?? configured.vectorDim,
+      onnxModel: overrides.onnxModel ?? configured.onnxModel,
+      mlxModel: overrides.mlxModel ?? configured.mlxModel,
+      colbertModel: overrides.colbertModel ?? configured.colbertModel,
+      ...("onnxProfile" in overrides
+        ? overrides.onnxProfile === undefined
+          ? {}
+          : { onnxProfile: overrides.onnxProfile }
+        : { onnxProfile: configured.onnxProfile }),
+    };
+    return {
+      modelTier: identity.tier,
+      vectorDim: identity.vectorDim,
+      embedModel: identity.onnxModel,
+      mlxModel: identity.mlxModel,
+      colbertModel: identity.colbertModel,
+      ...(identity.onnxProfile === undefined
+        ? {}
+        : { onnxProfile: identity.onnxProfile }),
+      embeddingFingerprint: computeEmbeddingFingerprint(identity),
+      ...("chunkerVersion" in overrides
+        ? overrides.chunkerVersion === undefined
+          ? {}
+          : { chunkerVersion: overrides.chunkerVersion }
+        : { chunkerVersion: CONFIG.CHUNKER_VERSION }),
+    };
+  };
+
+  it("reads the configured identity at the current chunker as current", () => {
+    expect(compareEmbeddingGeneration(persisted(), configured).state).toBe(
+      "current",
+    );
+  });
+
+  it("migrates a profile-only change", () => {
+    const previousProfile = "dense=model_quantized.onnx;colbert=1-per-call";
+    expect(
+      compareEmbeddingGeneration(
+        persisted({ onnxProfile: previousProfile }),
+        configured,
+      ).state,
+    ).toBe("migrating");
+    expect(
+      compareEmbeddingGeneration(
+        persisted({ onnxProfile: undefined }),
+        configured,
+      ).state,
+    ).toBe("migrating");
+  });
+
+  it("migrates a chunker-only change and ignores an unstamped chunker", () => {
+    expect(
+      compareEmbeddingGeneration(
+        persisted({ chunkerVersion: CONFIG.CHUNKER_VERSION - 1 }),
+        configured,
+      ).state,
+    ).toBe("migrating");
+    expect(
+      compareEmbeddingGeneration(
+        persisted({ chunkerVersion: undefined }),
+        configured,
+      ).state,
+    ).toBe("current");
+    expect(
+      compareEmbeddingGeneration(
+        persisted({ chunkerVersion: 6 }),
+        configured,
+        6,
+      ).state,
+    ).toBe("current");
+  });
+
+  it.each([
+    ["tier and dimension", { tier: "standard", vectorDim: 768 }],
+    ["ONNX model", { onnxModel: "other/onnx" }],
+    ["MLX model", { mlxModel: "other/mlx" }],
+    ["ColBERT model", { colbertModel: "other/colbert" }],
+  ] as const)("keeps a %s change stale", (_label, change) => {
+    const identity = persisted({
+      ...change,
+      chunkerVersion: CONFIG.CHUNKER_VERSION - 1,
+    });
+    expect(compareEmbeddingGeneration(identity, configured).state).toBe(
+      "stale",
+    );
+  });
+
+  it("names the rule in one function", () => {
+    expect(canMigrateInPlace(configured, configured)).toBe(true);
+    expect(
+      canMigrateInPlace({ ...configured, onnxProfile: "x" }, configured),
+    ).toBe(true);
+    expect(
+      canMigrateInPlace({ ...configured, vectorDim: 768 }, configured),
+    ).toBe(false);
+  });
+
+  it("marks a file with the fingerprint and chunker version", () => {
+    expect(embeddingGenerationMark(configured, 7)).toBe(
+      `${configured.fingerprint}/chunker-7`,
+    );
+    expect(embeddingGenerationMark(configured)).toBe(
+      `${configured.fingerprint}/chunker-${CONFIG.CHUNKER_VERSION}`,
+    );
+  });
+
+  it("leaves the ONNX profile out of the gemma2 identity", () => {
+    const gemma = resolveEmbeddingGeneration({ modelTier: "gemma2" });
+    expect(gemma.onnxProfile).toBeUndefined();
+    const stampedWithProfile = {
+      tier: gemma.tier,
+      vectorDim: gemma.vectorDim,
+      onnxModel: gemma.onnxModel,
+      mlxModel: gemma.mlxModel,
+      colbertModel: gemma.colbertModel,
+      onnxProfile: "dense=model_quantized.onnx;colbert=1-per-call",
+    };
+    const comparison = compareEmbeddingGeneration(
+      {
+        modelTier: gemma.tier,
+        vectorDim: gemma.vectorDim,
+        embedModel: gemma.onnxModel,
+        mlxModel: gemma.mlxModel,
+        colbertModel: gemma.colbertModel,
+        onnxProfile: stampedWithProfile.onnxProfile,
+        embeddingFingerprint: computeEmbeddingFingerprint(stampedWithProfile),
+        chunkerVersion: CONFIG.CHUNKER_VERSION,
+      },
+      gemma,
+    );
+    expect(comparison.state).toBe("current");
   });
 });

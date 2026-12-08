@@ -270,7 +270,7 @@ it("commits targeted refresh work atomically and recovers it after reopening", a
   expect(await cache.getKeysWithPrefix(`${root}/`)).toEqual(paths);
   expect(cache.get(current)).toEqual(currentMeta);
   expect(cache.get(code)).toEqual(codeMeta);
-  expect(reconcileMetaEntry(retired, cache.get(retired), true)).toEqual({
+  expect(reconcileMetaEntry(retired, cache.get(retired), true, null)).toEqual({
     action: "reprocess",
     mustRewriteVectors: true,
   });
@@ -301,6 +301,7 @@ it("commits targeted refresh work atomically and recovers it after reopening", a
   expect(cache.get(retired)).toEqual({
     ...retiredMeta,
     docStatusRefresh: "indexed",
+    generation: expect.any(String),
   });
   const table = await db.ensureTable();
   const refreshed = await table
@@ -317,6 +318,7 @@ it("commits targeted refresh work atomically and recovers it after reopening", a
   expect(cache.get(retired)).toEqual({
     ...retiredMeta,
     docStatusRefresh: "indexed",
+    generation: expect.any(String),
   });
 });
 

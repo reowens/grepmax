@@ -60,11 +60,12 @@ describe("describeChunkerGap", () => {
     expect(describeChunkerGap(CONFIG.CHUNKER_VERSION)).toBeNull();
   });
 
-  it("flags an additive-only gap (v2 -> current) as additive", async () => {
+  it("lists only the missed versions of a gap (v2 -> current)", async () => {
     const { describeChunkerGap, CONFIG } = await import("../src/config");
     const gap = describeChunkerGap(2);
     expect(gap).not.toBeNull();
-    expect(gap?.severity).toBe("additive");
+    // v7 re-chunks Swift, Rust and Scala files, so the gap is breaking.
+    expect(gap?.severity).toBe("breaking");
     expect(gap?.fromVersion).toBe(2);
     expect(gap?.toVersion).toBe(CONFIG.CHUNKER_VERSION);
     expect(gap?.notes.join(" ")).toMatch(/type-position/);
@@ -114,15 +115,24 @@ describe("maybeWarnStaleChunker", () => {
     errSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
 
   it("warns on STDERR for a stale, indexed project", async () => {
-    writeRegistry([{ name: "foo", root: "/proj/foo", chunkerVersion: 2 }]);
+    writeRegistry([{ name: "foo", root: "/proj/foo" }]);
     const { maybeWarnStaleChunker } = await import(
       "../src/lib/utils/stale-hint"
     );
     maybeWarnStaleChunker("/proj/foo");
     const out = emitted();
     expect(out).toMatch(/foo/);
-    expect(out).toMatch(/v2/);
+    expect(out).toMatch(/v1/);
     expect(out).toMatch(/index --reset/);
+  });
+
+  it("stays silent for a stamped index behind the current chunker: it migrates in place", async () => {
+    writeRegistry([{ name: "foo", root: "/proj/foo", chunkerVersion: 2 }]);
+    const { maybeWarnStaleChunker } = await import(
+      "../src/lib/utils/stale-hint"
+    );
+    maybeWarnStaleChunker("/proj/foo");
+    expect(emitted()).toBe("");
   });
 
   it("stays silent for a current index", async () => {
@@ -143,7 +153,7 @@ describe("maybeWarnStaleChunker", () => {
 
   it("respects GMAX_NO_STALE_HINT=1", async () => {
     process.env.GMAX_NO_STALE_HINT = "1";
-    writeRegistry([{ name: "foo", root: "/proj/foo", chunkerVersion: 2 }]);
+    writeRegistry([{ name: "foo", root: "/proj/foo" }]);
     const { maybeWarnStaleChunker } = await import(
       "../src/lib/utils/stale-hint"
     );
@@ -152,7 +162,7 @@ describe("maybeWarnStaleChunker", () => {
   });
 
   it("emits at most once per process", async () => {
-    writeRegistry([{ name: "foo", root: "/proj/foo", chunkerVersion: 2 }]);
+    writeRegistry([{ name: "foo", root: "/proj/foo" }]);
     const { maybeWarnStaleChunker } = await import(
       "../src/lib/utils/stale-hint"
     );
@@ -162,9 +172,7 @@ describe("maybeWarnStaleChunker", () => {
   });
 
   it("stays silent for a pending project", async () => {
-    writeRegistry([
-      { name: "foo", root: "/proj/foo", chunkerVersion: 2, status: "pending" },
-    ]);
+    writeRegistry([{ name: "foo", root: "/proj/foo", status: "pending" }]);
     const { maybeWarnStaleChunker } = await import(
       "../src/lib/utils/stale-hint"
     );
@@ -173,7 +181,7 @@ describe("maybeWarnStaleChunker", () => {
   });
 
   it("stays silent for an unregistered root", async () => {
-    writeRegistry([{ name: "foo", root: "/proj/foo", chunkerVersion: 2 }]);
+    writeRegistry([{ name: "foo", root: "/proj/foo" }]);
     const { maybeWarnStaleChunker } = await import(
       "../src/lib/utils/stale-hint"
     );
@@ -182,15 +190,15 @@ describe("maybeWarnStaleChunker", () => {
   });
 
   it("renders a parseable TSV record in --agent mode", async () => {
-    writeRegistry([{ name: "foo", root: "/proj/foo", chunkerVersion: 2 }]);
+    writeRegistry([{ name: "foo", root: "/proj/foo" }]);
     const { maybeWarnStaleChunker } = await import(
       "../src/lib/utils/stale-hint"
     );
     maybeWarnStaleChunker("/proj/foo", { agent: true });
     const out = emitted();
     expect(out).toMatch(/^stale_chunker\t/);
-    expect(out).toMatch(/severity=additive/);
-    expect(out).toMatch(/indexed_v=2/);
+    expect(out).toMatch(/severity=breaking/);
+    expect(out).toMatch(/indexed_v=1/);
     expect(out).toMatch(/fix=gmax index --reset/);
   });
 });
@@ -419,7 +427,6 @@ describe("maybeWarnStaleEmbedding", () => {
       {
         name: "foo",
         root: "/proj/foo",
-        chunkerVersion: 2,
         modelTier: "small",
         vectorDim: 384,
       },
@@ -430,7 +437,7 @@ describe("maybeWarnStaleEmbedding", () => {
     maybeWarnStaleChunker("/proj/foo");
     maybeWarnStaleEmbedding("/proj/foo");
     const out = emitted();
-    expect(out).toMatch(/chunker v2/);
+    expect(out).toMatch(/chunker v1/);
     expect(out).toMatch(/embedding/);
   });
 });

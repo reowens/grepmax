@@ -3,6 +3,7 @@ import {
   compareEmbeddingGeneration,
   type EmbeddingGenerationConfig,
   type EmbeddingIdentityState,
+  embeddingGenerationMark,
   resolveEmbeddingGeneration,
 } from "./embedding-generation";
 import type { GlobalConfig } from "./index-config";
@@ -23,6 +24,24 @@ export function projectEmbeddingStatus(
   }
   const comparison = compareEmbeddingGeneration(project, configured);
   return { configured, ...comparison };
+}
+
+/**
+ * The generation mark every file of `project` must carry, or null when the
+ * project is not migrating in place (its files are all treated as current).
+ */
+export function migrationTarget(
+  project: ProjectEntry | undefined,
+  generation: Readonly<EmbeddingGenerationConfig> | null | undefined,
+): string | null {
+  if (!generation || project?.status !== "indexed") return null;
+  try {
+    return compareEmbeddingGeneration(project, generation).state === "migrating"
+      ? embeddingGenerationMark(generation)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function embeddingFingerprintLabel(fingerprint: string): string {

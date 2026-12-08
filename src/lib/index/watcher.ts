@@ -125,6 +125,7 @@ export async function startWatcher(
                 absolute,
                 opts.metaCache.get(absolute),
                 vectorPaths.has(absolute),
+                processor.migrationTarget(),
               );
               if (reconciliation.action === "stamp") {
                 opts.metaCache.put(absolute, reconciliation.entry);

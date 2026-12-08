@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectBatchProcessor } from "../src/lib/index/batch-processor";
+import { embeddingGenerationMark } from "../src/lib/index/embedding-generation";
 import { KeyedMutex } from "../src/lib/utils/keyed-mutex";
 import { OperationCoordinator } from "../src/lib/utils/operation-coordinator";
 import { EmbeddingBackendUnavailableError } from "../src/lib/workers/embedding-error";
@@ -1251,6 +1252,59 @@ describe("ProjectBatchProcessor", () => {
       [filePath],
       ["replacement"],
     );
+  });
+
+  it("re-embeds an old-generation file whole on a plain edit while migrating", async () => {
+    const stats = fs.statSync(filePath);
+    meta.set(filePath, {
+      hash: "hash",
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      hashVersion: 1,
+      hasVectors: true,
+    });
+    pool.processFile.mockResolvedValue({
+      ...makeWorkerResult(filePath),
+      vectors: [{ id: "replacement", path: filePath }],
+    });
+    const processor = makeProcessor();
+    vi.spyOn(processor, "migrationTarget").mockReturnValue("target-mark");
+    const loadStoredRows = vi.spyOn(processor as any, "loadStoredRows");
+
+    processor.handleFileEvent("change", filePath);
+    await processReadyBatch(processor);
+
+    expect(loadStoredRows).not.toHaveBeenCalled();
+    expect(pool.processFile).toHaveBeenCalledOnce();
+    expect(pool.processFile.mock.calls[0][0]).not.toHaveProperty(
+      "reusableKeys",
+    );
+    expect(vectorDb.deletePathsExcludingIds).toHaveBeenCalledWith(
+      [filePath],
+      ["replacement"],
+    );
+    expect(meta.get(filePath)).toMatchObject({
+      generation: embeddingGenerationMark(pool.generation),
+    });
+  });
+
+  it("keeps the cache hit for a file already on the target generation", async () => {
+    const stats = fs.statSync(filePath);
+    meta.set(filePath, {
+      hash: "hash",
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      hashVersion: 1,
+      hasVectors: true,
+      generation: "target-mark",
+    });
+    const processor = makeProcessor();
+    vi.spyOn(processor, "migrationTarget").mockReturnValue("target-mark");
+
+    processor.handleFileEvent("change", filePath);
+    await processReadyBatch(processor);
+
+    expect(pool.processFile).not.toHaveBeenCalled();
   });
 
   it("preserves a newer forced repair event while an older one is in flight", async () => {

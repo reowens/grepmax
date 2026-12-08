@@ -56,6 +56,14 @@ export function writeDone(
   conn.end();
 }
 
+/** Present only while a project migrates, so a settled daemon's ping is unchanged. */
+function embeddingMigrationsField(daemon: Daemon): {
+  embeddingMigrations?: ReturnType<Daemon["embeddingMigrationStatus"]>;
+} {
+  const migrations = daemon.embeddingMigrationStatus?.() ?? [];
+  return migrations.length > 0 ? { embeddingMigrations: migrations } : {};
+}
+
 function errorResponse(err: unknown): DaemonResponse {
   if (
     err instanceof DaemonPausedError ||
@@ -145,6 +153,7 @@ export async function handleCommand(
           service: daemon.serviceStatus?.(),
           resourceGeneration: daemon.resourceGenerationId(),
           rebuildPending: daemon.hasUnfinishedRebuild(),
+          ...embeddingMigrationsField(daemon),
           capabilities: {
             exclusiveGenerationRebuild: EXCLUSIVE_GENERATION_REBUILD_PROTOCOL,
             readVerbs: READ_VERBS_PROTOCOL,

@@ -22,8 +22,10 @@ import {
 import {
   compareEmbeddingGeneration,
   type EmbeddingGenerationConfig,
+  embeddingGenerationMark,
   resolveEmbeddingGeneration,
 } from "./embedding-generation";
+import { migrationTarget } from "./embedding-status";
 import { ProjectFilePolicy } from "./file-policy";
 import { readGlobalConfig } from "./index-config";
 import { writeRows } from "./kept-rows";
@@ -143,6 +145,9 @@ export async function initialSync(
       "project embedding generation is stale; run gmax repair --rebuild to rebuild the whole corpus",
     );
   }
+  // A project migrating in place re-embeds every file not yet on this mark.
+  const target = migrationTarget(existingProject, generation);
+  const mark = embeddingGenerationMark(generation);
   // Path prefix for scoping — all absolute paths for this project start with this
   const rootPrefix = resolvedRoot.endsWith("/")
     ? resolvedRoot
@@ -211,6 +216,7 @@ export async function initialSync(
           key,
           mc.get(key),
           vectorPaths.has(key),
+          target,
         );
         if (reconciliation.action === "stamp") {
           mc.put(key, reconciliation.entry);
@@ -570,6 +576,7 @@ export async function initialSync(
             size: result.size,
             hashVersion: CURRENT_META_HASH_VERSION,
             hasVectors: result.vectors.length > 0,
+            generation: mark,
           };
 
           if (result.shouldDelete) {

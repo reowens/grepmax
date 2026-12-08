@@ -60,6 +60,8 @@ export interface WatcherManagerDeps {
   getShuttingDown: () => boolean;
   /** Reset the daemon's idle timer. */
   touchActivity: () => void;
+  /** A batch or catchup scan for the root settled. */
+  onWorkSettled?: (root: string) => void;
   /** Drop a project's cached Searcher (daemon owns the searchers map). */
   evictSearcher: (root: string) => void;
   runProjectOperation?: <T>(
@@ -207,6 +209,7 @@ export class WatcherManager {
           }
         },
         onBatchSettled: () => {
+          this.deps.onWorkSettled?.(root);
           registerWatcher({
             pid: process.pid,
             projectRoot: root,
@@ -750,6 +753,9 @@ export class WatcherManager {
       let queued = 0;
       let skipped = 0;
       let debugSamples = 0;
+      // Files from another embedding generation are re-embedded through this
+      // same catchup path, behind live edits (batch-processor WORK_PRIORITY).
+      const target = processor.migrationTarget();
       const result = await reconcileProject({
         root,
         policy: processor.filePolicy,
@@ -783,6 +789,7 @@ export class WatcherManager {
               absPath,
               cached,
               vectorPaths.has(absPath),
+              target,
             );
             if (reconciliation.action === "stamp") {
               cached = reconciliation.entry;
@@ -934,6 +941,7 @@ export class WatcherManager {
           this.overflowPendingRoots.delete(root);
       }
       outcome = complete ? "complete" : "incomplete";
+      this.deps.onWorkSettled?.(root);
       return complete;
     } finally {
       tracker.finishScan(scan, signal.aborted ? "aborted" : outcome);
