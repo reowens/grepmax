@@ -11,7 +11,7 @@ import {
 import { StoreLease, StoreLeaseTimeoutError } from "./store-lease";
 
 const TABLE_NAME = "chunks";
-const INDEXES = ["content_idx", "path_idx"];
+const INDEXES = ["content_idx", "path_idx", "id_idx"];
 // Bounded reclamation skips any fragment over 32 MiB or 32,768 live rows, so
 // every output fragment must stay under both for later deletions to be merged.
 export const MAX_FRAGMENT_BYTES = 32 * 1024 * 1024;
@@ -223,7 +223,7 @@ async function rewrite(
       .filter((name) => !INDEXES.includes(name));
     if (unknown.length > 0)
       throw new Error(
-        `Compaction rebuilds only ${INDEXES.join(" and ")}; found ${unknown.join(", ")}`,
+        `Compaction rebuilds only ${INDEXES.join(", ")}; found ${unknown.join(", ")}`,
       );
     const before = await shape(head, tableDir);
     if (before.rows === 0) throw new Error("Table has no live rows to keep");
@@ -289,6 +289,11 @@ async function rewrite(
       await head.createIndex("path", {
         config: lancedb.Index.btree(),
         name: "path_idx",
+        replace: true,
+      });
+      await head.createIndex("id", {
+        config: lancedb.Index.btree(),
+        name: "id_idx",
         replace: true,
       });
       const indexMs = Date.now() - indexStarted;

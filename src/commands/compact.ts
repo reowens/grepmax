@@ -18,7 +18,7 @@ export const compact = new Command("compact")
   )
   .addHelpText(
     "after",
-    "\nRun it on a copy of the store, never on a store a daemon serves: it refuses a store whose lease another process holds, and a disk without the table's size plus the disk floor free. The live rows are rewritten into fragments of at most 8,192 rows and 32 MiB, content_idx and path_idx are rebuilt over every row, and every row is compared with the source version before it reports. A failed check restores the source version as head. Old versions stay for the daemon's version cleanup. Automatic maintenance never runs this.",
+    "\nRun it on a copy of the store, never on a store a daemon serves: it refuses a store whose lease another process holds, and a disk without the table's size plus the disk floor free. The live rows are rewritten into fragments of at most 8,192 rows and 32 MiB, content_idx, path_idx and id_idx are rebuilt over every row, and every row is compared with the source version before it reports. A failed check restores the source version as head. Old versions stay for the daemon's version cleanup. Automatic maintenance never runs this.",
   )
   .action(
     async (store: string, opts: { once?: boolean; targetMib: number }) => {

@@ -13,6 +13,7 @@ const sdk: typeof SDK = require(
 export const connect = sdk.connect;
 export const Index = sdk.Index;
 export const Session = sdk.Session;
+export const makeArrowTable = sdk.makeArrowTable;
 export type Connection = SDK.Connection;
 export type Table = SDK.Table;
 export type Session = SDK.Session;

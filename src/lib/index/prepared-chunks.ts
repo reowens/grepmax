@@ -89,8 +89,6 @@ export function prepareChunks(
   for (let i = 0; i < texts.length; i++) {
     const chunk = chunks[i];
     const { content, displayText } = texts[i];
-    const prev = texts[i - 1]?.displayText;
-    const next = texts[i + 1]?.displayText;
 
     prepared.push({
       id: uuidv4(),
@@ -98,8 +96,9 @@ export function prepareChunks(
       hash,
       content: content, // Now minimal
       display_text: displayText, // Now rich
-      context_prev: typeof prev === "string" ? prev : undefined,
-      context_next: typeof next === "string" ? next : undefined,
+      // Nothing reads the neighbours' text; the columns stay for older readers.
+      context_prev: "",
+      context_next: "",
       start_line: chunk.startLine,
       end_line: chunk.endLine,
       chunk_index: chunk.chunkIndex,

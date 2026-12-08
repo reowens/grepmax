@@ -139,7 +139,11 @@ describe("gmax compact --once", () => {
     expect(afterStats.fragmentStats.numFragments).toBe(report.fragmentsWritten);
     expect(report.fragmentsWritten).toBeGreaterThan(1);
     expect(report.fragmentsWritten).toBeLessThan(20);
-    expect(report.after.unindexedRows).toEqual({ content_idx: 0, path_idx: 0 });
+    expect(report.after.unindexedRows).toEqual({
+      content_idx: 0,
+      path_idx: 0,
+      id_idx: 0,
+    });
     expect((await after.indexStats("content_idx"))!.numIndexedRows).toBe(
       before.size,
     );

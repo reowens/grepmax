@@ -4,7 +4,14 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectBatchProcessor } from "../src/lib/index/batch-processor";
 import { embeddingReuseKey } from "../src/lib/index/embedding-reuse";
-import { keepStoredRows, keptRowKey } from "../src/lib/index/kept-rows";
+import {
+  keepStoredRows,
+  keptRowKey,
+  type RowWriter,
+  rowPosition,
+  writeRows,
+} from "../src/lib/index/kept-rows";
+import { prepareChunks } from "../src/lib/index/prepared-chunks";
 import type { VectorRecord } from "../src/lib/store/types";
 import { VectorDB } from "../src/lib/store/vector-db";
 import { computeContentHash } from "../src/lib/utils/file-utils";
@@ -72,35 +79,208 @@ function fakeWorker(input: { path: string; reusableKeys?: string[] }) {
 }
 
 describe("keepStoredRows", () => {
-  const record = (id: string): VectorRecord => ({
+  const record = (
+    id: string,
+    content = "same",
+    start_line = 1,
+    chunk_index = 0,
+  ): VectorRecord => ({
     id,
     path: "/repo/a.ts",
     hash: "new",
-    content: "same",
-    start_line: 1,
-    end_line: 2,
+    content,
+    start_line,
+    end_line: start_line + 1,
+    chunk_index,
     vector: [],
     colbert: [],
     colbert_scale: 1,
   });
+  const storedRow = (id: string, row: VectorRecord) => ({
+    id,
+    key: keptRowKey(row),
+    position: rowPosition(row),
+  });
 
   it("matches one stored row per record, so extra copies are left to delete", () => {
-    const key = keptRowKey(record("x"));
-    const stored = ["s1", "s2", "s3"].map((id) => ({ id, key }));
+    const stored = ["s1", "s2", "s3"].map((id) => storedRow(id, record("x")));
 
-    const write = keepStoredRows([record("n1"), record("n2")], [0, 1], stored);
+    const write = keepStoredRows(
+      [record("n1"), record("n2", "same", 1, 1)],
+      [0, 1],
+      stored,
+    );
 
     expect(write.records).toEqual([]);
-    expect(write.keptIds).toHaveLength(2);
-    expect(new Set(write.keptIds).size).toBe(2);
+    expect(write.keptIds).toHaveLength(1);
+    expect(write.patches).toHaveLength(1);
+    expect(new Set([...write.keptIds, write.patches[0].id]).size).toBe(2);
   });
 
   it("keeps nothing for a record whose embedding was not reused", () => {
-    const stored = [{ id: "s1", key: keptRowKey(record("x")) }];
+    const stored = [storedRow("s1", record("x"))];
 
     const write = keepStoredRows([record("n1")], [], stored);
 
-    expect(write).toEqual({ records: [record("n1")], keptIds: [] });
+    expect(write).toEqual({
+      records: [record("n1")],
+      keptIds: [],
+      patches: [],
+    });
+  });
+
+  it("keeps a row whose lines moved and patches its position", () => {
+    const stored = [storedRow("s1", record("x", "body", 4, 1))];
+    const moved = record("n1", "body", 9, 3);
+
+    const write = keepStoredRows([moved], [0], stored);
+
+    expect(write.records).toEqual([]);
+    expect(write.keptIds).toEqual([]);
+    expect(write.patches).toEqual([{ id: "s1", record: moved }]);
+  });
+
+  it("keeps a row at the same position with no patch", () => {
+    const stored = [storedRow("s1", record("x", "body", 4, 1))];
+
+    const write = keepStoredRows([record("n1", "body", 4, 1)], [0], stored);
+
+    expect(write).toEqual({ records: [], keptIds: ["s1"], patches: [] });
+  });
+
+  it("rewrites a row whose content changed", () => {
+    const stored = [storedRow("s1", record("x", "body", 4, 1))];
+    const changed = { ...record("n1", "body", 4, 1), defined_symbols: ["f"] };
+
+    const write = keepStoredRows([changed], [0], stored);
+
+    expect(write).toEqual({ records: [changed], keptIds: [], patches: [] });
+  });
+
+  it("pairs identical chunks in order, so each stored row keeps the nearest copy", () => {
+    // Stored copies at chunks 1 and 3, read back in any order; a chunk is
+    // added at the top, so both move down by one.
+    const stored = [
+      storedRow("second", record("x", "dup", 30, 3)),
+      storedRow("first", record("x", "dup", 10, 1)),
+    ];
+    const records = [
+      record("top", "new", 1, 0),
+      record("n1", "dup", 12, 2),
+      record("n2", "dup", 32, 4),
+    ];
+
+    const write = keepStoredRows(records, [1, 2], stored);
+
+    expect(write.records).toEqual([records[0]]);
+    expect(write.patches.map((p) => [p.id, p.record.id])).toEqual([
+      ["first", "n1"],
+      ["second", "n2"],
+    ]);
+  });
+});
+
+describe("writeRows", () => {
+  const moved: VectorRecord = {
+    id: "new-id",
+    path: "/repo/a.ts",
+    hash: "h",
+    content: "body",
+    start_line: 9,
+    end_line: 10,
+    chunk_index: 3,
+    vector: [],
+    colbert: [],
+    colbert_scale: 1,
+  };
+  const writer = (patch?: boolean) => {
+    const calls: string[] = [];
+    const db: RowWriter = {
+      insertBatch: vi.fn(async () => {
+        calls.push("insert");
+      }),
+      deletePaths: vi.fn(async () => {
+        calls.push("delete");
+      }),
+      deletePathsExcludingIds: vi.fn(async () => {
+        calls.push("delete");
+      }),
+      ...(patch === undefined
+        ? {}
+        : {
+            patchRowPositions: vi.fn(async () => {
+              calls.push("patch");
+              return patch;
+            }),
+          }),
+    };
+    return { db, calls };
+  };
+
+  it("patches, then inserts, then deletes, keeping the patched row", async () => {
+    const { db, calls } = writer(true);
+    const fresh = { ...moved, id: "fresh", content: "other" };
+
+    await writeRows(
+      db,
+      {
+        records: [fresh],
+        keptIds: ["kept"],
+        patches: [{ id: "stored", record: moved }],
+      },
+      ["/repo/a.ts"],
+    );
+
+    expect(calls).toEqual(["patch", "insert", "delete"]);
+    expect(db.patchRowPositions).toHaveBeenCalledWith([
+      { id: "stored", start_line: 9, end_line: 10, chunk_index: 3 },
+    ]);
+    expect(db.insertBatch).toHaveBeenCalledWith([fresh]);
+    expect(db.deletePathsExcludingIds).toHaveBeenCalledWith(
+      ["/repo/a.ts"],
+      ["fresh", "kept", "stored"],
+    );
+  });
+
+  it.each([
+    ["the store has no id index", false],
+    ["the writer cannot patch", undefined],
+  ])("writes a moved row anew when %s", async (_label, patch) => {
+    const { db } = writer(patch);
+
+    await writeRows(
+      db,
+      { records: [], keptIds: [], patches: [{ id: "stored", record: moved }] },
+      ["/repo/a.ts"],
+    );
+
+    expect(db.insertBatch).toHaveBeenCalledWith([moved]);
+    expect(db.deletePathsExcludingIds).toHaveBeenCalledWith(
+      ["/repo/a.ts"],
+      ["new-id"],
+    );
+  });
+});
+
+describe("neighbour text", () => {
+  it("is empty on every prepared row", () => {
+    const rows = prepareChunks("/repo/a.ts", "h", [
+      { content: "one", context: [], startLine: 0, endLine: 0, chunkIndex: 0 },
+      { content: "two", context: [], startLine: 2, endLine: 2, chunkIndex: 1 },
+      {
+        content: "three",
+        context: [],
+        startLine: 4,
+        endLine: 4,
+        chunkIndex: 2,
+      },
+    ] as any);
+
+    expect(rows.map((r) => [r.context_prev, r.context_next])).toEqual([
+      ["", ""],
+      ["", ""],
+      ["", ""],
+    ]);
   });
 });
 
@@ -214,9 +394,9 @@ describe("kept rows across a file edit", () => {
     expect(after.slice(0, 2).map((r) => r.id)).toEqual(
       before.slice(0, 2).map((r) => r.id),
     );
-    // "three" is rewritten because its next neighbour's text changed.
-    expect(after.slice(2).map((r) => r.id)).not.toContain(before[2].id);
-    expect(insert.mock.calls.flat(1).flat()).toHaveLength(2);
+    expect(after[2].id).toBe(before[2].id);
+    expect(after[3].id).not.toBe(before[3].id);
+    expect(insert.mock.calls.flat(1).flat()).toHaveLength(1);
     expect(after).toHaveLength(4);
   });
 
@@ -234,7 +414,7 @@ describe("kept rows across a file edit", () => {
     expect(meta.get(file).hash).toBe(before[0].hash);
   });
 
-  it("a line added at the top rewrites the rows below with their new lines", async () => {
+  it("without an id index, a line added at the top rewrites the rows below", async () => {
     await pass("one\n\ntwo\n\nthree\n");
     const before = await rows();
 
@@ -249,6 +429,48 @@ describe("kept rows across a file edit", () => {
     ]);
     const old = new Set(before.map((r) => r.id));
     expect(after.filter((r) => old.has(r.id))).toEqual([]);
+  });
+
+  it("with an id index, a line added at the top keeps the rows below and patches their lines", async () => {
+    db.markIndexOwner();
+    await pass("one\n\ntwo\n\nthree\n");
+    // The owner's index check after a write, then one more for a check that
+    // ran before the rows landed.
+    await (db as any).maintenancePromise;
+    await db.ensureIdIndex();
+    const table = await db.ensureTable();
+    expect((await table.listIndices()).map((i) => i.name)).toContain("id_idx");
+    const before = await rows();
+    const insert = vi.spyOn(db, "insertBatch");
+    const patch = vi.spyOn(db, "patchRowPositions");
+
+    await pass("// header\n\none\n\ntwo\n\nthree\n");
+    const after = await rows();
+
+    expect(after.map((r) => [r.text, r.start, r.end])).toEqual([
+      ["// header", 0, 0],
+      ["one", 2, 2],
+      ["two", 4, 4],
+      ["three", 6, 6],
+    ]);
+    expect(after.slice(1).map((r) => r.id)).toEqual(before.map((r) => r.id));
+    expect(patch).toHaveBeenCalledOnce();
+    expect(patch.mock.calls[0][0]).toHaveLength(3);
+    expect(insert.mock.calls.flat(1).flat()).toHaveLength(1);
+    const stored = await (await db.ensureTable())
+      .query()
+      .select(["content", "chunk_index", "context_prev", "context_next"])
+      .toArray();
+    expect(
+      stored
+        .map((r: any) => [r.chunk_index, r.context_prev, r.context_next])
+        .sort(),
+    ).toEqual([
+      [0, "", ""],
+      [1, "", ""],
+      [2, "", ""],
+      [3, "", ""],
+    ]);
   });
 
   it("clears the duplicates of an insert whose delete failed on the next pass", async () => {

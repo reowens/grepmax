@@ -5,19 +5,15 @@ import type { ReusableEmbedding } from "./embedding-reuse";
 /**
  * The columns a new row must equal for the stored row to stay in place. That is
  * every stored column except `id`, `hash` (the file revision the row was
- * written at), `display_text` (always stored empty), `summary` (attached later
- * by id, so a kept row keeps its own) and the embedding columns, which are a
- * function of `content` on the active generation.
+ * written at), `display_text`, `context_prev` and `context_next` (always
+ * stored empty), `summary` (attached later by id, so a kept row keeps its
+ * own), the embedding columns, which are a function of `content` on the active
+ * generation, and the position columns, which a kept row has patched in place.
  */
 export const KEPT_ROW_COLUMNS = [
   "path",
   "content",
-  "start_line",
-  "end_line",
-  "chunk_index",
   "is_anchor",
-  "context_prev",
-  "context_next",
   "chunk_type",
   "complexity",
   "is_exported",
@@ -33,7 +29,20 @@ export const KEPT_ROW_COLUMNS = [
   "doc_status",
 ] as const;
 
-export type StoredRow = { id: string; key: string };
+/** The columns a kept row has rewritten when its chunk moved in the file. */
+export const ROW_POSITION_COLUMNS = [
+  "start_line",
+  "end_line",
+  "chunk_index",
+] as const;
+
+export type RowPosition = {
+  start_line: number;
+  end_line: number;
+  chunk_index: number | null;
+};
+
+export type StoredRow = { id: string; key: string; position: RowPosition };
 
 /** One file's stored rows as read before it is rewritten. */
 export type StoredFileRows = {
@@ -42,12 +51,27 @@ export type StoredFileRows = {
   rows: StoredRow[];
 };
 
-export type RowWrite = { records: VectorRecord[]; keptIds: string[] };
+/** A kept row whose chunk moved: the stored row's id and the new record. */
+export type RowPatch = { id: string; record: VectorRecord };
+
+/**
+ * `records` are inserted. `keptIds` stay as stored. `patches` stay with new
+ * positions, or are written as new rows when the store cannot patch.
+ */
+export type RowWrite = {
+  records: VectorRecord[];
+  keptIds: string[];
+  patches: RowPatch[];
+};
 
 export interface RowWriter {
   insertBatch(records: VectorRecord[]): Promise<void>;
   deletePaths(paths: string[]): Promise<void>;
   deletePathsExcludingIds(paths: string[], excludeIds: string[]): Promise<void>;
+  /** Resolves false, having written nothing, when the store cannot patch. */
+  patchRowPositions?(
+    patches: Array<{ id: string } & RowPosition>,
+  ): Promise<boolean>;
 }
 
 const text = (value: unknown) => (value == null ? "" : String(value));
@@ -62,12 +86,7 @@ export function keptRowFields(row: Record<string, unknown>) {
   return {
     path: text(row.path),
     content: text(row.content),
-    start_line: Number(row.start_line),
-    end_line: Number(row.end_line),
-    chunk_index: row.chunk_index == null ? null : Number(row.chunk_index),
     is_anchor: row.is_anchor === true,
-    context_prev: text(row.context_prev),
-    context_next: text(row.context_next),
     chunk_type: text(row.chunk_type),
     complexity:
       typeof row.complexity === "number" ? Math.fround(row.complexity) : null,
@@ -91,49 +110,98 @@ export function keptRowKey(row: Record<string, unknown>): string {
     .digest("hex");
 }
 
+export function rowPosition(row: Record<string, unknown>): RowPosition {
+  return {
+    start_line: Number(row.start_line),
+    end_line: Number(row.end_line),
+    chunk_index: row.chunk_index == null ? null : Number(row.chunk_index),
+  };
+}
+
+const samePosition = (a: RowPosition, b: RowPosition) =>
+  a.start_line === b.start_line &&
+  a.end_line === b.end_line &&
+  a.chunk_index === b.chunk_index;
+
+const order = (p: RowPosition) => p.chunk_index ?? -1;
+
 /**
- * Split a file's new records into those to insert and the stored rows they
- * equal. Only records whose embedding was reused can be kept, so a kept row is
- * on the generation that reuse already requires. Each stored row matches at
- * most one record: 2 identical chunks keep 2 rows, and any further copy (left
- * by an insert whose delete never ran) is deleted with the file's other rows.
+ * Split a file's new records into those to insert, the stored rows they equal
+ * and the stored rows they equal at another position. Only records whose
+ * embedding was reused can be kept, so a kept row is on the generation that
+ * reuse already requires. Stored rows that share a key pair with records in
+ * order (ascending `chunk_index` against file order), so each keeps the
+ * nearest copy. Each stored row matches at most one record: 2 identical chunks
+ * keep 2 rows, and any further copy (left by an insert whose delete never ran)
+ * is deleted with the file's other rows.
  */
 export function keepStoredRows(
   records: VectorRecord[],
   reusedIndexes: number[],
   stored: StoredRow[] | undefined,
 ): RowWrite {
-  if (!stored?.length || !reusedIndexes.length) return { records, keptIds: [] };
-  const idsByKey = new Map<string, string[]>();
+  if (!stored?.length || !reusedIndexes.length)
+    return { records, keptIds: [], patches: [] };
+  const rowsByKey = new Map<string, StoredRow[]>();
   for (const row of stored) {
-    const ids = idsByKey.get(row.key);
-    if (ids) ids.push(row.id);
-    else idsByKey.set(row.key, [row.id]);
+    const rows = rowsByKey.get(row.key);
+    if (rows) rows.push(row);
+    else rowsByKey.set(row.key, [row]);
   }
+  for (const rows of rowsByKey.values())
+    rows.sort(
+      (a, b) =>
+        order(a.position) - order(b.position) ||
+        a.position.start_line - b.position.start_line,
+    );
   const reused = new Set(reusedIndexes);
-  const write: RowWrite = { records: [], keptIds: [] };
+  const write: RowWrite = { records: [], keptIds: [], patches: [] };
   records.forEach((record, index) => {
-    const id = reused.has(index)
-      ? idsByKey.get(keptRowKey(record))?.pop()
+    const row = reused.has(index)
+      ? rowsByKey.get(keptRowKey(record))?.shift()
       : undefined;
-    if (id) write.keptIds.push(id);
-    else write.records.push(record);
+    if (!row) write.records.push(record);
+    else if (samePosition(row.position, rowPosition(record)))
+      write.keptIds.push(row.id);
+    else write.patches.push({ id: row.id, record });
   });
   return write;
 }
 
 /**
- * Insert first, then delete every other row of `deletes`. Kept and inserted
- * ids are excluded from the delete, so a path with only kept rows keeps them.
- * `deletes` may be resolved after the insert, for callers that recheck paths.
+ * Patch, then insert, then delete every other row of `deletes`. The patch is
+ * its own commit because an insert in the same merge makes Lance rewrite whole
+ * rows. In this order a reader sees every row of a file at each step, never a
+ * file with rows missing: kept rows move first, new rows arrive, and only then
+ * do the replaced rows go. When the store cannot patch, the moved records are
+ * inserted as new rows and their stored rows deleted with the rest.
+ * Kept and inserted ids are excluded from the delete, so a path with only kept
+ * rows keeps them. `deletes` may be resolved after the insert, for callers
+ * that recheck paths.
  */
 export async function writeRows(
   db: RowWriter,
   rows: RowWrite,
   deletes: string[] | (() => Promise<string[]>),
 ): Promise<void> {
-  const keepIds = [...rows.records.map((r) => r.id), ...rows.keptIds];
-  if (rows.records.length > 0) await db.insertBatch(rows.records);
+  const patched =
+    rows.patches.length > 0 && db.patchRowPositions
+      ? await db.patchRowPositions(
+          rows.patches.map(({ id, record }) => ({
+            id,
+            ...rowPosition(record),
+          })),
+        )
+      : false;
+  const records = patched
+    ? rows.records
+    : [...rows.records, ...rows.patches.map((patch) => patch.record)];
+  const keepIds = [
+    ...records.map((r) => r.id),
+    ...rows.keptIds,
+    ...(patched ? rows.patches.map((patch) => patch.id) : []),
+  ];
+  if (records.length > 0) await db.insertBatch(records);
   const paths = typeof deletes === "function" ? await deletes() : deletes;
   if (paths.length === 0) return;
   if (keepIds.length > 0) await db.deletePathsExcludingIds(paths, keepIds);

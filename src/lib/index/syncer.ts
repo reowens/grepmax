@@ -70,7 +70,11 @@ async function flushBatch(
   //    (excluding the just-inserted ids). Deleting first would leave a file
   //    unsearchable if the insert then fails — the old, still-valid chunks would
   //    already be gone. A full sync reads no stored rows, so it keeps none.
-  await writeRows(db, { records: vectors, keptIds: [] }, pendingDeletes);
+  await writeRows(
+    db,
+    { records: vectors, keptIds: [], patches: [] },
+    pendingDeletes,
+  );
 
   // 2. Update MetaCache only after VectorDB write succeeds
   for (const [p, entry] of pendingMeta.entries()) {

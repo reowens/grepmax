@@ -69,16 +69,22 @@ describe("VectorDB ANN index creation", () => {
     vi.spyOn(db as any, "ensureTableUnsafe").mockResolvedValue(table);
   }
 
-  it("builds only the exact path index when ANN is disabled", async () => {
+  it("builds only the exact path and id indexes when ANN is disabled", async () => {
     process.env.GMAX_ANN = "0";
     const table = fakeTable();
     inject(table);
 
     expect(await db.createVectorIndex()).toBe(true);
-    expect(table.createIndex).toHaveBeenCalledOnce();
-    expect(table.createIndex).toHaveBeenCalledWith(
+    expect(table.createIndex).toHaveBeenCalledTimes(2);
+    expect(table.createIndex).toHaveBeenNthCalledWith(
+      1,
       "path",
       expect.objectContaining({ name: "path_idx", replace: true }),
+    );
+    expect(table.createIndex).toHaveBeenNthCalledWith(
+      2,
+      "id",
+      expect.objectContaining({ name: "id_idx", replace: true }),
     );
   });
 
@@ -103,6 +109,20 @@ describe("VectorDB ANN index creation", () => {
       expect(table.createIndex).toHaveBeenCalledWith(
         "path",
         expect.objectContaining({ name: "path_idx", replace: true }),
+      );
+    });
+
+    it("builds a missing id btree for the owner", async () => {
+      db.markIndexOwner();
+      const table = fakeTable({
+        indices: [{ name: "path_idx", columns: ["path"], indexType: "BTREE" }],
+      });
+      injectExisting(table);
+      expect(await db.ensureIdIndex()).toBe("built");
+      expect(table.createIndex).toHaveBeenCalledOnce();
+      expect(table.createIndex).toHaveBeenCalledWith(
+        "id",
+        expect.objectContaining({ name: "id_idx", replace: true }),
       );
     });
 
@@ -158,12 +178,12 @@ describe("VectorDB ANN index creation", () => {
     expect(table.createIndex).not.toHaveBeenCalled();
   });
 
-  it("builds IVF_FLAT and path btree indexes", async () => {
+  it("builds IVF_FLAT, path and id btree indexes", async () => {
     const table = fakeTable();
     inject(table);
 
     expect(await db.createVectorIndex()).toBe(true);
-    expect(table.createIndex).toHaveBeenCalledTimes(2);
+    expect(table.createIndex).toHaveBeenCalledTimes(3);
     expect(table.createIndex).toHaveBeenNthCalledWith(
       1,
       "vector",
@@ -174,13 +194,19 @@ describe("VectorDB ANN index creation", () => {
       "path",
       expect.objectContaining({ name: "path_idx", replace: true }),
     );
+    expect(table.createIndex).toHaveBeenNthCalledWith(
+      3,
+      "id",
+      expect.objectContaining({ name: "id_idx", replace: true }),
+    );
   });
 
-  it("is idempotent for a fresh l2 index and path index", async () => {
+  it("is idempotent for a fresh l2 index, path index and id index", async () => {
     const table = fakeTable({
       indices: [
         { name: "vector_idx", columns: ["vector"], indexType: "IVF_FLAT" },
         { name: "path_idx", columns: ["path"], indexType: "BTREE" },
+        { name: "id_idx", columns: ["id"], indexType: "BTREE" },
       ],
       stats: {
         numIndexedRows: 100_000,
@@ -203,6 +229,7 @@ describe("VectorDB ANN index creation", () => {
       indices: [
         { name: "vector_idx", columns: ["vector"], indexType: "IVF_FLAT" },
         { name: "path_idx", columns: ["path"], indexType: "BTREE" },
+        { name: "id_idx", columns: ["id"], indexType: "BTREE" },
       ],
       stats: {
         numIndexedRows: 100_000,
@@ -233,7 +260,7 @@ describe("VectorDB ANN index creation", () => {
     await vi.advanceTimersByTimeAsync(1_000);
 
     await expect(building).resolves.toBe(true);
-    expect(table.createIndex).toHaveBeenCalledTimes(3);
+    expect(table.createIndex).toHaveBeenCalledTimes(4);
   });
 });
 

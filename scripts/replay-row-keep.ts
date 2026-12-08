@@ -6,8 +6,9 @@
 //
 // Edits are walked back from `rev` (default HEAD), which the output names so a
 // second run can replay the same edits.
-// --build counts kept rows through the indexer's own keepStoredRows; without it
-// the script counts the same rule with its own multiset match.
+// --build counts kept rows through the indexer's own keepStoredRows, a kept row
+// whose position moved (patched in place) included, and prints how many needed
+// that patch; without it the script counts the same rule with its own multiset match.
 // --per-commit N takes at most N files from 1 commit, so a sweep commit does not fill the sample.
 // --hunks applies each file's diff 1 hunk at a time and replays each step as its own edit: a commit
 // bundles many saves, and the indexer sees each save.
@@ -20,6 +21,7 @@ import {
   keepStoredRows,
   keptRowFields,
   keptRowKey,
+  rowPosition,
 } from "../src/lib/index/kept-rows";
 import { chunkSource, prepareChunks } from "../src/lib/index/prepared-chunks";
 import { Skeletonizer } from "../src/lib/skeleton";
@@ -192,7 +194,7 @@ async function main() {
     return JSON.stringify(f);
   };
 
-  type FileResult = { ext: string; after: number; kept: number; loose: number };
+  type FileResult = { ext: string; after: number; kept: number; patched: number; loose: number };
   const files: FileResult[] = [];
   const reasons = {
     position: 0,
@@ -262,19 +264,22 @@ async function main() {
     const cause = causeOf(ext);
 
     let kept: number;
+    let patched = 0;
     const keptAfter = new Set<number>();
     if (useBuild) {
       // The worker reuses an embedding exactly when the content matches.
       const stored = before.rows.map((row, i) => ({
         id: String(i),
         key: keptRowKey(row),
+        position: rowPosition(row),
       }));
       const reusable = new Set(before.rows.map((r) => embeddingReuseKey(r.content)));
       const reused = after.rows.flatMap((r, i) =>
         reusable.has(embeddingReuseKey(r.content)) ? [i] : [],
       );
       const write = keepStoredRows(after.rows as VectorRecord[], reused, stored);
-      kept = write.keptIds.length;
+      kept = write.keptIds.length + write.patches.length;
+      patched = write.patches.length;
       const written = new Set(write.records);
       after.rows.forEach((r, i) => {
         if (!written.has(r as VectorRecord)) keptAfter.add(i);
@@ -314,8 +319,10 @@ async function main() {
         cause.ownText++;
         return;
       }
-      const a = keptRowFields(row) as Record<string, unknown>;
-      const b = keptRowFields(before.rows[j]) as Record<string, unknown>;
+      // Position and neighbours are not key columns, so read them from the rows.
+      const a = { ...keptRowFields(row), ...rowPosition(row), context_prev: row.context_prev ?? "", context_next: row.context_next ?? "" } as Record<string, unknown>;
+      const prior = before.rows[j];
+      const b = { ...keptRowFields(prior), ...rowPosition(prior), context_prev: prior.context_prev ?? "", context_next: prior.context_next ?? "" } as Record<string, unknown>;
       const differs = (cols: readonly string[]) =>
         cols.some((c) => JSON.stringify(a[c]) !== JSON.stringify(b[c]));
       const groups = {
@@ -339,6 +346,7 @@ async function main() {
       ext,
       after: after.rows.length,
       kept,
+      patched,
       loose,
     });
   }
@@ -355,8 +363,9 @@ async function main() {
   const totals = (fs: FileResult[]) => {
     const after = sum(fs.map((f) => f.after));
     const kept = sum(fs.map((f) => f.kept));
+    const patched = sum(fs.map((f) => f.patched));
     const loose = sum(fs.map((f) => f.loose));
-    return { after, kept, loose };
+    return { after, kept, patched, loose };
   };
 
   const t = totals(files);
@@ -371,7 +380,8 @@ async function main() {
   );
   console.log("");
   console.log(`rows after the edits:                     ${t.after}`);
-  console.log(`kept (equal except id, hash):             ${t.kept} (${pct(t.kept, t.after)})`);
+  console.log(`kept (equal except id, hash, position):   ${t.kept} (${pct(t.kept, t.after)})`);
+  if (useBuild) console.log(`  of which moved, position patched:       ${t.patched} (${pct(t.patched, t.after)})`);
   console.log(`keepable ignoring position and neighbours: ${t.loose} (${pct(t.loose, t.after)})`);
   console.log(`written:                                  ${notKept} (${pct(notKept, t.after)})`);
   console.log("");
@@ -391,13 +401,13 @@ async function main() {
     `  kept share: ${(100 * median(files.map((f) => (f.after ? f.kept / f.after : 0)))).toFixed(1)}%`,
   );
   console.log("");
-  console.log("by extension: files, rows after, kept, keepable ignoring position+neighbours, median written per file");
+  console.log("by extension: files, rows after, kept, keepable ignoring position+neighbours, median written per file, kept rows patched");
   const byExt = new Map<string, FileResult[]>();
   for (const f of files) byExt.set(f.ext, [...(byExt.get(f.ext) ?? []), f]);
   for (const [ext, fs] of [...byExt].sort((a, b) => b[1].length - a[1].length)) {
     const e = totals(fs);
     console.log(
-      `  ${ext.padEnd(10)} ${String(fs.length).padStart(4)} ${String(e.after).padStart(7)} ${String(e.kept).padStart(7)} ${pct(e.kept, e.after).padStart(6)} ${String(e.loose).padStart(7)} ${pct(e.loose, e.after).padStart(6)} ${String(median(fs.map((f) => f.after - f.kept))).padStart(6)}`,
+      `  ${ext.padEnd(10)} ${String(fs.length).padStart(4)} ${String(e.after).padStart(7)} ${String(e.kept).padStart(7)} ${pct(e.kept, e.after).padStart(6)} ${String(e.loose).padStart(7)} ${pct(e.loose, e.after).padStart(6)} ${String(median(fs.map((f) => f.after - f.kept))).padStart(6)} ${String(e.patched).padStart(7)}`,
     );
   }
   console.log("");
