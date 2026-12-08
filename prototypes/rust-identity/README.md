@@ -20,15 +20,25 @@ For each listed file:
    (CHUNKER_VERSION 6), `buildAnchorChunk`, `formatChunkText`, `chunkSource`
    and `prepareChunks`, with the defaults `insertBatch` stores. Text stays in
    UTF-16 code units and trees are parsed from UTF-16, as web-tree-sitter does,
-   so lengths, slices and line hashes follow JavaScript. Native grammars are the
-   crates published from the same releases as the WASM files gmax downloads
-   (`src/lib/core/languages.ts`); `--grammars` prints their fingerprints and a
+   so lengths, slices and line hashes follow JavaScript. All 17 grammars gmax
+   downloads are linked, each from the crate published from the same release
+   as its WASM file (`src/lib/core/languages.ts` names the release in each
+   URL). `--grammars` prints their fingerprints (ABI, node kind and field
+   counts, parse state count, a digest of every kind and field name) and a
    normal run compares them with the WASM files through gmax's own
-   web-tree-sitter (`node/grammar-info.cjs`).
+   web-tree-sitter (`node/grammar-info.cjs`). tree-sitter-kotlin 0.3.8 needs
+   tree-sitter below 0.23, so `grammars/kotlin` compiles that published crate's
+   own C sources (checked against its crates.io checksum) instead.
+   It also ports the skeletonizer (`src/lib/skeleton/`) for `file_skeleton`
+   and `markdownDocStatus` for `doc_status`.
 4. Compares every chunk with its stored row by `chunk_index`: count,
    `start_line`, `end_line`, `chunk_index`, `is_anchor`, `chunk_type`,
-   `content`, `complexity`, `is_exported`, the 4 symbol lists, `role` and
-   `parent_symbol`.
+   `content`, `complexity`, `is_exported`, the 4 symbol lists, `role`,
+   `parent_symbol`, `imports` and `exports` (gmax always stores `[]`),
+   `file_skeleton` (on the anchor row when the skeletonizer succeeds, else
+   `""`) and `doc_status` (when the store has the column). The report ends with
+   pass counts per file type and per column, and the first difference for each
+   failing file type.
 5. Tokenizes each chunk's embedding input (the stored `content` text) with the
    `tokenizers` crate from the tokenizer files in `~/.gmax/models`, and compares
    with gmax's own tokenization (`node/tokenize.cjs`, which calls the installed
@@ -63,6 +73,12 @@ control). `--find <copy>/chunks.lance '<SQL LIKE>'` lists stored paths as
 `single` (every row at the disk hash), `kept` or `differs`. `--chunks <file>...`
 prints each file's chunk spans and types (`start-end:type`, anchor left out)
 without a store.
+
+`--fresh <list> <report> <work dir> <tsx binary>` compares Rust with gmax's
+own chunking run fresh in one Node process from this repo's source
+(`node/prepare.ts`: `chunkSourceWithSkeleton`, `prepareChunks` and the
+`insertBatch` defaults), every column but token ids, with no store. Use it for
+grammars the store has no files for, and for columns a store copy lacks.
 
 ## P4-2: vectors (`--vectors`)
 
