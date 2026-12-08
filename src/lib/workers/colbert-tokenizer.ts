@@ -2,6 +2,7 @@ import {
   AutoTokenizer,
   type PreTrainedTokenizer,
 } from "@huggingface/transformers";
+import { matchHfWhitespace } from "./hf-whitespace";
 
 const QUERY_MARKER_TOKEN = "[Q] ";
 const DOC_MARKER_TOKEN = "[D] ";
@@ -22,6 +23,7 @@ export class ColBERTTokenizer {
 
   async init(modelPath: string) {
     this.tokenizer = await AutoTokenizer.from_pretrained(modelPath);
+    matchHfWhitespace(this.tokenizer);
 
     // Get special token IDs with fallbacks
     // We use the IDs we discovered in validation: [Q]=50368, [D]=50369

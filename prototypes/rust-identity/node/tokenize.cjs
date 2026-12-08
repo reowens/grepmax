@@ -48,6 +48,19 @@ async function main() {
     ),
   );
 
+  // GraniteModel.load gives the dense tokenizer the model's whitespace split
+  // (hf-whitespace.ts); installs from before that have no such file.
+  const hfWhitespace = path.join(
+    gmaxRoot,
+    "dist",
+    "lib",
+    "workers",
+    "hf-whitespace.js",
+  );
+  if (fs.existsSync(hfWhitespace)) {
+    require(hfWhitespace).matchHfWhitespace(dense);
+  }
+
   const out = fs.openSync(outPath, "w");
   fs.writeSync(
     out,
