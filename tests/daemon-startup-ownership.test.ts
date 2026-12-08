@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   resourceOpens: vi.fn(),
   allowResource: false,
   markIndexOwner: vi.fn(),
+  ensureGrammars: vi.fn(async () => {}),
 }));
 vi.mock("node:fs", async (original) => ({
   ...(await original<typeof import("node:fs")>()),
@@ -100,6 +101,10 @@ vi.mock("../src/lib/store/vector-db", () => ({
     abortLeaseWaits() {}
     async close() {}
   },
+}));
+vi.mock("../src/lib/index/grammar-loader", async (original) => ({
+  ...(await original<typeof import("../src/lib/index/grammar-loader")>()),
+  ensureGrammars: h.ensureGrammars,
 }));
 vi.mock("proper-lockfile", () => ({ default: { lock: h.lock } }));
 vi.mock("../src/lib/utils/process", () => ({ killProcess: h.kills }));
@@ -410,6 +415,7 @@ describe("startup never terminates processes discovered outside its ownership", 
     );
     await daemon.shutdown();
     expect(h.resourceOpens).toHaveBeenCalledOnce();
+    expect(h.ensureGrammars).toHaveBeenCalledOnce();
     expect(h.markIndexOwner).not.toHaveBeenCalled();
     expect(h.watchers).toEqual([watcher]);
     expect(h.unregister).not.toHaveBeenCalled();
