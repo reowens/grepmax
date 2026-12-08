@@ -148,7 +148,7 @@ export async function flushBatchToDb(
 ): Promise<void> {
   await writeRows(
     vectorDb,
-    { records: result.vectors, keptIds: [] },
+    { records: result.vectors, keptIds: [], patches: [] },
     result.deletes,
   );
 }

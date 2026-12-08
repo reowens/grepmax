@@ -32,7 +32,12 @@ import {
 } from "./cache-coherence";
 import type { ReusableEmbedding } from "./embedding-reuse";
 import { ProjectFilePolicy } from "./file-policy";
-import { keepStoredRows, type StoredFileRows, writeRows } from "./kept-rows";
+import {
+  keepStoredRows,
+  type RowPatch,
+  type StoredFileRows,
+  writeRows,
+} from "./kept-rows";
 import { computePathRetry } from "./watcher-batch";
 
 export interface BatchProcessorOptions {
@@ -620,6 +625,7 @@ export class ProjectBatchProcessor {
       const deletes: string[] = [];
       const vectors: VectorRecord[] = [];
       const keptIds: string[] = [];
+      const patches: RowPatch[] = [];
       const metaUpdates = new Map<string, MetaEntry>();
       const metaDeletes: string[] = [];
       const completed = new Set<string>();
@@ -707,6 +713,7 @@ export class ProjectBatchProcessor {
         const taken = {
           vectors: vectors.splice(0, vectors.length),
           keptIds: keptIds.splice(0, keptIds.length),
+          patches: patches.splice(0, patches.length),
           deletes: commitDeletes,
           meta: new Map(metaUpdates),
           reindexed,
@@ -721,7 +728,11 @@ export class ProjectBatchProcessor {
       const writeSettled = async (taken: ReturnType<typeof takeSettled>) => {
         await writeRows(
           this.vectorDb,
-          { records: taken.vectors, keptIds: taken.keptIds },
+          {
+            records: taken.vectors,
+            keptIds: taken.keptIds,
+            patches: taken.patches,
+          },
           taken.deletes,
         );
         const replaced = new Set(taken.deletes);
@@ -874,7 +885,7 @@ export class ProjectBatchProcessor {
           );
           log(
             this.wtag,
-            `Embedded ${path.basename(absPath)}: ${result.vectors.length} chunks, ${result.reused?.length ?? 0} reused, ${rows.keptIds.length} kept, ${rows.records.length} written (${((Date.now() - fileStart) / 1000).toFixed(1)}s)`,
+            `Embedded ${path.basename(absPath)}: ${result.vectors.length} chunks, ${result.reused?.length ?? 0} reused, ${rows.keptIds.length + rows.patches.length} kept (${rows.patches.length} moved), ${rows.records.length} written (${((Date.now() - fileStart) / 1000).toFixed(1)}s)`,
           );
 
           // Policy and filesystem state can change while embedding is in
@@ -929,6 +940,7 @@ export class ProjectBatchProcessor {
           deletes.push(absPath);
           vectors.push(...rows.records);
           keptIds.push(...rows.keptIds);
+          patches.push(...rows.patches);
           metaUpdates.set(absPath, metaEntry);
           reindexed++;
           completed.add(absPath);
@@ -1077,7 +1089,7 @@ export class ProjectBatchProcessor {
       // their rows go.
       await writeRows(
         this.vectorDb,
-        { records: vectors, keptIds },
+        { records: vectors, keptIds, patches },
         async () => {
           for (const absPath of [...authoritativeMetaDeletes]) {
             const current = await this.filePolicy.classifyFile(absPath);

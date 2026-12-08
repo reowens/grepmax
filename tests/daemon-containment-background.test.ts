@@ -80,7 +80,7 @@ describe("containment skips disabled background work before admission", () => {
     },
   );
 
-  it("checks the path index once for the owner without a timer or the runner", async () => {
+  it("checks the path and id indexes once for the owner without a timer or the runner", async () => {
     vi.useFakeTimers();
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), "gmax-path-index-owner-"),
@@ -92,10 +92,14 @@ describe("containment skips disabled background work before admission", () => {
       const ensure = vi
         .spyOn(db, "ensurePathIndex")
         .mockResolvedValue("current");
+      const ensureId = vi
+        .spyOn(db, "ensureIdIndex")
+        .mockResolvedValue("current");
       db.startMaintenanceLoop(runner);
       expect(vi.getTimerCount()).toBe(0);
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(ensure).toHaveBeenCalledOnce();
+      expect(ensureId).toHaveBeenCalledOnce();
       expect(runner).not.toHaveBeenCalled();
       expect(db.isMaintenanceActive()).toBe(false);
     } finally {

@@ -18,6 +18,9 @@ import { readGlobalConfig } from "../index/index-config";
 import {
   KEPT_ROW_COLUMNS,
   keptRowKey,
+  ROW_POSITION_COLUMNS,
+  type RowPosition,
+  rowPosition,
   type StoredFileRows,
 } from "../index/kept-rows";
 import { registerCleanup } from "../utils/cleanup";
@@ -62,6 +65,8 @@ import {
 } from "./version-cleanup";
 
 export type DiskPressureLevel = "ok" | "low" | "critical";
+
+export type ScalarIndexOutcome = "built" | "refreshed" | "current" | "skipped";
 
 export interface StaleTempFile {
   path: string;
@@ -360,8 +365,8 @@ export class VectorDB {
       this.recordSkippedCompaction(
         recordMaintenanceContainment(this.lancedbDir),
       );
-      // No timer under containment; the path index is checked now and after
-      // committed writes (see schedulePathIndexCheck).
+      // No timer under containment; the path and id indexes are checked now
+      // and after committed writes (see schedulePathIndexCheck).
       this.schedulePathIndexCheck(true);
       return;
     }
@@ -1365,8 +1370,8 @@ export class VectorDB {
       (rec as any).display_text = "";
       (rec as any).chunk_index = rec.chunk_index ?? null;
       (rec as any).is_anchor = rec.is_anchor ?? false;
-      (rec as any).context_prev = rec.context_prev ?? "";
-      (rec as any).context_next = rec.context_next ?? "";
+      (rec as any).context_prev = "";
+      (rec as any).context_next = "";
       (rec as any).chunk_type = rec.chunk_type ?? "";
       (rec as any).complexity =
         typeof rec.complexity === "number" ? rec.complexity : undefined;
@@ -1557,16 +1562,17 @@ export class VectorDB {
         Date.now() - this.lastPathIndexCheckMs < MAINTENANCE_INTERVAL_MS)
     )
       return;
-    const run = this.ensurePathIndex().then(
-      () => {},
-      (error) => {
-        if (this.closed) return;
-        log(
-          "vectordb",
-          `Path index check deferred: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      },
-    );
+    const deferred = (index: string) => (error: unknown) => {
+      if (this.closed) return;
+      log(
+        "vectordb",
+        `${index} index check deferred: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    };
+    const run = this.ensurePathIndex()
+      .then(() => {}, deferred("Path"))
+      .then(() => this.ensureIdIndex())
+      .then(() => {}, deferred("Id"));
     const tracked: Promise<void> = run.finally(() => {
       if (this.maintenancePromise === tracked) this.maintenancePromise = null;
     });
@@ -1574,16 +1580,31 @@ export class VectorDB {
   }
 
   /**
-   * Keep the scalar B-tree on `path` current. It is the one index besides FTS
-   * adoption that runs under host-safety containment: it reads only the path
-   * column and rewrites no data. Per-file lookups, path deletes and the
-   * project prefilter in every search scan the whole table without it. A
-   * missing index is built; one whose unindexed tail passes 20% of its rows
-   * (appends, or a table rewrite that dropped coverage) is replaced.
+   * Keep the scalar B-tree on `path` current. It is one of the indexes besides
+   * FTS adoption that run under host-safety containment: it reads only the
+   * path column and rewrites no data. Per-file lookups, path deletes and the
+   * project prefilter in every search scan the whole table without it.
    */
-  async ensurePathIndex(): Promise<
-    "built" | "refreshed" | "current" | "skipped"
-  > {
+  async ensurePathIndex(): Promise<ScalarIndexOutcome> {
+    return this.ensureScalarIndex("path", "path_idx");
+  }
+
+  /**
+   * Keep the scalar B-tree on `id` current, under the same rules as
+   * `path_idx`. A kept row's position patch runs only while it is listed:
+   * without it Lance's merge rewrites whole rows (see `patchRowPositions`).
+   */
+  async ensureIdIndex(): Promise<ScalarIndexOutcome> {
+    return this.ensureScalarIndex("id", "id_idx");
+  }
+
+  /** A missing index is built; one whose unindexed tail passes 20% of its rows
+   * (appends, or a table rewrite that dropped coverage) is replaced. An index
+   * on the column under another name is left alone. */
+  private async ensureScalarIndex(
+    column: string,
+    name: string,
+  ): Promise<ScalarIndexOutcome> {
     if (!this.canBuildIndexes()) return "skipped";
     if (this.checkDiskPressure() !== "ok") return "skipped";
     this.lastPathIndexCheckMs = Date.now();
@@ -1592,9 +1613,9 @@ export class VectorDB {
       if (!table) return "skipped";
       const indices = await table.listIndices();
       const existing = indices.find(
-        (index) => index.name === "path_idx" || index.columns.includes("path"),
+        (index) => index.name === name || index.columns.includes(column),
       );
-      if (existing && existing.name !== "path_idx") return "current";
+      if (existing && existing.name !== name) return "current";
       let unindexed = 0;
       if (existing) {
         const stats = await table.indexStats(existing.name);
@@ -1603,15 +1624,15 @@ export class VectorDB {
           return "current";
       }
       const start = Date.now();
-      await table.createIndex("path", {
+      await table.createIndex(column, {
         config: lancedb.Index.btree(),
-        name: "path_idx",
+        name,
         replace: true,
       });
       const outcome = existing ? "refreshed" : "built";
       log(
         "vectordb",
-        `Path index ${outcome}: ${JSON.stringify({ unindexedBefore: unindexed, elapsedMs: Date.now() - start })}`,
+        `${name} ${outcome}: ${JSON.stringify({ unindexedBefore: unindexed, elapsedMs: Date.now() - start })}`,
       );
       return outcome;
     });
@@ -1655,6 +1676,9 @@ export class VectorDB {
     const pathIndex = indices.find(
       (index) => index.name === "path_idx" || index.columns.includes("path"),
     );
+    const idIndex = indices.find(
+      (index) => index.name === "id_idx" || index.columns.includes("id"),
+    );
     const vectorStats = vectorIndex
       ? await table.indexStats(vectorIndex.name)
       : undefined;
@@ -1668,11 +1692,12 @@ export class VectorDB {
         vectorStats?.distanceType?.toLowerCase() !== "l2" ||
         staleRatio > 0.2);
     let needsPath = rebuild || !pathIndex;
-    if (!needsVector && !needsPath) return false;
+    let needsId = rebuild || !idIndex;
+    if (!needsVector && !needsPath && !needsId) return false;
     if (checkOnly) {
       debug(
         "vectordb",
-        `ANN maintenance due (vector=${needsVector}, path=${needsPath}, unindexed=${vectorStats?.numUnindexedRows ?? 0})`,
+        `ANN maintenance due (vector=${needsVector}, path=${needsPath}, id=${needsId}, unindexed=${vectorStats?.numUnindexedRows ?? 0})`,
       );
       return true;
     }
@@ -1701,6 +1726,13 @@ export class VectorDB {
             replace: true,
           });
         }
+        if (needsId) {
+          await table.createIndex("id", {
+            config: lancedb.Index.btree(),
+            name: "id_idx",
+            replace: true,
+          });
+        }
         this.annPanicRecoveryExhausted = false;
         return true;
       } catch (err) {
@@ -1724,13 +1756,14 @@ export class VectorDB {
           !this.annPanicRecoveryExhausted
         ) {
           rebuiltAfterPanic = true;
-          for (const name of ["vector_idx", "path_idx"]) {
+          for (const name of ["vector_idx", "path_idx", "id_idx"]) {
             try {
               await table.dropIndex(name);
             } catch {}
           }
           needsVector = isAnnEnabled();
           needsPath = true;
+          needsId = true;
           continue;
         }
         if (rebuiltAfterPanic) this.annPanicRecoveryExhausted = true;
@@ -2453,6 +2486,7 @@ export class VectorDB {
       .select([
         "id",
         ...KEPT_ROW_COLUMNS,
+        ...ROW_POSITION_COLUMNS,
         "vector",
         "colbert",
         "colbert_scale",
@@ -2480,7 +2514,11 @@ export class VectorDB {
         pooled_colbert_48d: pooled?.length ? pooled : undefined,
         doc_token_ids: tokenIds,
       });
-      stored.rows.push({ id: String(row.id), key: keptRowKey(row) });
+      stored.rows.push({
+        id: String(row.id),
+        key: keptRowKey(row),
+        position: rowPosition(row),
+      });
     }
     return stored;
   }
@@ -2578,6 +2616,48 @@ export class VectorDB {
         });
       }
       this.markWriteCommitted();
+    });
+  }
+
+  /**
+   * Move kept rows to new positions in place. With a scalar index on `id`,
+   * Lance's merge rewrites only these 3 columns inside the fragments that hold
+   * the rows; without one the same merge rewrites whole rows into a new
+   * fragment, so it writes nothing and resolves false for the caller to write
+   * those rows anew. The check runs on the handle that merges.
+   */
+  async patchRowPositions(
+    patches: Array<{ id: string } & RowPosition>,
+  ): Promise<boolean> {
+    if (!patches.length) return true;
+    return this.withWriteGate(async () => {
+      const table = await this.openExistingTableUnsafe();
+      if (!table) return false;
+      let failed = true;
+      try {
+        const indexed = (await table.listIndices()).some(
+          (index) => index.columns.length === 1 && index.columns[0] === "id",
+        );
+        if (!indexed) {
+          failed = false;
+          return false;
+        }
+        const schema = await table.schema();
+        const fields = ["id", ...ROW_POSITION_COLUMNS].map((name) => {
+          const field = schema.fields.find((f) => f.name === name);
+          if (!field) throw new Error(`chunks table has no ${name} column`);
+          return field;
+        });
+        const source = lancedb.makeArrowTable(patches, {
+          schema: new Schema(fields),
+        });
+        await table.mergeInsert("id").whenMatchedUpdateAll().execute(source);
+        this.markWriteCommitted();
+        failed = false;
+        return true;
+      } finally {
+        this.closeOwnedTable(table, failed);
+      }
     });
   }
 
