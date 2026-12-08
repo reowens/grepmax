@@ -12,6 +12,7 @@ function daemon(progress: Record<string, unknown>, health = {}) {
   fake.processors = new Map([["/repo", { progress }]]);
   fake.indexProgress = new Map();
   fake.watcherManager = { health: () => health };
+  fake.embeddingMigrations = { snapshot: () => undefined };
   return fake as Daemon;
 }
 
