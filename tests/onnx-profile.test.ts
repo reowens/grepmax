@@ -34,7 +34,7 @@ describe("ONNX profile in the embedding identity", () => {
     );
   });
 
-  it("reads a store whose long chunks ended without [SEP] as stale", () => {
+  it("reads a store whose long chunks ended without [SEP] as migrating in place", () => {
     const configured = resolveEmbeddingGeneration({ modelTier: "small" });
     const onnxProfile = "dense=model_quantized.onnx;colbert=1-per-call";
     const built = parseEmbeddingGeneration({
@@ -52,14 +52,14 @@ describe("ONNX profile in the embedding identity", () => {
         },
         configured,
       ).state,
-    ).toBe("stale");
+    ).toBe("migrating");
     expect(isOnnxFallbackCompatible(built)).toBe(false);
   });
 
-  it("reads a store written before the profile as stale, not invalid", () => {
+  it("reads a store written before the profile as migrating in place, not invalid", () => {
     const configured = resolveEmbeddingGeneration({ modelTier: "small" });
     const comparison = compareEmbeddingGeneration(before, configured);
-    expect(comparison.state).toBe("stale");
+    expect(comparison.state).toBe("migrating");
     expect(comparison.built.fingerprint).toBe(before.embeddingFingerprint);
     expect(comparison.built.onnxProfile).toBeUndefined();
     expect(configured.fingerprint).not.toBe(before.embeddingFingerprint);

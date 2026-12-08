@@ -60,7 +60,6 @@ describe("optional Gemma generation", () => {
             MODEL_TIERS.gemma2.onnxModel,
             GEMMA2_MODEL,
             g.colbertModel,
-            ONNX_PROFILE,
             GEMMA2_CONTRACT_DIGEST,
           ]),
         )

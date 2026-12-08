@@ -92,6 +92,7 @@ describe("ingestion file-policy parity", () => {
     } as any);
     const catchupProcessor = {
       filePolicy: policy,
+      migrationTarget: () => null,
       progress: { processing: false, pendingFiles: 0 },
       handleFileEvent: (event: string, file: string) =>
         catchupEvents.push([event, file]),
@@ -175,6 +176,7 @@ describe("ingestion file-policy parity", () => {
       root,
       {
         filePolicy: policy,
+        migrationTarget: () => null,
         progress: { processing: false, pendingFiles: 0 },
         handleFileEvent,
       },
