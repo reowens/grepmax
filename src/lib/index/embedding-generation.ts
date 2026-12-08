@@ -9,12 +9,14 @@ import {
 export const ONNX_DENSE_FILE = "model_quantized.onnx";
 
 /**
- * How the ONNX models turn a chunk into vectors: the int8 dense file, and
- * ColBERT run 1 chunk per call (its int8 activation scale is per input tensor,
- * so batching made a chunk's vectors depend on its neighbours). A stamped
- * identity written before it existed omits it and reads as stale.
+ * How the ONNX models turn a chunk into vectors: the int8 dense file, a dense
+ * input over 256 tokens that still ends in `[SEP]` (`encodeDense`; before
+ * `sep256` it ended on a content token), and ColBERT run 1 chunk per call (its
+ * int8 activation scale is per input tensor, so batching made a chunk's
+ * vectors depend on its neighbours). A stamped identity written before it
+ * existed omits it and reads as stale.
  */
-export const ONNX_PROFILE = `dense=${ONNX_DENSE_FILE};colbert=1-per-call`;
+export const ONNX_PROFILE = `dense=${ONNX_DENSE_FILE};sep256;colbert=1-per-call`;
 
 export interface EmbeddingGenerationIdentity {
   tier: string;

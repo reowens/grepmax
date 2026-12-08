@@ -24,12 +24,36 @@ const before = {
 };
 
 describe("ONNX profile in the embedding identity", () => {
-  it("names the int8 dense file and ColBERT 1 chunk per call", () => {
+  it("names the int8 dense file, [SEP] kept at 256 and ColBERT 1 chunk per call", () => {
     expect(ONNX_DENSE_FILE).toBe("model_quantized.onnx");
-    expect(ONNX_PROFILE).toBe("dense=model_quantized.onnx;colbert=1-per-call");
+    expect(ONNX_PROFILE).toBe(
+      "dense=model_quantized.onnx;sep256;colbert=1-per-call",
+    );
     expect(resolveEmbeddingGeneration({ modelTier: "small" }).onnxProfile).toBe(
       ONNX_PROFILE,
     );
+  });
+
+  it("reads a store whose long chunks ended without [SEP] as stale", () => {
+    const configured = resolveEmbeddingGeneration({ modelTier: "small" });
+    const onnxProfile = "dense=model_quantized.onnx;colbert=1-per-call";
+    const built = parseEmbeddingGeneration({
+      ...configured,
+      onnxProfile,
+      fingerprint:
+        "8e2958f019e85b3201906cbb2ae8dc35ef1d8bbc2787b0c8350ffe45c12717e4",
+    });
+    expect(
+      compareEmbeddingGeneration(
+        {
+          ...before,
+          onnxProfile,
+          embeddingFingerprint: built.fingerprint,
+        },
+        configured,
+      ).state,
+    ).toBe("stale");
+    expect(isOnnxFallbackCompatible(built)).toBe(false);
   });
 
   it("reads a store written before the profile as stale, not invalid", () => {
