@@ -1202,6 +1202,7 @@ describe("WatcherManager coverage on Linux", () => {
       handleFileEvent: vi.fn(),
       close: vi.fn(async () => {}),
       filePolicy: new ProjectFilePolicy(root),
+      migrationTarget: () => null,
     };
     dependencies.processors.set(root, processor);
     const wm = new WatcherManager(dependencies) as any;

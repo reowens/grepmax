@@ -132,6 +132,11 @@ export class WatcherManager {
 
   constructor(private readonly deps: WatcherManagerDeps) {}
 
+  /** Files of the root whose automatic retries ran out in this daemon run. */
+  failedPaths(root: string): ReadonlySet<string> {
+    return this.terminalFailures.get(root) ?? new Set<string>();
+  }
+
   health(root: string): Partial<IndexState> {
     const coverage = this.coverageGap(root);
     return {

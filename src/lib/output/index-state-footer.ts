@@ -40,7 +40,7 @@ export interface IndexState {
   overflowCount?: number;
   catchupMs?: number;
   /** Files on the new embedding generation and files still on the old one. */
-  migration?: { filesDone: number; filesLeft: number };
+  migration?: { filesDone: number; filesLeft: number; filesFailed?: number };
   /** Optional bounded evidence; scan coverage does not imply ingestion drained. */
   watcherRecovery?: WatcherRecoveryState;
 }
@@ -106,9 +106,10 @@ export function formatIndexStateFooter(
 
   if (state.migration && state.migration.filesLeft > 0) {
     const { filesDone, filesLeft } = state.migration;
+    const failed = state.migration.filesFailed ?? 0;
     return opts.agent
-      ? `[index: migrating embeddings · ${filesDone} files done · ${filesLeft} left · results may be incomplete — retry for full coverage]`
-      : `⚠️  Index moving to a new embedding generation (${filesDone} files done, ${filesLeft} left) — results may be incomplete.`;
+      ? `[index: migrating embeddings · ${filesDone} files done · ${filesLeft} left${failed ? ` · ${failed} failed` : ""} · results may be incomplete — retry for full coverage]`
+      : `⚠️  Index moving to a new embedding generation (${filesDone} files done, ${filesLeft} left${failed ? `, ${failed} failed` : ""}) — results may be incomplete.`;
   }
 
   const count =

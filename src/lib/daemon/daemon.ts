@@ -343,6 +343,7 @@ export class Daemon {
         !this.watcherManager.health(root).catchupRunning
       );
     },
+    failed: (root) => this.watcherManager.failedPaths(root),
     log: (message) => console.log(`[daemon] ${message}`),
   });
   private readonly watcherManager = new WatcherManager({
@@ -1742,6 +1743,7 @@ export class Daemon {
     root: string;
     filesDone: number | null;
     filesLeft: number | null;
+    filesFailed: number | null;
   }> {
     try {
       return listProjects().flatMap((project) => {
@@ -1752,6 +1754,7 @@ export class Daemon {
             root: project.root,
             filesDone: progress?.filesDone ?? null,
             filesLeft: progress?.filesLeft ?? null,
+            filesFailed: progress?.filesFailed ?? null,
           },
         ];
       });

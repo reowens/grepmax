@@ -128,8 +128,12 @@ describe("daemon search while a project migrates", () => {
 describe("EmbeddingMigrations", () => {
   const mark = embeddingGenerationMark(configured);
 
-  function tracker(counts: { done: number; left: number }, idle = true) {
-    const countGeneration = vi.fn(async () => counts);
+  function tracker(
+    counts: { done: number; left: number; failed?: number },
+    idle = true,
+    failed: ReadonlySet<string> = new Set(),
+  ) {
+    const countGeneration = vi.fn(async () => ({ failed: 0, ...counts }));
     return {
       countGeneration,
       migrations: new EmbeddingMigrations({
@@ -137,6 +141,7 @@ describe("EmbeddingMigrations", () => {
         generation: () => configured,
         chunkerVersion: CONFIG.CHUNKER_VERSION,
         idle: () => idle,
+        failed: () => failed,
       }),
     };
   }
@@ -147,8 +152,9 @@ describe("EmbeddingMigrations", () => {
     expect(await migrations.refresh("/repo")).toEqual({
       filesDone: 3,
       filesLeft: 2,
+      filesFailed: 0,
     });
-    expect(countGeneration).toHaveBeenCalledWith("/repo/", mark);
+    expect(countGeneration).toHaveBeenCalledWith("/repo/", mark, new Set());
     expect(registry.stamps).toEqual([]);
     migrations.close();
   });
@@ -178,6 +184,20 @@ describe("EmbeddingMigrations", () => {
         expectedFingerprint: project.embeddingFingerprint,
       },
     ]);
+    migrations.close();
+  });
+
+  it("finishes when only files whose retries ran out are left", async () => {
+    registry.projects.set("/repo", stampedProject("/repo"));
+    const failed = new Set(["/repo/broken.ts"]);
+    const { migrations, countGeneration } = tracker(
+      { done: 5, left: 0, failed: 1 },
+      true,
+      failed,
+    );
+    await migrations.refresh("/repo");
+    expect(countGeneration).toHaveBeenCalledWith("/repo/", mark, failed);
+    expect(registry.stamps).toHaveLength(1);
     migrations.close();
   });
 
@@ -219,6 +239,10 @@ describe("MetaCache.countGeneration", () => {
     expect(await cache.countGeneration("/repo/", "new")).toEqual({
       done: 1,
       left: 2,
+      failed: 0,
     });
+    expect(
+      await cache.countGeneration("/repo/", "new", new Set(["/repo/b.ts"])),
+    ).toEqual({ done: 1, left: 1, failed: 1 });
   });
 });
