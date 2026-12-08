@@ -21,10 +21,10 @@ func pick(_ fast: Bool) -> Mode {
 }
 `;
 
-// The tree-sitter-swift 0.7.1 scanner allocates its state with calloc(0, 4),
-// so every parser that sets the language after the WASM heap has been reused
-// reads leftover bytes as a raw-string hash count and misparses `#if` and
-// raw strings. These spans are the clean parse.
+// The tree-sitter-swift 0.7.1 scanner allocates its state with calloc(0, 4).
+// tree-sitter creates the scanner at the start of every parse, so once the
+// WASM heap has been reused a parse reads leftover bytes as a raw-string hash
+// count and misparses `#if` and raw strings. These spans are the clean parse.
 const EXPECTED_SPANS = [
   "0-2:block",
   "2-13:class",
