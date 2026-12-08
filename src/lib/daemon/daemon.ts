@@ -9,7 +9,11 @@ import {
   type EmbeddingGenerationConfig,
   resolveEmbeddingGeneration,
 } from "../index/embedding-generation";
-import { projectEmbeddingStatus } from "../index/embedding-status";
+import {
+  migrationTarget,
+  type ProjectEmbeddingStatus,
+  projectEmbeddingStatus,
+} from "../index/embedding-status";
 import { ensureGrammars } from "../index/grammar-loader";
 import { type GlobalConfig, readGlobalConfig } from "../index/index-config";
 import type { InitialSyncResult } from "../index/sync-helpers";
@@ -124,6 +128,7 @@ import {
   readBackgroundEmbeddingConfig,
 } from "../workers/remote-embedding/client";
 import { handleDocumentSearch } from "./document-search-handler";
+import { EmbeddingMigrations } from "./embedding-migration";
 import {
   handleCommand,
   startHeartbeat,
@@ -326,6 +331,20 @@ export class Daemon {
     assertExpansionAdmission: () =>
       this.assertHeavyOperationAdmission("mlx-start"),
   });
+  private readonly embeddingMigrations = new EmbeddingMigrations({
+    metaCache: () => this.metaCache,
+    generation: () => this.activeGeneration,
+    chunkerVersion: CONFIG.CHUNKER_VERSION,
+    idle: (root) => {
+      const progress = this.processors.get(root)?.progress;
+      return (
+        !progress?.processing &&
+        (progress?.pendingFiles ?? 0) === 0 &&
+        !this.watcherManager.health(root).catchupRunning
+      );
+    },
+    log: (message) => console.log(`[daemon] ${message}`),
+  });
   private readonly watcherManager = new WatcherManager({
     processors: this.processors,
     getVectorDb: () => this.vectorDb,
@@ -335,6 +354,7 @@ export class Daemon {
     touchActivity: () => {
       this.lastActivity = Date.now();
     },
+    onWorkSettled: (root) => this.embeddingMigrations.schedule(root),
     evictSearcher: (root) => {
       this.searchers.delete(root);
     },
@@ -1717,6 +1737,29 @@ export class Daemon {
     return this.resources?.id ?? null;
   }
 
+  /** Projects moving to a new embedding generation in place, with progress. */
+  embeddingMigrationStatus(): Array<{
+    root: string;
+    filesDone: number | null;
+    filesLeft: number | null;
+  }> {
+    try {
+      return listProjects().flatMap((project) => {
+        const progress = this.embeddingMigrations.snapshot(project.root);
+        if (!migrationTarget(project, this.activeGeneration)) return [];
+        return [
+          {
+            root: project.root,
+            filesDone: progress?.filesDone ?? null,
+            filesLeft: progress?.filesLeft ?? null,
+          },
+        ];
+      });
+    } catch {
+      return [];
+    }
+  }
+
   hasUnfinishedRebuild(): boolean {
     try {
       return hasUnfinishedProjectRebuild();
@@ -1926,11 +1969,21 @@ export class Daemon {
       pendingFiles > 0;
 
     const health = this.watcherManager.health(root);
+    // An in-place embedding migration answers searches from a mix of old and
+    // new rows, flagged partial like the initial index.
+    const migration = this.embeddingMigrations.snapshot(root);
+    const migrating = migration !== undefined && migration.filesLeft > 0;
+    if (migrating) pendingFiles = Math.max(pendingFiles, migration.filesLeft);
     return {
       indexing:
         this.pausedReason == null &&
-        (!!fullIdx || processing || batchPending > 0 || initialPending),
+        (!!fullIdx ||
+          processing ||
+          batchPending > 0 ||
+          initialPending ||
+          migrating),
       pendingFiles: this.pausedReason == null ? pendingFiles : 0,
+      ...(migration ? { migration } : {}),
       verifying: this.pausedReason == null && verifying,
       ...health,
       ...(this.pausedReason == null && progress?.queue
@@ -2426,7 +2479,7 @@ export class Daemon {
     watching: boolean;
     configuredEmbedding: Readonly<EmbeddingGenerationConfig>;
     builtEmbedding: Readonly<EmbeddingGenerationConfig> | null;
-    embeddingState: "current" | "legacy" | "stale" | "unbuilt";
+    embeddingState: ProjectEmbeddingStatus["state"];
   }> {
     return this.runSharedOperation("project-stats", undefined, async () => {
       if (!this.vectorDb) throw new Error("daemon resources not ready");
@@ -3669,6 +3722,7 @@ export class Daemon {
     }
 
     if (this.heartbeatInterval) clearInterval(this.heartbeatInterval);
+    this.embeddingMigrations.close();
     if (this.idleInterval) clearInterval(this.idleInterval);
     if (this.cleanupInterval) clearInterval(this.cleanupInterval);
     if (this.boundedCleanupInterval) clearInterval(this.boundedCleanupInterval);

@@ -16,6 +16,8 @@ export type MetaEntry = {
   hashVersion?: number;
   hasVectors?: boolean;
   docStatusRefresh?: "pending" | "indexed";
+  /** `embeddingGenerationMark` of the rows written for this file. */
+  generation?: string;
 };
 
 const docStatusRefreshKey = (root: string) => [
@@ -87,6 +89,26 @@ export class MetaCache {
       keys.add(key);
     }
     return keys;
+  }
+
+  /**
+   * Counts a project's entries by embedding generation mark: `done` carry
+   * `mark`, `left` carry another mark or none. One ordered range read.
+   */
+  async countGeneration(
+    prefix: string,
+    mark: string,
+  ): Promise<{ done: number; left: number }> {
+    let done = 0;
+    let left = 0;
+    for await (const { key, value } of this.db.getRange({ start: prefix })) {
+      if (typeof key !== "string") continue;
+      if (!key.startsWith(prefix)) break;
+      if (!value || value === true) continue;
+      if (value.generation === mark) done++;
+      else left++;
+    }
+    return { done, left };
   }
 
   put(filePath: string, entry: MetaEntry, rowsUpdated = false): void {

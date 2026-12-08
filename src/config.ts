@@ -146,11 +146,11 @@ export const CONFIG = {
   EMBED_BATCH_SIZE: 24,
   WORKER_THREADS: WORKER_THREADS_SETTING.value,
   QUERY_PREFIX: "",
-  // Bump when chunk metadata semantics change in a way that requires a full
-  // reindex to take effect. Must equal the latest entry's `v` in
-  // CHUNKER_VERSION_HISTORY below — see that list for per-version severity and
-  // the user-facing note rendered by `gmax doctor` and the staleness hint.
-  CHUNKER_VERSION: 6,
+  // Bump when the chunks a file produces change. A store stamped with an
+  // older version migrates in place: the daemon re-embeds each file whose
+  // MetaCache generation mark is older while search stays up. Must equal the
+  // latest entry's `v` in CHUNKER_VERSION_HISTORY below.
+  CHUNKER_VERSION: 7,
 };
 
 /**
@@ -190,6 +190,11 @@ export const CHUNKER_VERSION_HISTORY: ReadonlyArray<{
     v: 6,
     severity: "additive",
     note: "chunk boundaries follow headings, blank lines and line content, so an edit re-embeds only nearby chunks; until a reindex, the first edit to each file re-embeds all of it.",
+  },
+  {
+    v: 7,
+    severity: "breaking",
+    note: "Swift parses with tree-sitter-swift 0.7.4 and every parse in a long-lived process matches a first parse; U+FEFF and U+0085 split as the model's tokenizer splits them; Rust type references omit a chunk's own generic parameters and Scala files with XML literals parse. Every file re-embeds once during the in-place migration.",
   },
 ];
 

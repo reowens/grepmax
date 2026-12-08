@@ -48,6 +48,9 @@ export function maybeWarnStaleChunker(
   if (!project) return;
   if (project.status && project.status !== "indexed") return;
 
+  // A stamped version behind the current one migrates in place in the
+  // daemon (embedding state `migrating`); only an unstamped index needs this.
+  if (project.chunkerVersion !== undefined) return;
   const gap = describeChunkerGap(project.chunkerVersion);
   if (!gap) return;
 

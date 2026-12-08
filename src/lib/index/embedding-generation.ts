@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MODEL_IDS, MODEL_TIERS } from "../../config";
+import { CONFIG, MODEL_IDS, MODEL_TIERS } from "../../config";
 import {
   GEMMA2_CONTRACT_DIGEST,
   GEMMA2_MODEL,
@@ -45,9 +45,20 @@ export interface PersistedEmbeddingIdentity {
   colbertModel?: string;
   onnxProfile?: string;
   embeddingFingerprint?: string;
+  /** CONFIG.CHUNKER_VERSION the store was last stamped at; absent means unknown. */
+  chunkerVersion?: number;
 }
 
-export type EmbeddingIdentityState = "current" | "legacy" | "stale";
+/**
+ * `migrating`: the store differs from the configured generation only in ways
+ * that can be fixed file by file (`canMigrateInPlace`), so it stays searchable
+ * while each file is re-embedded. `stale` needs `gmax repair --rebuild`.
+ */
+export type EmbeddingIdentityState =
+  | "current"
+  | "legacy"
+  | "migrating"
+  | "stale";
 
 function requireModelId(label: string, value: string): string {
   const normalized = value.trim();
@@ -105,7 +116,9 @@ export function resolveEmbeddingGeneration(
     onnxModel: tier.onnxModel,
     mlxModel: requireModelId("MLX model", input.mlxModel ?? tier.mlxModel),
     colbertModel: MODEL_IDS.colbert,
-    onnxProfile: ONNX_PROFILE,
+    // Gemma never runs the ONNX dense or ColBERT encoders, so their profile
+    // is not part of its identity.
+    ...(tier.id === "gemma2" ? {} : { onnxProfile: ONNX_PROFILE }),
   };
   return Object.freeze({
     ...identity,
@@ -162,9 +175,40 @@ export function isOnnxFallbackCompatible(
   );
 }
 
+/**
+ * Whether a store built with `built` can move to `configured` in place: the
+ * tier, vector size and every model id are the same, so only the ONNX profile
+ * (and, checked separately, the chunker version) differs. Each file is then
+ * re-embedded on its own and old and new rows can be searched side by side.
+ */
+export function canMigrateInPlace(
+  built: Readonly<EmbeddingGenerationIdentity>,
+  configured: Readonly<EmbeddingGenerationIdentity>,
+): boolean {
+  return (
+    built.tier === configured.tier &&
+    built.vectorDim === configured.vectorDim &&
+    built.onnxModel === configured.onnxModel &&
+    built.mlxModel === configured.mlxModel &&
+    built.colbertModel === configured.colbertModel
+  );
+}
+
+/**
+ * The generation a file's rows were embedded with, as recorded in its
+ * MetaCache entry: the embedding fingerprint plus the chunker version.
+ */
+export function embeddingGenerationMark(
+  generation: Readonly<Pick<EmbeddingGenerationConfig, "fingerprint">>,
+  chunkerVersion: number = CONFIG.CHUNKER_VERSION,
+): string {
+  return `${generation.fingerprint}/chunker-${chunkerVersion}`;
+}
+
 export function compareEmbeddingGeneration(
   persisted: PersistedEmbeddingIdentity,
   configured: Readonly<EmbeddingGenerationConfig>,
+  chunkerVersion: number = CONFIG.CHUNKER_VERSION,
 ): {
   built: Readonly<EmbeddingGenerationConfig>;
   state: EmbeddingIdentityState;
@@ -191,14 +235,23 @@ export function compareEmbeddingGeneration(
           ? {}
           : { mlxModel: persisted.mlxModel }),
       });
-  return {
-    built,
-    state:
-      (persisted.embeddingFingerprint ?? built.fingerprint) !==
-      configured.fingerprint
-        ? "stale"
-        : persisted.embeddingFingerprint
-          ? "current"
-          : "legacy",
-  };
+  const chunkerBehind =
+    persisted.chunkerVersion !== undefined &&
+    persisted.chunkerVersion < chunkerVersion;
+  const fingerprintDiffers =
+    (persisted.embeddingFingerprint ?? built.fingerprint) !==
+    configured.fingerprint;
+  // A Gemma store stamped while its fingerprint still carried the ONNX
+  // profile holds the same vectors: Gemma never runs that path.
+  const gemmaProfileOnly =
+    built.tier === "gemma2" && canMigrateInPlace(built, configured);
+  let state: EmbeddingIdentityState;
+  if (fingerprintDiffers && !gemmaProfileOnly) {
+    state = canMigrateInPlace(built, configured) ? "migrating" : "stale";
+  } else if (chunkerBehind) {
+    state = "migrating";
+  } else {
+    state = persisted.embeddingFingerprint ? "current" : "legacy";
+  }
+  return { built, state };
 }

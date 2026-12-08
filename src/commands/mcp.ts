@@ -2635,6 +2635,7 @@ export const mcp = new Command("mcp")
           projects: projects.length,
           embedding: {
             state: identity.state,
+            migration: daemonProject?.indexState?.migration ?? null,
             configured: {
               tier: identity.configured.tier,
               vectorDim: identity.configured.vectorDim,

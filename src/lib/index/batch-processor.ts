@@ -15,6 +15,7 @@ import {
   readFileSnapshot,
 } from "../utils/file-utils";
 import { debug, log } from "../utils/logger";
+import { getProject } from "../utils/project-registry";
 import {
   EmbeddingBackendUnavailableError,
   isEmbeddingBackendUnavailable,
@@ -29,8 +30,11 @@ import { hardDeadlineMs } from "../workers/task-deadline";
 import {
   CURRENT_META_HASH_VERSION,
   isMetaEntryCacheCurrent,
+  isOffGeneration,
 } from "./cache-coherence";
+import { embeddingGenerationMark } from "./embedding-generation";
 import type { ReusableEmbedding } from "./embedding-reuse";
+import { migrationTarget } from "./embedding-status";
 import { ProjectFilePolicy } from "./file-policy";
 import {
   keepStoredRows,
@@ -322,6 +326,14 @@ export class ProjectBatchProcessor {
    *  clearing at ~0.0s per 50-file batch with 0 reindexed, which is verification,
    *  not pending work. Without this, a large pendingFiles alone reads as "the
    *  index is far behind" and search callers caveat correct results. */
+  /** The mark every file must carry while this project migrates, else null. */
+  migrationTarget(): string | null {
+    return migrationTarget(
+      getProject(this.projectRoot),
+      this.workerPool.generation,
+    );
+  }
+
   get progress(): {
     pendingFiles: number;
     processing: boolean;
@@ -622,6 +634,8 @@ export class ProjectBatchProcessor {
     try {
       // No lock needed — daemon is the single writer to LanceDB/MetaCache
       const pool = this.workerPool;
+      const generationTarget = this.migrationTarget();
+      const generationMark = embeddingGenerationMark(pool.generation);
       const deletes: string[] = [];
       const vectors: VectorRecord[] = [];
       const keptIds: string[] = [];
@@ -796,8 +810,16 @@ export class ProjectBatchProcessor {
           }
 
           const cached = this.metaCache.get(absPath);
-          const forceReprocess = batchForceGenerations.has(absPath);
-          const cacheCurrent = isMetaEntryCacheCurrent(cached, absPath);
+          // A file from another generation is re-embedded whole even on a
+          // plain edit: its stored vectors must not be reused.
+          const forceReprocess =
+            batchForceGenerations.has(absPath) ||
+            isOffGeneration(cached, generationTarget);
+          const cacheCurrent = isMetaEntryCacheCurrent(
+            cached,
+            absPath,
+            generationTarget,
+          );
           if (!forceReprocess && cacheCurrent && isFileCached(cached, stats)) {
             completed.add(absPath);
             return;
@@ -916,6 +938,7 @@ export class ProjectBatchProcessor {
             size: result.size,
             hashVersion: CURRENT_META_HASH_VERSION,
             hasVectors: result.vectors.length > 0,
+            generation: generationMark,
           };
 
           if (

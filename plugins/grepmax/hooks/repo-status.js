@@ -214,17 +214,18 @@ function readRepoStatus(dir = process.cwd()) {
   }
 }
 
-function probeDaemon(home) {
+function probeDaemon(home, root) {
   return new Promise((resolve) => {
     const socket = net.connect(path.join(home, "daemon.sock"));
     let settled = false;
     let buffer = "";
+    let migration;
     const finish = (state) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       socket.destroy();
-      resolve({ state });
+      resolve(migration ? { state, migration } : { state });
     };
     const timer = setTimeout(() => finish("unavailable"), 400);
     socket.on("connect", () => socket.write('{"cmd":"ping"}\n'));
@@ -235,6 +236,14 @@ function probeDaemon(home) {
       if (newline < 0) return;
       try {
         const response = JSON.parse(buffer.slice(0, newline));
+        const migrating = Array.isArray(response.embeddingMigrations)
+          ? response.embeddingMigrations.find((entry) => entry?.root === root)
+          : undefined;
+        if (migrating)
+          migration = {
+            filesDone: migrating.filesDone ?? null,
+            filesLeft: migrating.filesLeft ?? null,
+          };
         finish(
           !response.ok
             ? "unavailable"
@@ -271,7 +280,9 @@ async function getRepoStatus(dir = process.cwd()) {
     !process.env.GMAX_SECONDARY_STORE
   ) {
     try {
-      status.daemon = await probeDaemon(status.storeHome);
+      const probe = await probeDaemon(status.storeHome, status.matchedRoot);
+      status.daemon = { state: probe.state };
+      if (probe.migration) status.embeddingMigration = probe.migration;
     } catch {
       status.daemon = { state: "unavailable" };
     }
@@ -299,6 +310,7 @@ function formatHouseContext(status) {
   lines.push(
     "MCP attachment is client-owned: use a Gmax tool only if it is advertised in your actual tool catalog. This hook/CLI hint does not register an MCP server.",
   );
+  if (status.embeddingMigration) lines.push(migrationLine(status));
   if (
     status.daemon.state === "offline" ||
     status.daemon.state === "paused" ||
@@ -312,6 +324,15 @@ function formatHouseContext(status) {
       `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation.`,
     );
   return lines.join("\n");
+}
+
+function migrationLine(status) {
+  const { filesDone, filesLeft } = status.embeddingMigration;
+  const counts =
+    filesDone === null || filesLeft === null
+      ? "counting files"
+      : `${filesDone} files done, ${filesLeft} left`;
+  return `Index is migrating to a new embedding generation (${counts}); search answers from old and new rows and may be incomplete until it finishes.`;
 }
 
 function shellQuote(value) {
@@ -347,6 +368,7 @@ function formatRepoContext(status, options = {}) {
     lines.push(
       "Current-repo search readiness is unverified. Pending, error, offline and legacy/unknown metadata do not mean the repo is not set up; if a search fails, use Grep.",
     );
+  if (status.embeddingMigration) lines.push(migrationLine(status));
   if (
     status.daemon.state === "offline" ||
     status.daemon.state === "paused" ||
