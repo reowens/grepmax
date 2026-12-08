@@ -2,12 +2,15 @@
 // preparation, without embedding, and reports how many rows an edit keeps.
 // Reads the repository with git only; writes nothing and loads no model.
 //
-//   npx tsx scripts/replay-row-keep.ts <repo> <edits> [rev] [--build]
+//   npx tsx scripts/replay-row-keep.ts <repo> <edits> [rev] [--build] [--per-commit N] [--hunks]
 //
 // Edits are walked back from `rev` (default HEAD), which the output names so a
 // second run can replay the same edits.
 // --build counts kept rows through the indexer's own keepStoredRows; without it
 // the script counts the same rule with its own multiset match.
+// --per-commit N takes at most N files from 1 commit, so a sweep commit does not fill the sample.
+// --hunks applies each file's diff 1 hunk at a time and replays each step as its own edit: a commit
+// bundles many saves, and the indexer sees each save.
 import { execFileSync } from "node:child_process";
 import * as path from "node:path";
 import { type ChunkWithContext, TreeSitterChunker } from "../src/lib/index/chunker";
@@ -28,8 +31,17 @@ import {
   isIndexableFile,
 } from "../src/lib/utils/file-utils";
 
-const [repoArg, countArg, revArg = "HEAD"] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
-const useBuild = process.argv.includes("--build");
+const argv = process.argv.slice(2);
+const flagValue = (name: string) => {
+  const i = argv.indexOf(name);
+  return i >= 0 ? argv[i + 1] : undefined;
+};
+const positional = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--per-commit");
+const [repoArg, countArg, revArg = "HEAD"] = positional;
+const useBuild = argv.includes("--build");
+const useHunks = argv.includes("--hunks");
+const perCommitArg = flagValue("--per-commit");
+const perCommit = perCommitArg ? Number.parseInt(perCommitArg, 10) : Number.POSITIVE_INFINITY;
 if (!repoArg || !countArg) {
   console.error("usage: replay-row-keep.ts <repo> <edits> [rev] [--build]");
   process.exit(2);
@@ -44,6 +56,37 @@ const git = (args: string[], encoding: "utf8" | "buffer" = "utf8") =>
   });
 
 type Edit = { commit: string; file: string; before: string; after: string };
+
+type Hunk = { oldStart: number; oldCount: number; lines: string[] };
+
+// The hunks of a zero-context diff between 2 blobs, in file order.
+function hunks(before: string, after: string): Hunk[] {
+  const diff = git(["diff", "-U0", "--no-color", before, after]) as string;
+  const out: Hunk[] = [];
+  let current: Hunk | null = null;
+  for (const line of diff.split("\n")) {
+    const m = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line);
+    if (m) {
+      current = { oldStart: Number(m[1]), oldCount: m[2] === undefined ? 1 : Number(m[2]), lines: [] };
+      out.push(current);
+    } else if (current && line.startsWith("+")) current.lines.push(line.slice(1));
+  }
+  return out;
+}
+
+// Each file state from `before` to `after`, applying 1 hunk at a time; null when the steps do not end at `after`.
+function hunkSteps(beforeText: string, afterText: string, hs: Hunk[]): string[] | null {
+  const lines = beforeText.split("\n");
+  const states = [beforeText];
+  let offset = 0;
+  for (const h of hs) {
+    const at = (h.oldCount === 0 ? h.oldStart : h.oldStart - 1) + offset;
+    lines.splice(at, h.oldCount, ...h.lines);
+    offset += h.lines.length - h.oldCount;
+    states.push(lines.join("\n"));
+  }
+  return states[states.length - 1] === afterText ? states : null;
+}
 
 const rev = (git(["rev-parse", "--verify", `${revArg}^{commit}`]) as string).trim();
 
@@ -106,7 +149,10 @@ async function main() {
   }
 
   async function prepare(abs: string, blob: string): Promise<Prepared | null> {
-    const buffer = git(["show", blob], "buffer") as Buffer;
+    return prepareBuffer(abs, git(["show", blob], "buffer") as Buffer);
+  }
+
+  async function prepareBuffer(abs: string, buffer: Buffer): Promise<Prepared | null> {
     if (
       !isIndexableFile(abs, buffer.length) ||
       buffer.length === 0 ||
@@ -156,16 +202,64 @@ async function main() {
     ownText: 0,
     other: 0,
   };
+  // Each row not kept, by the 1 cause that holds it: what step B (position and neighbours off the row) would keep, what
+  // also needs the file-level columns (imports in content, the skeleton) to stop differing, and what changed for real.
+  type Causes = {
+    kept: number;
+    positionOnly: number;
+    fileLevelOnly: number;
+    positionAndFileLevel: number;
+    ownText: number;
+    anchor: number;
+    other: number;
+  };
+  const causes = new Map<string, Causes>();
+  const causeOf = (ext: string): Causes => {
+    const held = causes.get(ext);
+    if (held) return held;
+    const fresh = { kept: 0, positionOnly: 0, fileLevelOnly: 0, positionAndFileLevel: 0, ownText: 0, anchor: 0, other: 0 };
+    causes.set(ext, fresh);
+    return fresh;
+  };
   let scanned = 0;
+  let splitFailed = 0;
+  const commitsSeen = new Map<string, number>();
 
-  for (const edit of recentEdits()) {
+  async function* replayed(): AsyncGenerator<{ edit: Edit; before: Prepared; after: Prepared }> {
+    for (const edit of recentEdits()) {
+      scanned++;
+      if ((commitsSeen.get(edit.commit) ?? 0) >= perCommit) continue;
+      const abs = path.join(repo, edit.file);
+      if (!(await indexable(abs))) continue;
+      if (!useHunks) {
+        const before = await prepare(abs, edit.before);
+        const after = await prepare(abs, edit.after);
+        if (!before || !after) continue;
+        commitsSeen.set(edit.commit, (commitsSeen.get(edit.commit) ?? 0) + 1);
+        yield { edit, before, after };
+        continue;
+      }
+      const beforeText = (git(["show", edit.before], "buffer") as Buffer).toString("utf-8");
+      const afterText = (git(["show", edit.after], "buffer") as Buffer).toString("utf-8");
+      const states = hunkSteps(beforeText, afterText, hunks(edit.before, edit.after));
+      if (!states) {
+        splitFailed++;
+        continue;
+      }
+      commitsSeen.set(edit.commit, (commitsSeen.get(edit.commit) ?? 0) + 1);
+      let previous = await prepareBuffer(abs, Buffer.from(states[0], "utf-8"));
+      for (const state of states.slice(1)) {
+        const next = await prepareBuffer(abs, Buffer.from(state, "utf-8"));
+        if (previous && next) yield { edit, before: previous, after: next };
+        previous = next;
+      }
+    }
+  }
+
+  for await (const { edit, before, after } of replayed()) {
     if (files.length >= wanted) break;
-    scanned++;
-    const abs = path.join(repo, edit.file);
-    if (!(await indexable(abs))) continue;
-    const before = await prepare(abs, edit.before);
-    const after = await prepare(abs, edit.after);
-    if (!before || !after) continue;
+    const ext = path.extname(edit.file).toLowerCase() || path.basename(edit.file);
+    const cause = causeOf(ext);
 
     let kept: number;
     const keptAfter = new Set<number>();
@@ -211,11 +305,13 @@ async function main() {
       const chunk = after.chunks[i];
       if (row.is_anchor) {
         reasons.anchor++;
+        cause.anchor++;
         return;
       }
       const j = candidates.get(ownText(chunk))?.shift();
       if (j === undefined) {
         reasons.ownText++;
+        cause.ownText++;
         return;
       }
       const a = keptRowFields(row) as Record<string, unknown>;
@@ -231,10 +327,16 @@ async function main() {
       for (const [group, differed] of Object.entries(groups))
         if (differed) reasons[group as keyof typeof groups]++;
       if (!Object.values(groups).some(Boolean)) reasons.other++;
+      const moved = groups.position || groups.neighbours;
+      if (moved && groups.fileLevel) cause.positionAndFileLevel++;
+      else if (moved) cause.positionOnly++;
+      else if (groups.fileLevel) cause.fileLevelOnly++;
+      else cause.other++;
     });
+    cause.kept += kept;
 
     files.push({
-      ext: path.extname(edit.file).toLowerCase() || path.basename(edit.file),
+      ext,
       after: after.rows.length,
       kept,
       loose,
@@ -261,7 +363,12 @@ async function main() {
   const notKept = t.after - t.kept;
   console.log(`from ${rev}`);
   console.log(`repo edits replayed: ${files.length} (of ${scanned} modified files scanned)`);
-  console.log(`mode: ${useBuild ? "build (keepStoredRows)" : "replay multiset"}`);
+  console.log(
+    `mode: ${useBuild ? "build (keepStoredRows)" : "replay multiset"}${useHunks ? ", 1 hunk per edit" : ", whole commit per edit"}${Number.isFinite(perCommit) ? `, at most ${perCommit} files per commit` : ""}`,
+  );
+  console.log(
+    `commits sampled: ${commitsSeen.size}${useHunks ? `; files whose hunks did not rebuild the commit's version, skipped: ${splitFailed}` : ""}`,
+  );
   console.log("");
   console.log(`rows after the edits:                     ${t.after}`);
   console.log(`kept (equal except id, hash):             ${t.kept} (${pct(t.kept, t.after)})`);
@@ -291,6 +398,17 @@ async function main() {
     const e = totals(fs);
     console.log(
       `  ${ext.padEnd(10)} ${String(fs.length).padStart(4)} ${String(e.after).padStart(7)} ${String(e.kept).padStart(7)} ${pct(e.kept, e.after).padStart(6)} ${String(e.loose).padStart(7)} ${pct(e.loose, e.after).padStart(6)} ${String(median(fs.map((f) => f.after - f.kept))).padStart(6)}`,
+    );
+  }
+  console.log("");
+  console.log("by extension, each row by the 1 cause that holds it (share of the type's rows after):");
+  console.log("  ext           kept  step B only  file-level only     both  own text   anchor    other");
+  for (const [ext, fs] of [...byExt].sort((a, b) => b[1].length - a[1].length)) {
+    const c = causeOf(ext);
+    const rows = totals(fs).after;
+    const cell = (n: number, w = 9) => pct(n, rows).padStart(w);
+    console.log(
+      `  ${ext.padEnd(10)}${cell(c.kept)}${cell(c.positionOnly, 13)}${cell(c.fileLevelOnly, 17)}${cell(c.positionAndFileLevel)}${cell(c.ownText, 10)}${cell(c.anchor)}${cell(c.other)}`,
     );
   }
 }
