@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { CONFIG } from "../../config";
 import { getLanguageByExtension } from "../core/languages";
 import type { DocStatus } from "../store/types";
-import { GRAMMARS_DIR } from "./grammar-loader";
+import { GRAMMARS_DIR, readGrammarWasm } from "./grammar-loader";
 
 // web-tree-sitter ships a CommonJS build
 const TreeSitter = require("web-tree-sitter");
@@ -297,7 +297,9 @@ export class TreeSitterChunker {
 
     try {
       const language = Language
-        ? ((await Language.load(wasmPath)) as TreeSitterLanguage | null)
+        ? ((await Language.load(
+            readGrammarWasm(wasmPath),
+          )) as TreeSitterLanguage | null)
         : null;
       this.languages.set(lang, language);
       return language;
