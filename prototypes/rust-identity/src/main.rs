@@ -16,7 +16,8 @@ use store::StoredRow;
 const USAGE: &str = "usage: gmax-rust-identity --store <dir/chunks.lance> --files <list> --out <report> \
 --work <dir> [--node <bin>] [--gmax-root <install>] [--models <dir>] [--force] [--vectors [--ort-lib <libonnxruntime>] [--lancedb-root <dir>]]\n\
        gmax-rust-identity --find <dir/chunks.lance> <SQL LIKE pattern>\n\
-       gmax-rust-identity --grammars";
+       gmax-rust-identity --grammars\n\
+       gmax-rust-identity --chunks <file>...";
 
 struct Args {
     store: String,
@@ -290,6 +291,19 @@ async fn main() -> Result<()> {
     }
     if argv.len() == 2 && argv[1] == "--grammars" {
         grammars().iter().for_each(|l| println!("{l}"));
+        return Ok(());
+    }
+    if argv.len() > 2 && argv[1] == "--chunks" {
+        for path in &argv[2..] {
+            let bytes = std::fs::read(path).with_context(|| format!("read {path}"))?;
+            let rows = chunker::prepare(path, &js::u16s(&String::from_utf8_lossy(&bytes))).map_err(anyhow::Error::msg)?;
+            let spans: Vec<String> = rows
+                .iter()
+                .filter(|r| !r.is_anchor)
+                .map(|r| format!("{}-{}:{}", r.start_line, r.end_line, r.chunk_type))
+                .collect();
+            println!("FILE {} chunks {} {}", path.rsplit('/').next().unwrap_or(path), spans.len(), spans.join(" "));
+        }
         return Ok(());
     }
     let a = args()?;
