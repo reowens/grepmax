@@ -13,7 +13,7 @@ REVISION = "2ab6fa8ea2d674564defd37171ae19079b864b33"
 SNAPSHOT = "ead103a0cc80e4c3fe9f440a496a9bcf2181d0031230dae20bc58031926dc2f1"
 WHEEL = "mlx_embeddings-0.1.1-py2.py3-none-any.whl"
 WHEEL_SHA = "be993225853c42373f8629479dedf48705846bbea9aaed4db68689e3b9e7c13c"
-GENERATION = "8e2958f019e85b3201906cbb2ae8dc35ef1d8bbc2787b0c8350ffe45c12717e4"
+GENERATION = "3d8b95d90d95246f40018889cc2978a72a355633b333b09fcb812a5121810e17"
 GRANITE = "ibm-granite/granite-embedding-small-english-r2"
 COLBERT = "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8"
 

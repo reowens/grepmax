@@ -16,6 +16,42 @@ const log = (...args: unknown[]) => {
   if (LOG_MODELS) console.log(...args);
 };
 
+export const DENSE_MAX_TOKENS = 256;
+
+type EncodedTensor = { data: BigInt64Array; dims?: number[] };
+
+/**
+ * The dense model's input ids. transformers.js cuts a long text after adding
+ * `[CLS]` and `[SEP]`, so it would end on a content token; the HF tokenizer
+ * the MLX path calls keeps `[SEP]`. A row that fills the limit ends with
+ * `[SEP]` here too: `[CLS]`, 254 content tokens, `[SEP]` on every backend.
+ */
+export async function encodeDense(
+  tokenizer: PreTrainedTokenizer,
+  texts: string[],
+) {
+  const encoded = await tokenizer(texts, {
+    padding: true,
+    truncation: true,
+    max_length: DENSE_MAX_TOKENS,
+  });
+  const inputTensor = encoded.input_ids as unknown as EncodedTensor;
+  const inputIds = inputTensor.data;
+  const attentionMask = (encoded.attention_mask as unknown as EncodedTensor)
+    .data;
+  const seqLen =
+    inputTensor.dims?.[1] ??
+    Math.max(1, Math.floor(inputIds.length / texts.length));
+  if (seqLen === DENSE_MAX_TOKENS) {
+    const sep = BigInt(tokenizer.sep_token_id);
+    for (let row = 0; row < texts.length; row++) {
+      const last = (row + 1) * seqLen - 1;
+      if (attentionMask[last] > 0) inputIds[last] = sep;
+    }
+  }
+  return { encoded, inputIds, attentionMask, seqLen };
+}
+
 export class GraniteModel {
   private session: ort.InferenceSession | null = null;
   private tokenizer: PreTrainedTokenizer | null = null;
@@ -142,20 +178,10 @@ export class GraniteModel {
 
   private async inferBatch(texts: string[]): Promise<Float32Array[]> {
     if (!this.session || !this.tokenizer) return [];
-    const encoded = await this.tokenizer(texts, {
-      padding: true,
-      truncation: true,
-      max_length: 256,
-    });
-
-    type EncodedTensor = { data: BigInt64Array; dims?: number[] };
-    const inputTensor = encoded.input_ids as unknown as EncodedTensor;
-    const attentionTensor = encoded.attention_mask as unknown as EncodedTensor;
-    const inputIds = inputTensor.data;
-    const attentionMask = attentionTensor.data;
-    const seqLen =
-      inputTensor.dims?.[1] ??
-      Math.max(1, Math.floor(inputIds.length / texts.length));
+    const { encoded, inputIds, attentionMask, seqLen } = await encodeDense(
+      this.tokenizer,
+      texts,
+    );
 
     const tokenTypeIdsRaw = (
       encoded as Partial<{ token_type_ids: EncodedTensor }>
