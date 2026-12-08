@@ -1,0 +1,11 @@
+{
+  "name": "llm-start",
+  "note": "no model configured: the LLM is disabled",
+  "request": {
+    "cmd": "llm-start"
+  },
+  "response": {
+    "ok": false,
+    "error": "LLM is disabled. Run `gmax llm on` to enable."
+  }
+}

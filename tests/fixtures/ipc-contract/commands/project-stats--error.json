@@ -1,0 +1,11 @@
+{
+  "name": "project-stats--error",
+  "request": {
+    "cmd": "project-stats",
+    "root": "<repo>/missing"
+  },
+  "response": {
+    "ok": false,
+    "error": "project not registered"
+  }
+}

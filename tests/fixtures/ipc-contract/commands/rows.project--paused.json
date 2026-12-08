@@ -1,0 +1,12 @@
+{
+  "name": "rows.project--paused",
+  "request": {
+    "cmd": "rows.project",
+    "projectRoot": "<repo>"
+  },
+  "response": {
+    "ok": false,
+    "error": "gmax is serving bounded reads; indexing and heavy work are paused: ipc-fixture",
+    "code": "DAEMON_PAUSED"
+  }
+}

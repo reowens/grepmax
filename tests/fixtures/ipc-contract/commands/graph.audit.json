@@ -1,0 +1,87 @@
+{
+  "name": "graph.audit",
+  "request": {
+    "cmd": "graph.audit",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "top": 5
+  },
+  "response": {
+    "ok": true,
+    "audit": {
+      "ambiguousSymbols": 1,
+      "scannedChunks": 32,
+      "scannedFiles": 8,
+      "godNodes": [
+        {
+          "symbol": "Calculator",
+          "file": "src/math.ts",
+          "line": 10,
+          "inboundFiles": 1,
+          "totalRefs": 2,
+          "defFiles": 1
+        },
+        {
+          "symbol": "formatResult",
+          "file": "src/format.ts",
+          "line": 0,
+          "inboundFiles": 1,
+          "totalRefs": 1,
+          "defFiles": 1
+        },
+        {
+          "symbol": "multiply",
+          "file": "src/math.ts",
+          "line": 4,
+          "inboundFiles": 1,
+          "totalRefs": 1,
+          "defFiles": 1
+        }
+      ],
+      "hubFiles": [
+        {
+          "file": "src/math.ts",
+          "dependents": 1,
+          "defines": 5,
+          "fanOut": 1
+        },
+        {
+          "file": "src/format.ts",
+          "dependents": 1,
+          "defines": 2,
+          "fanOut": 0
+        }
+      ],
+      "fileCycles": [],
+      "deadCandidates": [
+        {
+          "symbol": "Summary",
+          "file": "py/stats.py",
+          "line": 15
+        },
+        {
+          "symbol": "__init__",
+          "file": "py/stats.py",
+          "line": 16
+        },
+        {
+          "symbol": "describe",
+          "file": "py/stats.py",
+          "line": 19
+        },
+        {
+          "symbol": "formatGreeting",
+          "file": "swift/Greeter.swift",
+          "line": 2
+        },
+        {
+          "symbol": "GreeterService",
+          "file": "swift/Greeter.swift",
+          "line": 14
+        }
+      ],
+      "deadTotal": 6
+    }
+  }
+}

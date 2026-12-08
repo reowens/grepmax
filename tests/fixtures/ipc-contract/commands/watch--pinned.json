@@ -1,0 +1,14 @@
+{
+  "name": "watch--pinned",
+  "request": {
+    "cmd": "watch",
+    "root": "<repo>",
+    "holder": "fixture-pin",
+    "pinned": true
+  },
+  "response": {
+    "ok": true,
+    "pid": "<pid>",
+    "pinned": true
+  }
+}

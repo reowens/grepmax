@@ -1,0 +1,107 @@
+{
+  "name": "graph.peek",
+  "request": {
+    "cmd": "graph.peek",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "target": "Calculator",
+    "depth": 1,
+    "includeTests": true
+  },
+  "response": {
+    "ok": true,
+    "peek": {
+      "defChunks": [
+        {
+          "path": "<repo>/src/math.ts",
+          "startLine": 10
+        }
+      ],
+      "graph": {
+        "center": {
+          "symbol": "Calculator",
+          "file": "<repo>/src/math.ts",
+          "line": 10,
+          "role": "DEFINITION",
+          "calls": [
+            "push",
+            "reduce",
+            "add"
+          ],
+          "calledBy": [],
+          "complexity": 1
+        },
+        "callers": [
+          {
+            "symbol": "computeTotal",
+            "file": "<repo>/src/app.ts",
+            "line": 3,
+            "role": "DEFINITION",
+            "calls": [
+              "Calculator",
+              "push",
+              "total"
+            ],
+            "calledBy": [],
+            "complexity": 1,
+            "edgeKind": "free",
+            "confidence": "EXTRACTED"
+          },
+          {
+            "symbol": "push",
+            "file": "<repo>/src/math.ts",
+            "line": 13,
+            "role": "DEFINITION",
+            "calls": [
+              "push"
+            ],
+            "calledBy": [],
+            "complexity": 1,
+            "edgeKind": "type",
+            "confidence": "INFERRED"
+          }
+        ],
+        "callees": [
+          {
+            "symbol": "push",
+            "file": "<repo>/src/math.ts",
+            "line": 13,
+            "role": "DEFINITION",
+            "calls": [
+              "push"
+            ],
+            "calledBy": [],
+            "complexity": 1
+          },
+          {
+            "symbol": "reduce",
+            "file": "",
+            "line": 0,
+            "role": "",
+            "calls": [],
+            "calledBy": [],
+            "resolution": "ambiguous-member",
+            "confidence": "INFERRED"
+          },
+          {
+            "symbol": "add",
+            "file": "<repo>/src/math.ts",
+            "line": 0,
+            "role": "DEFINITION",
+            "calls": [],
+            "calledBy": [],
+            "complexity": 1
+          }
+        ]
+      },
+      "meta": {
+        "isExported": true,
+        "startLine": 10,
+        "endLine": 21
+      },
+      "callerTree": null,
+      "footerTests": []
+    }
+  }
+}

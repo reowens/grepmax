@@ -1,0 +1,19 @@
+{
+  "name": "rows.locate--error",
+  "request": {
+    "cmd": "rows.locate",
+    "projectRoot": "<repo>",
+    "select": [
+      "path"
+    ],
+    "matches": [
+      {
+        "kind": "bogus"
+      }
+    ]
+  },
+  "response": {
+    "ok": false,
+    "error": "invalid match"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "name": "summarize",
+  "note": "generateSummaries is a no-op stub",
+  "request": {
+    "cmd": "summarize",
+    "root": "<repo>",
+    "limit": 5
+  },
+  "stream": {
+    "progressKeys": [],
+    "done": {
+      "type": "done",
+      "ok": true,
+      "summarized": 0,
+      "remaining": 0
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "name": "graph.risk",
+  "request": {
+    "cmd": "graph.risk",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "symbols": [
+      "add",
+      "formatResult"
+    ]
+  },
+  "response": {
+    "ok": true,
+    "facts": [
+      {
+        "symbol": "add",
+        "file": "<repo>/src/math.ts",
+        "line": 0,
+        "callerCount": 3,
+        "hasTests": true
+      },
+      {
+        "symbol": "formatResult",
+        "file": "<repo>/src/format.ts",
+        "line": 0,
+        "callerCount": 1,
+        "hasTests": false
+      }
+    ]
+  }
+}

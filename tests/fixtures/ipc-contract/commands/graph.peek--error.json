@@ -1,0 +1,11 @@
+{
+  "name": "graph.peek--error",
+  "request": {
+    "cmd": "graph.peek",
+    "projectRoot": "<repo>"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing target"
+  }
+}

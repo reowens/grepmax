@@ -1,0 +1,69 @@
+{
+  "name": "documents.search",
+  "request": {
+    "cmd": "documents.search",
+    "contractVersion": 1,
+    "checkout": "<repo>",
+    "projectRoot": "<repo>",
+    "store": "<home>/lancedb",
+    "generation": 1,
+    "query": "how do I add numbers",
+    "prefixes": [
+      "<repo>"
+    ]
+  },
+  "response": {
+    "ok": true,
+    "root": "<repo>",
+    "store": "<home>/lancedb",
+    "generation": 1,
+    "indexState": {
+      "indexing": false,
+      "verifying": false,
+      "degraded": false,
+      "catchupRunning": false,
+      "pendingFiles": 0,
+      "failedFiles": 0,
+      "overflowCount": 0,
+      "lastReconciledAt": "<epoch-ms>",
+      "catchupMs": "<number>",
+      "watcherMode": "native"
+    },
+    "matches": [
+      {
+        "path": "<repo>/docs/guide.md",
+        "startLine": 1,
+        "endLine": 14,
+        "score": 0.8419,
+        "hash": "7b875e72d794e762d6557249ca17e0d10fea0a16e389be3d2b6d3af03fad6cdd",
+        "hashAlgorithm": "sha256-bytes"
+      },
+      {
+        "path": "<repo>/docs/guide.md",
+        "startLine": 1,
+        "endLine": 13,
+        "score": 0.8305,
+        "hash": "7b875e72d794e762d6557249ca17e0d10fea0a16e389be3d2b6d3af03fad6cdd",
+        "hashAlgorithm": "sha256-bytes"
+      },
+      {
+        "path": "<repo>/README.md",
+        "startLine": 1,
+        "endLine": 9,
+        "score": 0.8296,
+        "hash": "600af7ebd78cdfc044a83de70c1250253f3c644a725fba386d1696d52901dbfd",
+        "hashAlgorithm": "sha256-bytes"
+      },
+      {
+        "path": "<repo>/README.md",
+        "startLine": 1,
+        "endLine": 8,
+        "score": 0.8276,
+        "hash": "600af7ebd78cdfc044a83de70c1250253f3c644a725fba386d1696d52901dbfd",
+        "hashAlgorithm": "sha256-bytes"
+      }
+    ],
+    "retrieval": "dense",
+    "candidateLimit": 50
+  }
+}

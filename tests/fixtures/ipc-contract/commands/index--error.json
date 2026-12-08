@@ -1,0 +1,10 @@
+{
+  "name": "index--error",
+  "request": {
+    "cmd": "index"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing root"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "graph.neighbors--error",
+  "request": {
+    "cmd": "graph.neighbors",
+    "projectRoot": "<repo>",
+    "symbol": "runApp",
+    "direction": "sideways"
+  },
+  "response": {
+    "ok": false,
+    "error": "invalid direction"
+  }
+}

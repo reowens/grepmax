@@ -1,0 +1,13 @@
+{
+  "name": "search--error-limit",
+  "request": {
+    "cmd": "search",
+    "projectRoot": "<repo>",
+    "query": "x",
+    "limit": 0
+  },
+  "response": {
+    "ok": false,
+    "error": "invalid limit"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "rows.skeleton--error",
+  "request": {
+    "cmd": "rows.skeleton",
+    "projectRoot": "<repo>",
+    "path": "../outside.ts"
+  },
+  "response": {
+    "ok": false,
+    "error": "Path is outside project root: <tmp>/outside.ts"
+  }
+}

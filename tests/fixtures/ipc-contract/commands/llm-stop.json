@@ -1,0 +1,10 @@
+{
+  "name": "llm-stop",
+  "note": "no model configured",
+  "request": {
+    "cmd": "llm-stop"
+  },
+  "response": {
+    "ok": true
+  }
+}

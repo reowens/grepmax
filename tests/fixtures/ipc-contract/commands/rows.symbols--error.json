@@ -1,0 +1,12 @@
+{
+  "name": "rows.symbols--error",
+  "request": {
+    "cmd": "rows.symbols",
+    "projectRoot": "<repo>/missing"
+  },
+  "response": {
+    "ok": false,
+    "error": "project not registered",
+    "hint": "run: gmax add <repo>/missing"
+  }
+}

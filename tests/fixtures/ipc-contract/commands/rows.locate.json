@@ -1,0 +1,141 @@
+{
+  "name": "rows.locate",
+  "request": {
+    "cmd": "rows.locate",
+    "projectRoot": "<repo>",
+    "select": [
+      "path",
+      "start_line",
+      "end_line",
+      "defined_symbols"
+    ],
+    "matches": [
+      {
+        "kind": "definedSymbol",
+        "symbol": "mean"
+      },
+      {
+        "kind": "path",
+        "path": "swift/Greeter.swift"
+      },
+      {
+        "kind": "contentLike",
+        "value": "%formatResult%"
+      }
+    ],
+    "limit": 20
+  },
+  "response": {
+    "ok": true,
+    "rows": [
+      [
+        {
+          "path": "<repo>/py/stats.py",
+          "start_line": 8,
+          "end_line": 12,
+          "defined_symbols": [
+            "mean"
+          ]
+        }
+      ],
+      [
+        {
+          "path": "<repo>/swift/Greeter.swift",
+          "start_line": 0,
+          "end_line": 20,
+          "defined_symbols": []
+        },
+        {
+          "path": "<repo>/swift/Greeter.swift",
+          "start_line": 0,
+          "end_line": 2,
+          "defined_symbols": []
+        },
+        {
+          "path": "<repo>/swift/Greeter.swift",
+          "start_line": 2,
+          "end_line": 4,
+          "defined_symbols": [
+            "formatGreeting"
+          ]
+        },
+        {
+          "path": "<repo>/swift/Greeter.swift",
+          "start_line": 6,
+          "end_line": 12,
+          "defined_symbols": [
+            "Greeter"
+          ]
+        },
+        {
+          "path": "<repo>/swift/Greeter.swift",
+          "start_line": 9,
+          "end_line": 11,
+          "defined_symbols": [
+            "greet"
+          ]
+        },
+        {
+          "path": "<repo>/swift/Greeter.swift",
+          "start_line": 14,
+          "end_line": 20,
+          "defined_symbols": [
+            "GreeterService"
+          ]
+        },
+        {
+          "path": "<repo>/swift/Greeter.swift",
+          "start_line": 17,
+          "end_line": 19,
+          "defined_symbols": [
+            "welcome"
+          ]
+        }
+      ],
+      [
+        {
+          "path": "<repo>/src/app.ts",
+          "start_line": 0,
+          "end_line": 13,
+          "defined_symbols": []
+        },
+        {
+          "path": "<repo>/src/app.ts",
+          "start_line": 0,
+          "end_line": 3,
+          "defined_symbols": []
+        },
+        {
+          "path": "<repo>/src/app.ts",
+          "start_line": 3,
+          "end_line": 7,
+          "defined_symbols": [
+            "computeTotal"
+          ]
+        },
+        {
+          "path": "<repo>/src/app.ts",
+          "start_line": 9,
+          "end_line": 13,
+          "defined_symbols": [
+            "runApp"
+          ]
+        },
+        {
+          "path": "<repo>/src/format.ts",
+          "start_line": 0,
+          "end_line": 6,
+          "defined_symbols": []
+        },
+        {
+          "path": "<repo>/src/format.ts",
+          "start_line": 0,
+          "end_line": 2,
+          "defined_symbols": [
+            "formatResult"
+          ]
+        }
+      ]
+    ]
+  }
+}

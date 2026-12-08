@@ -1,0 +1,10 @@
+{
+  "name": "shutdown",
+  "request": {
+    "cmd": "shutdown",
+    "reason": "ipc-fixture"
+  },
+  "response": {
+    "ok": true
+  }
+}

@@ -1,0 +1,185 @@
+{
+  "name": "status",
+  "request": {
+    "cmd": "status"
+  },
+  "response": {
+    "backgroundEmbedding": {
+      "mode": "local",
+      "state": "local",
+      "active": false
+    },
+    "ok": true,
+    "pid": "<pid>",
+    "uptime": "<duration>",
+    "projects": [
+      {
+        "root": "<repo>",
+        "status": "watching",
+        "indexState": {
+          "indexing": false,
+          "pendingFiles": 0,
+          "verifying": false,
+          "failedFiles": 0,
+          "degraded": false,
+          "watcherMode": "native",
+          "catchupRunning": false,
+          "lastReconciledAt": "<epoch-ms>",
+          "overflowCount": 0,
+          "catchupMs": "<number>",
+          "watcherRecovery": {
+            "gapCount": 0,
+            "terminalErrorCount": 0,
+            "coveredGapCount": 0,
+            "outstandingGapCount": 0,
+            "reconciliationNeeded": false,
+            "scanCount": 1,
+            "lastScan": {
+              "id": 1,
+              "startedAt": "<epoch-ms>",
+              "gapCountAtStart": 0,
+              "terminalErrorCountAtStart": 0,
+              "outcome": "complete",
+              "finishedAt": "<epoch-ms>"
+            },
+            "lastCompleteScan": {
+              "id": 1,
+              "startedAt": "<epoch-ms>",
+              "gapCountAtStart": 0,
+              "terminalErrorCountAtStart": 0,
+              "outcome": "complete",
+              "finishedAt": "<epoch-ms>"
+            },
+            "exclusions": {
+              "attached": true,
+              "literalCount": 0,
+              "filterCount": 185,
+              "fingerprint": "eae704282558bf36568f67477b3e1fae7b02e8a6ec4837bfdb5c1632b2fd6098"
+            }
+          },
+          "queue": {
+            "live": 0,
+            "catchup": 0,
+            "cleanup": 0,
+            "activeFiles": 0,
+            "oldestLiveEditAgeMs": null
+          }
+        }
+      },
+      {
+        "root": "<scratch>",
+        "status": "watching",
+        "indexState": {
+          "indexing": false,
+          "pendingFiles": 0,
+          "verifying": false,
+          "failedFiles": 0,
+          "degraded": false,
+          "watcherMode": "native",
+          "catchupRunning": false,
+          "lastReconciledAt": "<epoch-ms>",
+          "overflowCount": 0,
+          "catchupMs": "<number>",
+          "watcherRecovery": {
+            "gapCount": 0,
+            "terminalErrorCount": 0,
+            "coveredGapCount": 0,
+            "outstandingGapCount": 0,
+            "reconciliationNeeded": false,
+            "scanCount": 1,
+            "lastScan": {
+              "id": 1,
+              "startedAt": "<epoch-ms>",
+              "gapCountAtStart": 0,
+              "terminalErrorCountAtStart": 0,
+              "outcome": "complete",
+              "finishedAt": "<epoch-ms>"
+            },
+            "lastCompleteScan": {
+              "id": 1,
+              "startedAt": "<epoch-ms>",
+              "gapCountAtStart": 0,
+              "terminalErrorCountAtStart": 0,
+              "outcome": "complete",
+              "finishedAt": "<epoch-ms>"
+            },
+            "exclusions": {
+              "attached": true,
+              "literalCount": 0,
+              "filterCount": 185,
+              "fingerprint": "eae704282558bf36568f67477b3e1fae7b02e8a6ec4837bfdb5c1632b2fd6098"
+            }
+          },
+          "queue": {
+            "live": 0,
+            "catchup": 0,
+            "cleanup": 0,
+            "activeFiles": 0,
+            "oldestLiveEditAgeMs": null
+          }
+        }
+      }
+    ],
+    "leases": [
+      {
+        "root": "<repo>",
+        "holder": "cli",
+        "expiresAt": "<epoch-ms>"
+      },
+      {
+        "root": "<scratch>",
+        "holder": "cli",
+        "expiresAt": "<epoch-ms>"
+      }
+    ],
+    "diskPressure": "ok",
+    "mlx": {
+      "enabled": false,
+      "state": "stopped",
+      "port": 8100,
+      "model": "ibm-granite/granite-embedding-small-english-r2",
+      "pid": null
+    },
+    "workers": 1,
+    "resources": null,
+    "compaction": {
+      "status": "skipped",
+      "reason": "full-table maintenance disabled by host-safety containment; version cleanup runs independently",
+      "at": "<epoch-ms>",
+      "attempts": 0,
+      "elapsedMs": "<number>"
+    },
+    "versionCleanup": null,
+    "boundedMaintenance": null,
+    "workerThreads": {
+      "value": 1,
+      "source": "env"
+    },
+    "cpuConfiguration": {
+      "capacity": {
+        "affinityCpus": "<host>",
+        "quotaCpus": null,
+        "quotaStatus": "<host>",
+        "effectiveCpus": "<host>"
+      },
+      "maxWorkers": 1,
+      "automaticWorkerThreads": "<host>",
+      "backgroundIndexingLimit": 1
+    },
+    "embeddingConfiguration": {
+      "generation": {
+        "tier": "small",
+        "vectorDim": 384,
+        "onnxModel": "onnx-community/granite-embedding-small-english-r2-ONNX",
+        "mlxModel": "ibm-granite/granite-embedding-small-english-r2",
+        "colbertModel": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8",
+        "onnxProfile": "dense=model_quantized.onnx;sep256;colbert=1-per-call",
+        "fingerprint": "3d8b95d90d95246f40018889cc2978a72a355633b333b09fcb812a5121810e17"
+      },
+      "embedMode": "cpu"
+    },
+    "service": {
+      "mode": "active"
+    }
+  }
+}

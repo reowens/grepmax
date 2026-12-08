@@ -1,0 +1,36 @@
+{
+  "name": "project-stats",
+  "request": {
+    "cmd": "project-stats",
+    "root": "<repo>"
+  },
+  "response": {
+    "ok": true,
+    "files": 8,
+    "chunks": 32,
+    "vectorDim": 384,
+    "modelTier": "small",
+    "embedMode": "cpu",
+    "indexedAt": "<time>",
+    "watching": true,
+    "configuredEmbedding": {
+      "tier": "small",
+      "vectorDim": 384,
+      "onnxModel": "onnx-community/granite-embedding-small-english-r2-ONNX",
+      "mlxModel": "ibm-granite/granite-embedding-small-english-r2",
+      "colbertModel": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8",
+      "onnxProfile": "dense=model_quantized.onnx;sep256;colbert=1-per-call",
+      "fingerprint": "3d8b95d90d95246f40018889cc2978a72a355633b333b09fcb812a5121810e17"
+    },
+    "builtEmbedding": {
+      "tier": "small",
+      "vectorDim": 384,
+      "onnxModel": "onnx-community/granite-embedding-small-english-r2-ONNX",
+      "mlxModel": "ibm-granite/granite-embedding-small-english-r2",
+      "colbertModel": "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8",
+      "onnxProfile": "dense=model_quantized.onnx;sep256;colbert=1-per-call",
+      "fingerprint": "3d8b95d90d95246f40018889cc2978a72a355633b333b09fcb812a5121810e17"
+    },
+    "embeddingState": "current"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "remove--error",
+  "request": {
+    "cmd": "remove"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing root"
+  }
+}

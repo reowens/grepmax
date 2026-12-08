@@ -1,0 +1,92 @@
+{
+  "name": "vector.similar",
+  "request": {
+    "cmd": "vector.similar",
+    "projectRoot": "<repo>",
+    "absPath": "<repo>/src/math.ts",
+    "symbol": "add",
+    "limit": 5
+  },
+  "response": {
+    "ok": true,
+    "status": "ok",
+    "results": [
+      {
+        "path": "<repo>/src/math.ts",
+        "start_line": 10,
+        "end_line": 21,
+        "defined_symbols": [
+          "Calculator"
+        ],
+        "role": "DEFINITION",
+        "_distance": 0.1004
+      },
+      {
+        "path": "<repo>/src/app.ts",
+        "start_line": 0,
+        "end_line": 13,
+        "defined_symbols": [],
+        "role": "",
+        "_distance": 0.1243
+      },
+      {
+        "path": "<repo>/src/math.ts",
+        "start_line": 18,
+        "end_line": 20,
+        "defined_symbols": [
+          "total"
+        ],
+        "role": "DEFINITION",
+        "_distance": 0.1405
+      },
+      {
+        "path": "<repo>/src/math.ts",
+        "start_line": 13,
+        "end_line": 16,
+        "defined_symbols": [
+          "push"
+        ],
+        "role": "DEFINITION",
+        "_distance": 0.1492
+      },
+      {
+        "path": "<repo>/src/app.ts",
+        "start_line": 3,
+        "end_line": 7,
+        "defined_symbols": [
+          "computeTotal"
+        ],
+        "role": "DEFINITION",
+        "_distance": 0.1527
+      },
+      {
+        "path": "<repo>/src/math.ts",
+        "start_line": 4,
+        "end_line": 8,
+        "defined_symbols": [
+          "multiply"
+        ],
+        "role": "DEFINITION",
+        "_distance": 0.1551
+      },
+      {
+        "path": "<repo>/src/app.ts",
+        "start_line": 9,
+        "end_line": 13,
+        "defined_symbols": [
+          "runApp"
+        ],
+        "role": "DEFINITION",
+        "_distance": 0.2034
+      },
+      {
+        "path": "<repo>/src/app.ts",
+        "start_line": 0,
+        "end_line": 3,
+        "defined_symbols": [],
+        "role": "",
+        "_distance": 0.2411
+      }
+    ]
+  }
+}

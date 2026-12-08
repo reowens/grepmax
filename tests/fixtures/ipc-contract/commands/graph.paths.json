@@ -1,0 +1,48 @@
+{
+  "name": "graph.paths",
+  "request": {
+    "cmd": "graph.paths",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "from": "runApp",
+    "to": "add",
+    "direction": "callees",
+    "maxHops": 4
+  },
+  "response": {
+    "ok": true,
+    "path": [
+      "runApp",
+      "multiply",
+      "add"
+    ],
+    "work": {
+      "version": 1,
+      "status": "complete",
+      "outcome": "target_found",
+      "reasons": [],
+      "limits": {
+        "visitedNodes": 1000,
+        "queuedNodes": 1000,
+        "resultNodes": 1000,
+        "expansions": 1000,
+        "examinedEdges": 10000,
+        "symbolItems": 20000,
+        "fetchedRows": 10000,
+        "queries": 1500,
+        "deadlineMs": "<number>"
+      },
+      "counts": {
+        "visitedNodes": 7,
+        "queuedNodes": 4,
+        "resultNodes": 3,
+        "expansions": 3,
+        "examinedEdges": 7,
+        "symbolItems": 12,
+        "fetchedRows": 7,
+        "queries": 4
+      }
+    }
+  }
+}

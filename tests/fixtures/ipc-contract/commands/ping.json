@@ -1,0 +1,29 @@
+{
+  "name": "ping",
+  "request": {
+    "cmd": "ping"
+  },
+  "response": {
+    "ok": true,
+    "ready": true,
+    "pid": "<pid>",
+    "uptime": "<duration>",
+    "version": "<version>",
+    "operationStatus": "open",
+    "service": {
+      "mode": "active"
+    },
+    "resourceGeneration": 1,
+    "rebuildPending": false,
+    "capabilities": {
+      "exclusiveGenerationRebuild": 1,
+      "readVerbs": 1,
+      "searchDiagnostics": 1,
+      "existingIndexOnlySearch": 1,
+      "perFileSearch": 1,
+      "ftsBuild": 1,
+      "watchLeases": 1,
+      "watchPins": 1
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "repair-v2--error",
+  "request": {
+    "cmd": "repair-v2",
+    "protocol": 0
+  },
+  "response": {
+    "ok": false,
+    "error": "unsupported exclusive rebuild protocol",
+    "code": "REBUILD_PROTOCOL_REQUIRED"
+  }
+}

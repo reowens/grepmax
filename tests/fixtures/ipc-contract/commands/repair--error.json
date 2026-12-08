@@ -1,0 +1,12 @@
+{
+  "name": "repair--error",
+  "note": "the legacy repair protocol always refuses",
+  "request": {
+    "cmd": "repair"
+  },
+  "response": {
+    "ok": false,
+    "error": "legacy repair protocol is disabled; restart gmax and use repair-v2",
+    "code": "REBUILD_PROTOCOL_REQUIRED"
+  }
+}

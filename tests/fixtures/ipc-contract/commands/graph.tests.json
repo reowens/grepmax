@@ -1,0 +1,25 @@
+{
+  "name": "graph.tests",
+  "request": {
+    "cmd": "graph.tests",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "symbols": [
+      "add",
+      "multiply"
+    ],
+    "depth": 2
+  },
+  "response": {
+    "ok": true,
+    "hits": [
+      {
+        "file": "<repo>/tests/math.test.ts",
+        "symbol": "(referenced)",
+        "line": 0,
+        "hops": -1
+      }
+    ]
+  }
+}

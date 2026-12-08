@@ -1,0 +1,1238 @@
+{
+  "name": "vector.surprises",
+  "request": {
+    "cmd": "vector.surprises",
+    "projectRoot": "<repo>",
+    "options": {},
+    "top": 5
+  },
+  "response": {
+    "ok": true,
+    "summary": {
+      "projectRoot": "<repo>",
+      "rows": 32,
+      "codeRows": 19,
+      "sampledAnchors": 19,
+      "graphFileEdges": 2,
+      "options": {
+        "sample": 160,
+        "neighbors": 20,
+        "dirDepth": 3,
+        "minSimilarity": 0,
+        "maxRows": 50000,
+        "includeTests": false,
+        "includeEval": false,
+        "includeGenerated": false
+      },
+      "filters": {
+        "rawNeighbors": 532,
+        "sameChunk": 19,
+        "sameFile": 90,
+        "nonCode": 73,
+        "weakCode": 89,
+        "tests": 0,
+        "evalHarness": 0,
+        "generated": 0,
+        "sameDirBucket": 48,
+        "graphEdge": 0,
+        "belowThreshold": 0
+      },
+      "acceptedPairs": 115,
+      "acceptedFilePairs": 7,
+      "similarity": {
+        "min": 0.698,
+        "p50": 0.756,
+        "p90": 0.802,
+        "max": 0.86,
+        "mean": 0.758
+      },
+      "distance": {
+        "min": 0.162,
+        "p50": 0.323,
+        "p90": 0.387,
+        "max": 0.433,
+        "mean": 0.322
+      },
+      "actionabilityScore": {
+        "min": 0.696,
+        "p50": 0.746,
+        "p90": 0.934,
+        "max": 0.96,
+        "mean": 0.788
+      }
+    },
+    "findings": [
+      {
+        "fileA": "py/stats.py",
+        "fileB": "src/math.ts",
+        "pairCount": 25,
+        "maxSimilarity": 0.86,
+        "medianSimilarity": 0.787,
+        "representative": {
+          "similarity": 0.8604,
+          "distance": 0.1622,
+          "source": {
+            "id": "<uuid-1>",
+            "path": "<repo>/py/stats.py",
+            "relPath": "py/stats.py",
+            "startLine": 0,
+            "endLine": 5,
+            "role": "DEFINITION",
+            "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Function: total\ndef total(values):\n    \"\"\"Sum a list of numbers.\"\"\"\n    result = 0\n    for value in values:\n        result += value\n    return result",
+            "definedSymbols": [
+              "total"
+            ],
+            "referencedSymbols": [],
+            "typeReferencedSymbols": []
+          },
+          "target": {
+            "id": "<uuid-2>",
+            "path": "<repo>/src/math.ts",
+            "relPath": "src/math.ts",
+            "startLine": 18,
+            "endLine": 20,
+            "role": "DEFINITION",
+            "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator > Method: total\ntotal(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }",
+            "definedSymbols": [
+              "total"
+            ],
+            "referencedSymbols": [
+              "reduce",
+              "add"
+            ],
+            "typeReferencedSymbols": []
+          },
+          "scoreParts": {
+            "base": 0.86,
+            "sameSymbolBoost": 0.08,
+            "symbolShapeBoost": 0,
+            "implementationBoost": 0,
+            "supportBoost": 0.06,
+            "tinyHelperPenalty": 0.04,
+            "typeConstantPenalty": 0,
+            "wrapperPenalty": 0,
+            "genericSymbolPenalty": 0,
+            "score": 0.96,
+            "reasons": [
+              "multi-pair",
+              "same-symbol",
+              "tiny-helper"
+            ]
+          }
+        },
+        "examples": [
+          {
+            "similarity": 0.8604,
+            "distance": 0.1622,
+            "source": {
+              "id": "<uuid-1>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 0,
+              "endLine": 5,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Function: total\ndef total(values):\n    \"\"\"Sum a list of numbers.\"\"\"\n    result = 0\n    for value in values:\n        result += value\n    return result",
+              "definedSymbols": [
+                "total"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-2>",
+              "path": "<repo>/src/math.ts",
+              "relPath": "src/math.ts",
+              "startLine": 18,
+              "endLine": 20,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator > Method: total\ntotal(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }",
+              "definedSymbols": [
+                "total"
+              ],
+              "referencedSymbols": [
+                "reduce",
+                "add"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "scoreParts": {
+              "base": 0.86,
+              "sameSymbolBoost": 0.08,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.04,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.96,
+              "reasons": [
+                "multi-pair",
+                "same-symbol",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.8231,
+            "distance": 0.2149,
+            "source": {
+              "id": "<uuid-1>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 0,
+              "endLine": 5,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Function: total\ndef total(values):\n    \"\"\"Sum a list of numbers.\"\"\"\n    result = 0\n    for value in values:\n        result += value\n    return result",
+              "definedSymbols": [
+                "total"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-3>",
+              "path": "<repo>/src/math.ts",
+              "relPath": "src/math.ts",
+              "startLine": 10,
+              "endLine": 21,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator\nexport class Calculator {\n  private readonly values: number[] = [];\n\n  push(value: number): Calculator {\n    this.values.push(value);\n    return this;\n  }\n\n  total(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }\n}",
+              "definedSymbols": [
+                "Calculator"
+              ],
+              "referencedSymbols": [
+                "push",
+                "reduce",
+                "add"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "scoreParts": {
+              "base": 0.823,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0.015,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.06,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.838,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.787,
+            "distance": 0.2707,
+            "source": {
+              "id": "<uuid-4>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 8,
+              "endLine": 12,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Function: mean\ndef mean(values):\n    \"\"\"Average of a list of numbers.\"\"\"\n    if not values:\n        return 0\n    return total(values) / len(values)",
+              "definedSymbols": [
+                "mean"
+              ],
+              "referencedSymbols": [
+                "total",
+                "len"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-3>",
+              "path": "<repo>/src/math.ts",
+              "relPath": "src/math.ts",
+              "startLine": 10,
+              "endLine": 21,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator\nexport class Calculator {\n  private readonly values: number[] = [];\n\n  push(value: number): Calculator {\n    this.values.push(value);\n    return this;\n  }\n\n  total(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }\n}",
+              "definedSymbols": [
+                "Calculator"
+              ],
+              "referencedSymbols": [
+                "push",
+                "reduce",
+                "add"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "scoreParts": {
+              "base": 0.787,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0.015,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.06,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.802,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          }
+        ],
+        "score": 0.96,
+        "reasons": [
+          "multi-pair",
+          "same-symbol",
+          "tiny-helper"
+        ],
+        "topSimilarities": [
+          0.86,
+          0.828,
+          0.823,
+          0.82,
+          0.81
+        ]
+      },
+      {
+        "fileA": "py/stats.py",
+        "fileB": "src/app.ts",
+        "pairCount": 10,
+        "maxSimilarity": 0.857,
+        "medianSimilarity": 0.773,
+        "representative": {
+          "similarity": 0.857,
+          "distance": 0.1669,
+          "source": {
+            "id": "<uuid-1>",
+            "path": "<repo>/py/stats.py",
+            "relPath": "py/stats.py",
+            "startLine": 0,
+            "endLine": 5,
+            "role": "DEFINITION",
+            "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Function: total\ndef total(values):\n    \"\"\"Sum a list of numbers.\"\"\"\n    result = 0\n    for value in values:\n        result += value\n    return result",
+            "definedSymbols": [
+              "total"
+            ],
+            "referencedSymbols": [],
+            "typeReferencedSymbols": []
+          },
+          "target": {
+            "id": "<uuid-5>",
+            "path": "<repo>/src/app.ts",
+            "relPath": "src/app.ts",
+            "startLine": 3,
+            "endLine": 7,
+            "role": "DEFINITION",
+            "content": "// <repo>/src/app.ts\nimport { formatResult } from \"./format\";\nimport { Calculator, multiply } from \"./math\";\nFile: <repo>/src/app.ts > Function: computeTotal\nexport function computeTotal(values: number[]): number {\n  const calc = new Calculator();\n  for (const value of values) calc.push(value);\n  return calc.total();\n}",
+            "definedSymbols": [
+              "computeTotal"
+            ],
+            "referencedSymbols": [
+              "Calculator",
+              "push",
+              "total"
+            ],
+            "typeReferencedSymbols": []
+          },
+          "scoreParts": {
+            "base": 0.857,
+            "sameSymbolBoost": 0,
+            "symbolShapeBoost": 0.04,
+            "implementationBoost": 0,
+            "supportBoost": 0.06,
+            "tinyHelperPenalty": 0.04,
+            "typeConstantPenalty": 0,
+            "wrapperPenalty": 0,
+            "genericSymbolPenalty": 0,
+            "score": 0.917,
+            "reasons": [
+              "multi-pair",
+              "similar-symbol",
+              "tiny-helper"
+            ]
+          }
+        },
+        "examples": [
+          {
+            "similarity": 0.857,
+            "distance": 0.1669,
+            "source": {
+              "id": "<uuid-1>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 0,
+              "endLine": 5,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Function: total\ndef total(values):\n    \"\"\"Sum a list of numbers.\"\"\"\n    result = 0\n    for value in values:\n        result += value\n    return result",
+              "definedSymbols": [
+                "total"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-5>",
+              "path": "<repo>/src/app.ts",
+              "relPath": "src/app.ts",
+              "startLine": 3,
+              "endLine": 7,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/app.ts\nimport { formatResult } from \"./format\";\nimport { Calculator, multiply } from \"./math\";\nFile: <repo>/src/app.ts > Function: computeTotal\nexport function computeTotal(values: number[]): number {\n  const calc = new Calculator();\n  for (const value of values) calc.push(value);\n  return calc.total();\n}",
+              "definedSymbols": [
+                "computeTotal"
+              ],
+              "referencedSymbols": [
+                "Calculator",
+                "push",
+                "total"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "scoreParts": {
+              "base": 0.857,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0.04,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.04,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.917,
+              "reasons": [
+                "multi-pair",
+                "similar-symbol",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.818,
+            "distance": 0.2225,
+            "source": {
+              "id": "<uuid-1>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 0,
+              "endLine": 5,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Function: total\ndef total(values):\n    \"\"\"Sum a list of numbers.\"\"\"\n    result = 0\n    for value in values:\n        result += value\n    return result",
+              "definedSymbols": [
+                "total"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-6>",
+              "path": "<repo>/src/app.ts",
+              "relPath": "src/app.ts",
+              "startLine": 9,
+              "endLine": 13,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/app.ts\nimport { formatResult } from \"./format\";\nimport { Calculator, multiply } from \"./math\";\nFile: <repo>/src/app.ts > Function: runApp\nexport function runApp(): string {\n  const total = computeTotal([1, 2, 3]);\n  const area = multiply(4, 5);\n  return formatResult(\"total\", total) + \" \" + formatResult(\"area\", area);\n}",
+              "definedSymbols": [
+                "runApp"
+              ],
+              "referencedSymbols": [
+                "computeTotal",
+                "multiply",
+                "formatResult",
+                "formatResult"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "scoreParts": {
+              "base": 0.818,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.758,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.7945,
+            "distance": 0.2587,
+            "source": {
+              "id": "<uuid-7>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 19,
+              "endLine": 20,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Class: Summary > Function: describe\ndef describe(self):\n        return f\"mean={mean(self.values)} total={total(self.values)}\"",
+              "definedSymbols": [
+                "describe"
+              ],
+              "referencedSymbols": [
+                "mean",
+                "total"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-5>",
+              "path": "<repo>/src/app.ts",
+              "relPath": "src/app.ts",
+              "startLine": 3,
+              "endLine": 7,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/app.ts\nimport { formatResult } from \"./format\";\nimport { Calculator, multiply } from \"./math\";\nFile: <repo>/src/app.ts > Function: computeTotal\nexport function computeTotal(values: number[]): number {\n  const calc = new Calculator();\n  for (const value of values) calc.push(value);\n  return calc.total();\n}",
+              "definedSymbols": [
+                "computeTotal"
+              ],
+              "referencedSymbols": [
+                "Calculator",
+                "push",
+                "total"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "scoreParts": {
+              "base": 0.794,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.734,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          }
+        ],
+        "score": 0.917,
+        "reasons": [
+          "multi-pair",
+          "similar-symbol",
+          "tiny-helper"
+        ],
+        "topSimilarities": [
+          0.857,
+          0.818,
+          0.794,
+          0.794,
+          0.779
+        ]
+      },
+      {
+        "fileA": "src/format.ts",
+        "fileB": "swift/Greeter.swift",
+        "pairCount": 10,
+        "maxSimilarity": 0.828,
+        "medianSimilarity": 0.773,
+        "representative": {
+          "similarity": 0.8275,
+          "distance": 0.2084,
+          "source": {
+            "id": "<uuid-8>",
+            "path": "<repo>/src/format.ts",
+            "relPath": "src/format.ts",
+            "startLine": 0,
+            "endLine": 2,
+            "role": "DEFINITION",
+            "content": "// <repo>/src/format.ts\nFile: <repo>/src/format.ts > Function: formatResult\nexport function formatResult(label: string, value: number): string {\n  return `${label}: ${value.toFixed(2)}`;\n}",
+            "definedSymbols": [
+              "formatResult"
+            ],
+            "referencedSymbols": [
+              "toFixed"
+            ],
+            "typeReferencedSymbols": []
+          },
+          "target": {
+            "id": "<uuid-9>",
+            "path": "<repo>/swift/Greeter.swift",
+            "relPath": "swift/Greeter.swift",
+            "startLine": 2,
+            "endLine": 4,
+            "role": "DEFINITION",
+            "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Function: formatGreeting\nfunc formatGreeting(_ name: String) -> String {\n    return \"Hello, \\(name)!\"\n}",
+            "definedSymbols": [
+              "formatGreeting"
+            ],
+            "referencedSymbols": [],
+            "typeReferencedSymbols": [
+              "String"
+            ]
+          },
+          "scoreParts": {
+            "base": 0.828,
+            "sameSymbolBoost": 0,
+            "symbolShapeBoost": 0,
+            "implementationBoost": 0,
+            "supportBoost": 0.06,
+            "tinyHelperPenalty": 0.12,
+            "typeConstantPenalty": 0,
+            "wrapperPenalty": 0,
+            "genericSymbolPenalty": 0,
+            "score": 0.768,
+            "reasons": [
+              "multi-pair",
+              "tiny-helper"
+            ]
+          }
+        },
+        "examples": [
+          {
+            "similarity": 0.8275,
+            "distance": 0.2084,
+            "source": {
+              "id": "<uuid-8>",
+              "path": "<repo>/src/format.ts",
+              "relPath": "src/format.ts",
+              "startLine": 0,
+              "endLine": 2,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/format.ts\nFile: <repo>/src/format.ts > Function: formatResult\nexport function formatResult(label: string, value: number): string {\n  return `${label}: ${value.toFixed(2)}`;\n}",
+              "definedSymbols": [
+                "formatResult"
+              ],
+              "referencedSymbols": [
+                "toFixed"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-9>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 2,
+              "endLine": 4,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Function: formatGreeting\nfunc formatGreeting(_ name: String) -> String {\n    return \"Hello, \\(name)!\"\n}",
+              "definedSymbols": [
+                "formatGreeting"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.828,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.768,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.8027,
+            "distance": 0.2459,
+            "source": {
+              "id": "<uuid-8>",
+              "path": "<repo>/src/format.ts",
+              "relPath": "src/format.ts",
+              "startLine": 0,
+              "endLine": 2,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/format.ts\nFile: <repo>/src/format.ts > Function: formatResult\nexport function formatResult(label: string, value: number): string {\n  return `${label}: ${value.toFixed(2)}`;\n}",
+              "definedSymbols": [
+                "formatResult"
+              ],
+              "referencedSymbols": [
+                "toFixed"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-10>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 9,
+              "endLine": 11,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: Greeter > Function: greet\nfunc greet(_ name: String) -> String {\n        return prefix + formatGreeting(name)\n    }",
+              "definedSymbols": [
+                "greet"
+              ],
+              "referencedSymbols": [
+                "prefix + formatGreeting"
+              ],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.803,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.743,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.8009,
+            "distance": 0.2486,
+            "source": {
+              "id": "<uuid-8>",
+              "path": "<repo>/src/format.ts",
+              "relPath": "src/format.ts",
+              "startLine": 0,
+              "endLine": 2,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/format.ts\nFile: <repo>/src/format.ts > Function: formatResult\nexport function formatResult(label: string, value: number): string {\n  return `${label}: ${value.toFixed(2)}`;\n}",
+              "definedSymbols": [
+                "formatResult"
+              ],
+              "referencedSymbols": [
+                "toFixed"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-11>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 6,
+              "endLine": 12,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: Greeter\nstruct Greeter {\n    let prefix: String\n\n    func greet(_ name: String) -> String {\n        return prefix + formatGreeting(name)\n    }\n}",
+              "definedSymbols": [
+                "Greeter"
+              ],
+              "referencedSymbols": [
+                "prefix + formatGreeting"
+              ],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.801,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.741,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          }
+        ],
+        "score": 0.768,
+        "reasons": [
+          "multi-pair",
+          "tiny-helper"
+        ],
+        "topSimilarities": [
+          0.828,
+          0.803,
+          0.801,
+          0.794,
+          0.779
+        ]
+      },
+      {
+        "fileA": "src/math.ts",
+        "fileB": "swift/Greeter.swift",
+        "pairCount": 25,
+        "maxSimilarity": 0.777,
+        "medianSimilarity": 0.73,
+        "representative": {
+          "similarity": 0.7307,
+          "distance": 0.3685,
+          "source": {
+            "id": "<uuid-3>",
+            "path": "<repo>/src/math.ts",
+            "relPath": "src/math.ts",
+            "startLine": 10,
+            "endLine": 21,
+            "role": "DEFINITION",
+            "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator\nexport class Calculator {\n  private readonly values: number[] = [];\n\n  push(value: number): Calculator {\n    this.values.push(value);\n    return this;\n  }\n\n  total(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }\n}",
+            "definedSymbols": [
+              "Calculator"
+            ],
+            "referencedSymbols": [
+              "push",
+              "reduce",
+              "add"
+            ],
+            "typeReferencedSymbols": []
+          },
+          "target": {
+            "id": "<uuid-9>",
+            "path": "<repo>/swift/Greeter.swift",
+            "relPath": "swift/Greeter.swift",
+            "startLine": 2,
+            "endLine": 4,
+            "role": "DEFINITION",
+            "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Function: formatGreeting\nfunc formatGreeting(_ name: String) -> String {\n    return \"Hello, \\(name)!\"\n}",
+            "definedSymbols": [
+              "formatGreeting"
+            ],
+            "referencedSymbols": [],
+            "typeReferencedSymbols": [
+              "String"
+            ]
+          },
+          "scoreParts": {
+            "base": 0.731,
+            "sameSymbolBoost": 0,
+            "symbolShapeBoost": 0,
+            "implementationBoost": 0.015,
+            "supportBoost": 0.06,
+            "tinyHelperPenalty": 0.06,
+            "typeConstantPenalty": 0,
+            "wrapperPenalty": 0,
+            "genericSymbolPenalty": 0,
+            "score": 0.746,
+            "reasons": [
+              "multi-pair",
+              "tiny-helper"
+            ]
+          }
+        },
+        "examples": [
+          {
+            "similarity": 0.7307,
+            "distance": 0.3685,
+            "source": {
+              "id": "<uuid-3>",
+              "path": "<repo>/src/math.ts",
+              "relPath": "src/math.ts",
+              "startLine": 10,
+              "endLine": 21,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator\nexport class Calculator {\n  private readonly values: number[] = [];\n\n  push(value: number): Calculator {\n    this.values.push(value);\n    return this;\n  }\n\n  total(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }\n}",
+              "definedSymbols": [
+                "Calculator"
+              ],
+              "referencedSymbols": [
+                "push",
+                "reduce",
+                "add"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-9>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 2,
+              "endLine": 4,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Function: formatGreeting\nfunc formatGreeting(_ name: String) -> String {\n    return \"Hello, \\(name)!\"\n}",
+              "definedSymbols": [
+                "formatGreeting"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.731,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0.015,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.06,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.746,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.729,
+            "distance": 0.3717,
+            "source": {
+              "id": "<uuid-3>",
+              "path": "<repo>/src/math.ts",
+              "relPath": "src/math.ts",
+              "startLine": 10,
+              "endLine": 21,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator\nexport class Calculator {\n  private readonly values: number[] = [];\n\n  push(value: number): Calculator {\n    this.values.push(value);\n    return this;\n  }\n\n  total(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }\n}",
+              "definedSymbols": [
+                "Calculator"
+              ],
+              "referencedSymbols": [
+                "push",
+                "reduce",
+                "add"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-11>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 6,
+              "endLine": 12,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: Greeter\nstruct Greeter {\n    let prefix: String\n\n    func greet(_ name: String) -> String {\n        return prefix + formatGreeting(name)\n    }\n}",
+              "definedSymbols": [
+                "Greeter"
+              ],
+              "referencedSymbols": [
+                "prefix + formatGreeting"
+              ],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.729,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0.015,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.06,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.744,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.7258,
+            "distance": 0.3778,
+            "source": {
+              "id": "<uuid-3>",
+              "path": "<repo>/src/math.ts",
+              "relPath": "src/math.ts",
+              "startLine": 10,
+              "endLine": 21,
+              "role": "DEFINITION",
+              "content": "// <repo>/src/math.ts\nFile: <repo>/src/math.ts > Class: Calculator\nexport class Calculator {\n  private readonly values: number[] = [];\n\n  push(value: number): Calculator {\n    this.values.push(value);\n    return this;\n  }\n\n  total(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }\n}",
+              "definedSymbols": [
+                "Calculator"
+              ],
+              "referencedSymbols": [
+                "push",
+                "reduce",
+                "add"
+              ],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-10>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 9,
+              "endLine": 11,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: Greeter > Function: greet\nfunc greet(_ name: String) -> String {\n        return prefix + formatGreeting(name)\n    }",
+              "definedSymbols": [
+                "greet"
+              ],
+              "referencedSymbols": [
+                "prefix + formatGreeting"
+              ],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.726,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0.015,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.06,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.741,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          }
+        ],
+        "score": 0.746,
+        "reasons": [
+          "multi-pair",
+          "tiny-helper"
+        ],
+        "topSimilarities": [
+          0.777,
+          0.768,
+          0.766,
+          0.759,
+          0.758
+        ]
+      },
+      {
+        "fileA": "py/stats.py",
+        "fileB": "swift/Greeter.swift",
+        "pairCount": 25,
+        "maxSimilarity": 0.775,
+        "medianSimilarity": 0.742,
+        "representative": {
+          "similarity": 0.7746,
+          "distance": 0.291,
+          "source": {
+            "id": "<uuid-12>",
+            "path": "<repo>/py/stats.py",
+            "relPath": "py/stats.py",
+            "startLine": 16,
+            "endLine": 17,
+            "role": "DEFINITION",
+            "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Class: Summary > Function: __init__\ndef __init__(self, values):\n        self.values = values",
+            "definedSymbols": [
+              "__init__"
+            ],
+            "referencedSymbols": [],
+            "typeReferencedSymbols": []
+          },
+          "target": {
+            "id": "<uuid-10>",
+            "path": "<repo>/swift/Greeter.swift",
+            "relPath": "swift/Greeter.swift",
+            "startLine": 9,
+            "endLine": 11,
+            "role": "DEFINITION",
+            "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: Greeter > Function: greet\nfunc greet(_ name: String) -> String {\n        return prefix + formatGreeting(name)\n    }",
+            "definedSymbols": [
+              "greet"
+            ],
+            "referencedSymbols": [
+              "prefix + formatGreeting"
+            ],
+            "typeReferencedSymbols": [
+              "String"
+            ]
+          },
+          "scoreParts": {
+            "base": 0.775,
+            "sameSymbolBoost": 0,
+            "symbolShapeBoost": 0,
+            "implementationBoost": 0,
+            "supportBoost": 0.06,
+            "tinyHelperPenalty": 0.12,
+            "typeConstantPenalty": 0,
+            "wrapperPenalty": 0,
+            "genericSymbolPenalty": 0,
+            "score": 0.715,
+            "reasons": [
+              "multi-pair",
+              "tiny-helper"
+            ]
+          }
+        },
+        "examples": [
+          {
+            "similarity": 0.7746,
+            "distance": 0.291,
+            "source": {
+              "id": "<uuid-12>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 16,
+              "endLine": 17,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Class: Summary > Function: __init__\ndef __init__(self, values):\n        self.values = values",
+              "definedSymbols": [
+                "__init__"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-10>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 9,
+              "endLine": 11,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: Greeter > Function: greet\nfunc greet(_ name: String) -> String {\n        return prefix + formatGreeting(name)\n    }",
+              "definedSymbols": [
+                "greet"
+              ],
+              "referencedSymbols": [
+                "prefix + formatGreeting"
+              ],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.775,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.715,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.773,
+            "distance": 0.2937,
+            "source": {
+              "id": "<uuid-12>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 16,
+              "endLine": 17,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Class: Summary > Function: __init__\ndef __init__(self, values):\n        self.values = values",
+              "definedSymbols": [
+                "__init__"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-9>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 2,
+              "endLine": 4,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Function: formatGreeting\nfunc formatGreeting(_ name: String) -> String {\n    return \"Hello, \\(name)!\"\n}",
+              "definedSymbols": [
+                "formatGreeting"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.773,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.713,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          },
+          {
+            "similarity": 0.7653,
+            "distance": 0.3066,
+            "source": {
+              "id": "<uuid-12>",
+              "path": "<repo>/py/stats.py",
+              "relPath": "py/stats.py",
+              "startLine": 16,
+              "endLine": 17,
+              "role": "DEFINITION",
+              "content": "// <repo>/py/stats.py\nFile: <repo>/py/stats.py > Class: Summary > Function: __init__\ndef __init__(self, values):\n        self.values = values",
+              "definedSymbols": [
+                "__init__"
+              ],
+              "referencedSymbols": [],
+              "typeReferencedSymbols": []
+            },
+            "target": {
+              "id": "<uuid-13>",
+              "path": "<repo>/swift/Greeter.swift",
+              "relPath": "swift/Greeter.swift",
+              "startLine": 17,
+              "endLine": 19,
+              "role": "DEFINITION",
+              "content": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: GreeterService > Function: welcome\nfunc welcome(names: [String]) -> [String] {\n        return names.map { greeter.greet($0) }\n    }",
+              "definedSymbols": [
+                "welcome"
+              ],
+              "referencedSymbols": [
+                "map",
+                "greet"
+              ],
+              "typeReferencedSymbols": [
+                "String"
+              ]
+            },
+            "scoreParts": {
+              "base": 0.765,
+              "sameSymbolBoost": 0,
+              "symbolShapeBoost": 0,
+              "implementationBoost": 0,
+              "supportBoost": 0.06,
+              "tinyHelperPenalty": 0.12,
+              "typeConstantPenalty": 0,
+              "wrapperPenalty": 0,
+              "genericSymbolPenalty": 0,
+              "score": 0.705,
+              "reasons": [
+                "multi-pair",
+                "tiny-helper"
+              ]
+            }
+          }
+        ],
+        "score": 0.715,
+        "reasons": [
+          "multi-pair",
+          "tiny-helper"
+        ],
+        "topSimilarities": [
+          0.775,
+          0.773,
+          0.765,
+          0.761,
+          0.76
+        ]
+      }
+    ]
+  }
+}

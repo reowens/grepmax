@@ -1,0 +1,82 @@
+{
+  "name": "graph.neighbors",
+  "request": {
+    "cmd": "graph.neighbors",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "symbol": "runApp",
+    "direction": "callees",
+    "maxHops": 2
+  },
+  "response": {
+    "ok": true,
+    "hits": [
+      {
+        "symbol": "computeTotal",
+        "hops": 1,
+        "file": "<repo>/src/app.ts",
+        "line": 3
+      },
+      {
+        "symbol": "formatResult",
+        "hops": 1,
+        "file": "<repo>/src/format.ts",
+        "line": 0
+      },
+      {
+        "symbol": "multiply",
+        "hops": 1,
+        "file": "<repo>/src/math.ts",
+        "line": 4
+      },
+      {
+        "symbol": "add",
+        "hops": 2,
+        "file": "<repo>/src/math.ts",
+        "line": 0
+      },
+      {
+        "symbol": "Calculator",
+        "hops": 2,
+        "file": "<repo>/src/math.ts",
+        "line": 10
+      },
+      {
+        "symbol": "total",
+        "hops": 2,
+        "file": "<repo>/src/math.ts",
+        "line": 18
+      }
+    ],
+    "work": {
+      "version": 1,
+      "status": "partial",
+      "outcome": "hop_limit",
+      "reasons": [
+        "hop_limit"
+      ],
+      "limits": {
+        "visitedNodes": 500,
+        "queuedNodes": 500,
+        "resultNodes": 500,
+        "expansions": 500,
+        "examinedEdges": 10000,
+        "symbolItems": 20000,
+        "fetchedRows": 10000,
+        "queries": 1500,
+        "deadlineMs": "<number>"
+      },
+      "counts": {
+        "visitedNodes": 7,
+        "queuedNodes": 4,
+        "resultNodes": 6,
+        "expansions": 4,
+        "examinedEdges": 7,
+        "symbolItems": 16,
+        "fetchedRows": 19,
+        "queries": 13
+      }
+    }
+  }
+}

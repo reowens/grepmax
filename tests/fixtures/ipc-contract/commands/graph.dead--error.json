@@ -1,0 +1,11 @@
+{
+  "name": "graph.dead--error",
+  "request": {
+    "cmd": "graph.dead",
+    "projectRoot": "<repo>"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing target"
+  }
+}

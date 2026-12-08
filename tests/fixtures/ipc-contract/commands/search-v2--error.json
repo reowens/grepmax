@@ -1,0 +1,12 @@
+{
+  "name": "search-v2--error",
+  "request": {
+    "cmd": "search-v2",
+    "projectRoot": "<repo>",
+    "query": "calculator total"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing projectRoots"
+  }
+}

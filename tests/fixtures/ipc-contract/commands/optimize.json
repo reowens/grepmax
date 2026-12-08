@@ -1,0 +1,26 @@
+{
+  "name": "optimize",
+  "request": {
+    "cmd": "optimize"
+  },
+  "response": {
+    "ok": true,
+    "compaction": {
+      "status": "completed",
+      "reason": "old versions reclaimed without rewriting data",
+      "at": "<epoch-ms>",
+      "attempts": 1,
+      "elapsedMs": "<number>",
+      "rewritten": false,
+      "versionsRemoved": 0,
+      "eligibleVersionsRemaining": 0,
+      "diskBytesBefore": "<number>",
+      "diskBytesAfter": "<number>",
+      "freeBytesBefore": "<epoch-ms>",
+      "freeBytesAfter": "<epoch-ms>",
+      "bytesReclaimed": "<number>",
+      "netBytesReclaimed": "<number>",
+      "cleanupPasses": 1
+    }
+  }
+}

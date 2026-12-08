@@ -1,0 +1,12 @@
+{
+  "name": "vector.similar--not-found",
+  "request": {
+    "cmd": "vector.similar",
+    "projectRoot": "<repo>",
+    "absPath": "<repo>/src/none.ts"
+  },
+  "response": {
+    "ok": true,
+    "status": "not-found"
+  }
+}

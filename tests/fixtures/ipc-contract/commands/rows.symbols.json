@@ -1,0 +1,165 @@
+{
+  "name": "rows.symbols",
+  "request": {
+    "cmd": "rows.symbols",
+    "projectRoot": "<repo>",
+    "limit": 50
+  },
+  "response": {
+    "ok": true,
+    "entries": [
+      {
+        "symbol": "total",
+        "count": 2,
+        "path": "<repo>/py/stats.py",
+        "line": 0,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "__init__",
+        "count": 1,
+        "path": "<repo>/py/stats.py",
+        "line": 16,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "add",
+        "count": 1,
+        "path": "<repo>/src/math.ts",
+        "line": 0,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "Calculator",
+        "count": 1,
+        "path": "<repo>/src/math.ts",
+        "line": 10,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "clamp",
+        "count": 1,
+        "path": "<scratch>/util.ts",
+        "line": 0,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "computeTotal",
+        "count": 1,
+        "path": "<repo>/src/app.ts",
+        "line": 3,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "describe",
+        "count": 1,
+        "path": "<repo>/py/stats.py",
+        "line": 19,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "formatGreeting",
+        "count": 1,
+        "path": "<repo>/swift/Greeter.swift",
+        "line": 2,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "formatResult",
+        "count": 1,
+        "path": "<repo>/src/format.ts",
+        "line": 0,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "greet",
+        "count": 1,
+        "path": "<repo>/swift/Greeter.swift",
+        "line": 9,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "Greeter",
+        "count": 1,
+        "path": "<repo>/swift/Greeter.swift",
+        "line": 6,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "GreeterService",
+        "count": 1,
+        "path": "<repo>/swift/Greeter.swift",
+        "line": 14,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "mean",
+        "count": 1,
+        "path": "<repo>/py/stats.py",
+        "line": 8,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "multiply",
+        "count": 1,
+        "path": "<repo>/src/math.ts",
+        "line": 4,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "push",
+        "count": 1,
+        "path": "<repo>/src/math.ts",
+        "line": 13,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "runApp",
+        "count": 1,
+        "path": "<repo>/src/app.ts",
+        "line": 9,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "Summary",
+        "count": 1,
+        "path": "<repo>/py/stats.py",
+        "line": 15,
+        "role": "DEFINITION",
+        "exported": false
+      },
+      {
+        "symbol": "unusedHelper",
+        "count": 1,
+        "path": "<repo>/src/format.ts",
+        "line": 4,
+        "role": "DEFINITION",
+        "exported": true
+      },
+      {
+        "symbol": "welcome",
+        "count": 1,
+        "path": "<repo>/swift/Greeter.swift",
+        "line": 17,
+        "role": "DEFINITION",
+        "exported": false
+      }
+    ]
+  }
+}

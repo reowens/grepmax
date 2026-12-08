@@ -1,0 +1,30 @@
+{
+  "name": "index--dry-run",
+  "request": {
+    "cmd": "index",
+    "root": "<repo>",
+    "dryRun": true
+  },
+  "stream": {
+    "progressKeys": [
+      [
+        "filePath",
+        "indexed",
+        "processed",
+        "total",
+        "type"
+      ]
+    ],
+    "done": {
+      "type": "done",
+      "ok": true,
+      "processed": 8,
+      "indexed": 0,
+      "total": 8,
+      "failedFiles": 0,
+      "degraded": false,
+      "scanErrors": 0,
+      "embeddingFingerprint": "3d8b95d90d95246f40018889cc2978a72a355633b333b09fcb812a5121810e17"
+    }
+  }
+}

@@ -1,0 +1,228 @@
+{
+  "name": "search-v2",
+  "request": {
+    "cmd": "search-v2",
+    "projectRoot": "<repo>",
+    "query": "calculator total",
+    "limit": 5,
+    "filters": {
+      "projectRoots": [
+        "<repo>",
+        "<scratch>"
+      ]
+    }
+  },
+  "response": {
+    "ok": true,
+    "data": [
+      {
+        "type": "text",
+        "text": "export function computeTotal(values: number[]): number {\n  const calc = new Calculator();\n  for (const value of values) calc.push(value);\n  return calc.total();\n}",
+        "score": 1,
+        "metadata": {
+          "path": "<repo>/src/app.ts",
+          "hash": "22513e77853aee42766024fc63e398940c31fc4d82f7042099850d96d83e436e",
+          "is_anchor": false
+        },
+        "generated_metadata": {
+          "start_line": 3,
+          "end_line": 7,
+          "num_lines": 5,
+          "type": "function"
+        },
+        "complexity": 1,
+        "is_exported": true,
+        "role": "DEFINITION",
+        "parent_symbol": "",
+        "defined_symbols": [
+          "computeTotal"
+        ],
+        "referenced_symbols": [
+          "Calculator",
+          "push",
+          "total"
+        ],
+        "imports": [],
+        "exports": [],
+        "summary": null,
+        "docStatus": null,
+        "confidence": "High"
+      },
+      {
+        "type": "text",
+        "text": "total(): number {\n    return this.values.reduce((sum, value) => add(sum, value), 0);\n  }",
+        "score": 0.6708,
+        "metadata": {
+          "path": "<repo>/src/math.ts",
+          "hash": "98edc8e3ed9e440bbc3efe70fea8f0a828136cc327112adffaac3c546ed4c2e3",
+          "is_anchor": false
+        },
+        "generated_metadata": {
+          "start_line": 18,
+          "end_line": 20,
+          "num_lines": 3,
+          "type": "method"
+        },
+        "complexity": 1,
+        "is_exported": false,
+        "role": "DEFINITION",
+        "parent_symbol": "Calculator",
+        "defined_symbols": [
+          "total"
+        ],
+        "referenced_symbols": [
+          "reduce",
+          "add"
+        ],
+        "imports": [],
+        "exports": [],
+        "summary": null,
+        "docStatus": null,
+        "confidence": "Medium"
+      },
+      {
+        "type": "text",
+        "text": "export function runApp(): string {\n  const total = computeTotal([1, 2, 3]);\n  const area = multiply(4, 5);\n  return formatResult(\"total\", total) + \" \" + formatResult(\"area\", area);\n}",
+        "score": 0.6307,
+        "metadata": {
+          "path": "<repo>/src/app.ts",
+          "hash": "22513e77853aee42766024fc63e398940c31fc4d82f7042099850d96d83e436e",
+          "is_anchor": false
+        },
+        "generated_metadata": {
+          "start_line": 9,
+          "end_line": 13,
+          "num_lines": 5,
+          "type": "function"
+        },
+        "complexity": 1,
+        "is_exported": true,
+        "role": "DEFINITION",
+        "parent_symbol": "",
+        "defined_symbols": [
+          "runApp"
+        ],
+        "referenced_symbols": [
+          "computeTotal",
+          "multiply",
+          "formatResult",
+          "formatResult"
+        ],
+        "imports": [],
+        "exports": [],
+        "summary": null,
+        "docStatus": null,
+        "confidence": "Medium"
+      },
+      {
+        "type": "text",
+        "text": "push(value: number): Calculator {\n    this.values.push(value);\n    return this;\n  }",
+        "score": 0.6083,
+        "metadata": {
+          "path": "<repo>/src/math.ts",
+          "hash": "98edc8e3ed9e440bbc3efe70fea8f0a828136cc327112adffaac3c546ed4c2e3",
+          "is_anchor": false
+        },
+        "generated_metadata": {
+          "start_line": 13,
+          "end_line": 16,
+          "num_lines": 4,
+          "type": "method"
+        },
+        "complexity": 1,
+        "is_exported": false,
+        "role": "DEFINITION",
+        "parent_symbol": "Calculator",
+        "defined_symbols": [
+          "push"
+        ],
+        "referenced_symbols": [
+          "push"
+        ],
+        "imports": [],
+        "exports": [],
+        "summary": null,
+        "docStatus": null,
+        "confidence": "Medium"
+      },
+      {
+        "type": "text",
+        "text": "def total(values):\n    \"\"\"Sum a list of numbers.\"\"\"\n    result = 0\n    for value in values:\n        result += value\n    return result",
+        "score": 0.5793,
+        "metadata": {
+          "path": "<repo>/py/stats.py",
+          "hash": "168fe47dc99f71bfa7395b83671e7947168a72f4f71cdd5c6f2cfbb60f254a4a",
+          "is_anchor": false
+        },
+        "generated_metadata": {
+          "start_line": 0,
+          "end_line": 5,
+          "num_lines": 6,
+          "type": "function"
+        },
+        "complexity": 2,
+        "is_exported": false,
+        "role": "DEFINITION",
+        "parent_symbol": "",
+        "defined_symbols": [
+          "total"
+        ],
+        "referenced_symbols": [],
+        "imports": [],
+        "exports": [],
+        "summary": null,
+        "docStatus": null,
+        "confidence": "Medium"
+      }
+    ],
+    "indexState": {
+      "indexing": false,
+      "pendingFiles": 0,
+      "verifying": false,
+      "failedFiles": 0,
+      "degraded": false,
+      "watcherMode": "native",
+      "catchupRunning": false,
+      "lastReconciledAt": "<epoch-ms>",
+      "overflowCount": 0,
+      "catchupMs": "<number>",
+      "watcherRecovery": {
+        "gapCount": 0,
+        "terminalErrorCount": 0,
+        "coveredGapCount": 0,
+        "outstandingGapCount": 0,
+        "reconciliationNeeded": false,
+        "scanCount": 1,
+        "lastScan": {
+          "id": 1,
+          "startedAt": "<epoch-ms>",
+          "gapCountAtStart": 0,
+          "terminalErrorCountAtStart": 0,
+          "outcome": "complete",
+          "finishedAt": "<epoch-ms>"
+        },
+        "lastCompleteScan": {
+          "id": 1,
+          "startedAt": "<epoch-ms>",
+          "gapCountAtStart": 0,
+          "terminalErrorCountAtStart": 0,
+          "outcome": "complete",
+          "finishedAt": "<epoch-ms>"
+        },
+        "exclusions": {
+          "attached": true,
+          "literalCount": 0,
+          "filterCount": 185,
+          "fingerprint": "eae704282558bf36568f67477b3e1fae7b02e8a6ec4837bfdb5c1632b2fd6098"
+        }
+      },
+      "queue": {
+        "live": 0,
+        "catchup": 0,
+        "cleanup": 0,
+        "activeFiles": 0,
+        "oldestLiveEditAgeMs": null
+      }
+    }
+  }
+}
