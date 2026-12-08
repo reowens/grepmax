@@ -155,3 +155,68 @@ pub async fn read_rows(store: &str, paths: &[String]) -> Result<(u64, BTreeMap<S
     }
     Ok((version, out))
 }
+
+/// The stored embedding columns of one row.
+pub struct StoredVectors {
+    pub id: String,
+    pub vector: Vec<f32>,
+    pub colbert: Vec<i8>,
+    pub scale: f64,
+    pub pooled: Vec<f32>,
+}
+
+fn f32s(a: &arrow_array::FixedSizeListArray, i: usize) -> Vec<f32> {
+    if a.is_null(i) {
+        return Vec::new();
+    }
+    let v = a.value(i);
+    v.as_any().downcast_ref::<Float32Array>().unwrap().values().to_vec()
+}
+
+/// Embedding columns keyed by (path, chunk_index).
+pub async fn read_vectors(store: &str, paths: &[String]) -> Result<BTreeMap<(String, i64), StoredVectors>> {
+    let ds = lance::Dataset::open(store).await?;
+    let list = paths.iter().map(|p| format!("'{}'", p.replace('\'', "''"))).collect::<Vec<_>>().join(", ");
+    let mut scanner = ds.scan();
+    scanner.filter(&format!("path IN ({list})"))?;
+    scanner.project(&["id", "path", "chunk_index", "vector", "colbert", "colbert_scale", "pooled_colbert_48d"])?;
+    let mut stream = scanner.try_into_stream().await?;
+    let mut out = BTreeMap::new();
+    while let Some(b) = stream.try_next().await? {
+        let id = col::<StringArray>(&b, "id")?;
+        let path = col::<StringArray>(&b, "path")?;
+        let idx = col::<Int32Array>(&b, "chunk_index")?;
+        let vector = col::<arrow_array::FixedSizeListArray>(&b, "vector")?;
+        let colbert = col::<arrow_array::BinaryArray>(&b, "colbert")?;
+        let scale = col::<arrow_array::Float64Array>(&b, "colbert_scale")?;
+        let pooled = col::<arrow_array::FixedSizeListArray>(&b, "pooled_colbert_48d")?;
+        for i in 0..b.num_rows() {
+            out.insert(
+                (s(path, i), idx.value(i) as i64),
+                StoredVectors {
+                    id: s(id, i),
+                    vector: f32s(vector, i),
+                    colbert: if colbert.is_null(i) { Vec::new() } else { colbert.value(i).iter().map(|&x| x as i8).collect() },
+                    scale: if scale.is_null(i) { f64::NAN } else { scale.value(i) },
+                    pooled: f32s(pooled, i),
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Top-k row ids by flat L2 search on `vector`, the default metric gmax queries with.
+pub async fn nearest_ids(store: &str, query: &[f32], k: usize) -> Result<Vec<String>> {
+    let ds = lance::Dataset::open(store).await?;
+    let mut scanner = ds.scan();
+    scanner.nearest("vector", &Float32Array::from(query.to_vec()), k)?;
+    scanner.project(&["id"])?;
+    let mut stream = scanner.try_into_stream().await?;
+    let mut ids = Vec::new();
+    while let Some(b) = stream.try_next().await? {
+        let id = col::<StringArray>(&b, "id")?;
+        ids.extend((0..b.num_rows()).map(|i| s(id, i)));
+    }
+    Ok(ids)
+}

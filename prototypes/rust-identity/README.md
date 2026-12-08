@@ -62,7 +62,25 @@ prototypes/rust-identity/target/release/gmax-rust-identity \
 control). `--find <copy>/chunks.lance '<SQL LIKE>'` lists stored paths as
 `single` (every row at the disk hash), `kept` or `differs`.
 
-`--vectors` is reserved for P4-2 (dense and ColBERT vectors). It loads the
-embedding models, so it refuses here; no embedding code is built.
+## P4-2: vectors (`--vectors`)
+
+`--vectors` loads both embedding models; run it only with the owner's yes. It
+embeds every compared chunk with ONNX Runtime the way gmax's worker does
+(`granite.ts`, `colbert.ts`) and compares with the stored columns: the dense
+`vector` byte for byte, and ColBERT `colbert` (int8), `colbert_scale` and
+`pooled_colbert_48d`. A mismatch is reported per chunk with the max absolute
+difference and cosine similarity. It then runs 1 flat L2 search with one
+chunk's Rust vector and compares the top 10 ids with LanceDB Node's search on
+the stored vector (`node/search.cjs`, read-only).
+
+- ONNX Runtime comes from `ort =2.0.0-rc.15` with `load-dynamic` and `api-30`:
+  nothing is downloaded or linked at build time. At run time it loads
+  `--ort-lib`, by default onnxruntime-node 1.30.0's `libonnxruntime.so.1` under
+  `--gmax-root`, the library gmax's worker uses.
+- Session options copy `cpuSessionOptions()`: CPU provider without its arena,
+  intra-op threads from `GMAX_ONNX_THREADS` (1 to 4, default 1), 1 inter-op
+  thread, every graph optimization, memory pattern off, intra-op spinning off.
+- `--lancedb-root` is a directory whose `node_modules` has `@lancedb/lancedb`
+  (default: this repo).
 
 Never point `--store` at a live store.
