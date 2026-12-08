@@ -1,0 +1,22 @@
+[package]
+name = "gmax-rust-metacache"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+build = "build.rs"
+
+# Not a member of any workspace: a standalone prototype.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-decode"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+debug = 0
+incremental = false
