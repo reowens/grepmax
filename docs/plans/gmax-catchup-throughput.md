@@ -1,8 +1,8 @@
 ---
 type: plan
-status: active
+status: in-session
 created: 2026-11-05T17:30:00Z
-updated: 2026-12-05T00:51:27Z
+updated: 2026-12-08T17:01:22Z
 surfaces:
   - daemon
   - watcher
@@ -336,7 +336,7 @@ Measured read-only on 2026-11-07 (`table.stats()` on `chunks`): 33.4 GB, 668,702
      - **Slow relocations do the same work as fast ones** (median 55.2 MB read and 538 rows verified against 52.0 MB and 512) and come in runs, so the cause is outside the helper; what was busy is not read.
      - **An edit keeps the stored rows it did not change (0.26.117, `1c34d404`).** Every edit rewrote all of a file's rows because each prepare gave each chunk a new `id` and each row carries the file's `hash`. A new row equal to a stored row in every column but `id` and `hash`, whose embedding the worker reused, is no longer inserted and its stored id joins the delete exclusion (`src/lib/index/kept-rows.ts`); the schema is unchanged and the row's `hash` means the file's hash when the row was written. Document search reports the file's hash from MetaCache (`src/lib/daemon/document-search-handler.ts`). The full sync reads no stored rows and keeps none.
      - **Replay of 200 real edits** (`scripts/replay-row-keep.ts`): 4,224 of 7,824 rows kept (54.0%); 5,728 (73.2%) if line position and neighbour text were ignored. Kept by type: `.md` 73.6%, `.swift` 26.8%, `.ts` 15.1%, `.tsx` 2.6%; the median file keeps 0 of 18 rows.
-     - **The replay's 73.2% was a skewed sample; step B's live ceiling is 91.2% (2026-12-08).** The 200 edits came from 55 commits as whole-commit diffs and ran far under the live daemon for code. `d09d987a` adds `--per-commit` and `--hunks` and a by-cause table; on 600 capped whole-commit edits A keeps 56.9% and B's ceiling is 92.9%, on 1,500 single-hunk edits 65.9% and 96.9%, both markdown-heavy. The journal's reused count bounds B on live saves: 387 saves on 0.26.123, 57.1% kept, 91.2% reused (`.md` 97.7%, `.py` 89.5%, `.swift` 88.6%, `.ts` 62.0%, `.tsx` 41.6%). Lance 15.0.0's `MergeInsertWriteMode::RewriteColumns` may move positions without a side store; read in source, not run. The host's platform plan holds the step B question and the prototype it proposes. Outputs: `~/.local/state/gmax-handover/a3-replay-20261208/`.
+     - **The replay's 73.2% was a skewed sample; step B's live ceiling is 91.2% (2026-12-08).** The 200 edits came from 55 commits as whole-commit diffs and ran far under the live daemon for code. `d09d987a` adds `--per-commit` and `--hunks` and a by-cause table; on 600 capped whole-commit edits A keeps 56.9% and B's ceiling is 92.9%, on 1,500 single-hunk edits 65.9% and 96.9%, both markdown-heavy. The journal's reused count bounds B on live saves: 387 saves on 0.26.123, 57.1% kept, 91.2% reused (`.md` 97.7%, `.py` 89.5%, `.swift` 88.6%, `.ts` 62.0%, `.tsx` 41.6%). A prototype on a copy of the store (2026-12-08) moved line numbers with `@lancedb/lancedb` 0.42.1's `mergeInsert('id').whenMatchedUpdateAll()`: with a BTree index on `id` it patches only the source's columns in place (73 to 151 ms, kilobytes of data, no fragment added), without the index it rewrites whole rows (65.7 s for 543 rows); pylance 12 to 15 read the result and compaction keeps it. No side store is needed. The host's platform plan holds the step B question and the prototype it proposes. Outputs: `~/.local/state/gmax-handover/a3-replay-20261208/`.
      - **Live, the first 7 min after the install (2026-11-14 23:01 UTC):** 98 files, 5,101 rows, 3,194 kept (63%), 1,907 written, 0 errors. 2 edited files read back from the store hold 1 row per chunk with distinct ids and end at the file's last line. Checked: `pnpm typecheck`, `pnpm run test:typecheck`, vitest 161 of 161 on the 7 changed test files; the full suite was not run.
      - **Live, 24 h on 0.26.117.** From November 17 at 09:38:51 PST through the second before November 18 at 09:38:51 PST, the P3 service journal recorded 6,498 `[watch:platform] Embedded` events. Each event counts one processing of a file. Across 389,439 chunk rows, the daemon kept 205,939 (52.9%) and wrote 183,500. Markdown and Swift together accounted for 67.8% of writes.
 
@@ -558,3 +558,7 @@ The [delivery plan](gmax-delivery.md#agent-readiness-review-december-5) owns sel
 This preparation records source inspection, prior checks, matching native file hashes, and read-only unit and plugin inventory. Publication, installation, plugin refresh and the natural-log observation remain pending.
 
 **December 7 release.** The release went out as `v0.26.123` from `f8b7ff45`. `v0.26.122` was tagged at `b141208c` and never published: npm 12 prints `pack --json` keyed by package name, so `scripts/release-draft.cjs` and `release.yml` read `[0]` as undefined; both read either shape since `f8b7ff45`. `just oss-release gmax patch` installed it on the P3 and restarted `gmax.service` onto 0.26.123 (PID 314834, confirmed over IPC), and refreshed the Claude plugin in `~/.claude` and `~/.claude-robot`. Requeues were observed with an active watcher lease during the one-time header-status catch-up of 1,299 files: first at `2026-12-07T21:33:33Z`, `[watch:platform] Batch complete: 8 settled, 8 reindexed, 42 requeued (12.4s) — 1141 remaining — reasons: maintenance-pause=42`. Across 47 batches to about 21:58Z, 21 batches requeued 585 files for `maintenance-pause` and 2 batches requeued 37 for `live-edit-yield`.
+
+## Version History
+
+- **2026-12-08T17:01:22Z** Started (active → in-session).
