@@ -1,6 +1,6 @@
 {
   "name": "grepmax",
-  "version": "0.26.124",
+  "version": "0.26.125",
   "description": "Semantic code search for Claude Code. Search code by meaning through the gmax MCP tool or CLI; indexes a project when you ask.",
   "author": {
     "name": "Robert Owens",
