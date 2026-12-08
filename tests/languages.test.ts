@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   getGrammarUrl,
   getLanguageByExtension,
+  LANGUAGES,
   languageFamily,
   languageFamilyForPath,
 } from "../src/lib/core/languages";
@@ -177,5 +178,11 @@ describe("getGrammarUrl", () => {
   it("returns URL for lua grammar", () => {
     const url = getGrammarUrl("lua");
     expect(url).toContain("tree-sitter-lua");
+  });
+
+  it("pins a sha256 for every grammar, so a changed file replaces the cached one", () => {
+    const grammars = LANGUAGES.flatMap((l) => (l.grammar ? [l.grammar] : []));
+    expect(grammars.length).toBeGreaterThan(0);
+    for (const g of grammars) expect(g.sha256).toMatch(/^[0-9a-f]{64}$/);
   });
 });
