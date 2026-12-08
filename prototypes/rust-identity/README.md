@@ -60,7 +60,9 @@ prototypes/rust-identity/target/release/gmax-rust-identity \
 `--gmax-root` defaults to `~/.local/lib/node_modules/grepmax`, `--models` to
 `~/.gmax/models`. `--force` compares files whose hash differs (a negative
 control). `--find <copy>/chunks.lance '<SQL LIKE>'` lists stored paths as
-`single` (every row at the disk hash), `kept` or `differs`.
+`single` (every row at the disk hash), `kept` or `differs`. `--chunks <file>...`
+prints each file's chunk spans and types (`start-end:type`, anchor left out)
+without a store.
 
 ## P4-2: vectors (`--vectors`)
 
