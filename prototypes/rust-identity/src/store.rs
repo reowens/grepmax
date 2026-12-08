@@ -25,9 +25,15 @@ pub struct StoredRow {
     pub role: String,
     pub parent_symbol: String,
     pub doc_token_ids: Option<Vec<i64>>,
+    /// `None` is a stored null (a row written before the column existed).
+    pub imports: Option<Vec<String>>,
+    pub exports: Option<Vec<String>>,
+    pub file_skeleton: Option<String>,
+    /// Outer `None`: the store copy has no doc_status column.
+    pub doc_status: Option<Option<String>>,
 }
 
-const COLUMNS: [&str; 17] = [
+const COLUMNS: [&str; 21] = [
     "path",
     "hash",
     "content",
@@ -45,7 +51,19 @@ const COLUMNS: [&str; 17] = [
     "role",
     "parent_symbol",
     "doc_token_ids",
+    "imports",
+    "exports",
+    "file_skeleton",
+    "doc_status",
 ];
+
+fn opt_s(a: &StringArray, i: usize) -> Option<String> {
+    (!a.is_null(i)).then(|| a.value(i).to_string())
+}
+
+fn opt_strings(a: &ListArray, i: usize) -> Option<Vec<String>> {
+    (!a.is_null(i)).then(|| strings(a, i))
+}
 
 fn col<'a, T: 'static>(b: &'a RecordBatch, name: &str) -> Result<&'a T> {
     b.column_by_name(name)
@@ -101,7 +119,9 @@ pub async fn read_rows(store: &str, paths: &[String]) -> Result<(u64, BTreeMap<S
         .join(", ");
     let mut scanner = ds.scan();
     scanner.filter(&format!("path IN ({list})"))?;
-    scanner.project(&COLUMNS)?;
+    let has_doc_status = ds.schema().field("doc_status").is_some();
+    let columns: Vec<&str> = COLUMNS.iter().copied().filter(|c| *c != "doc_status" || has_doc_status).collect();
+    scanner.project(&columns)?;
     let mut stream = scanner.try_into_stream().await?;
     let mut out: BTreeMap<String, Vec<StoredRow>> = BTreeMap::new();
     while let Some(b) = stream.try_next().await? {
@@ -122,6 +142,10 @@ pub async fn read_rows(store: &str, paths: &[String]) -> Result<(u64, BTreeMap<S
         let role = col::<StringArray>(&b, "role")?;
         let parent = col::<StringArray>(&b, "parent_symbol")?;
         let tokens = col::<ListArray>(&b, "doc_token_ids")?;
+        let imports = col::<ListArray>(&b, "imports")?;
+        let exports = col::<ListArray>(&b, "exports")?;
+        let skeleton = col::<StringArray>(&b, "file_skeleton")?;
+        let doc_status = if has_doc_status { Some(col::<StringArray>(&b, "doc_status")?) } else { None };
         for i in 0..b.num_rows() {
             let doc_token_ids = if tokens.is_null(i) {
                 None
@@ -147,6 +171,10 @@ pub async fn read_rows(store: &str, paths: &[String]) -> Result<(u64, BTreeMap<S
                 role: s(role, i),
                 parent_symbol: s(parent, i),
                 doc_token_ids,
+                imports: opt_strings(imports, i),
+                exports: opt_strings(exports, i),
+                file_skeleton: opt_s(skeleton, i),
+                doc_status: doc_status.map(|d| opt_s(d, i)),
             });
         }
     }

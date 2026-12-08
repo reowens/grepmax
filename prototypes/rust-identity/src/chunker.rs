@@ -57,6 +57,12 @@ pub struct PreparedRow {
     pub member_referenced_symbols: Vec<String>,
     pub role: String,
     pub parent_symbol: String,
+    /// `prepareChunks` never sets these; `insertBatch` stores [].
+    pub imports: Vec<String>,
+    pub exports: Vec<String>,
+    /// The skeleton on the anchor row, "" elsewhere.
+    pub file_skeleton: String,
+    pub doc_status: Option<String>,
 }
 
 pub struct Grammar {
@@ -74,35 +80,93 @@ const TS_DEFS: &[&str] = &[
     "type_alias_declaration",
 ];
 
-/// `getLanguageByExtension`, limited to the grammars this crate links.
-/// `None` with `Some(ext)` known means fallback chunking (no grammar).
-pub fn grammar_for(ext_lower: &str) -> Result<Option<Grammar>, String> {
-    let g = |name, language: Language, defs| Grammar {
-        name,
-        language,
-        definition_types: defs,
-    };
-    Ok(Some(match ext_lower {
-        ".ts" => g("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(), TS_DEFS),
-        ".tsx" | ".js" | ".jsx" | ".mjs" | ".cjs" => {
-            g("tsx", tree_sitter_typescript::LANGUAGE_TSX.into(), TS_DEFS)
-        }
-        ".py" => g(
-            "python",
-            tree_sitter_python::LANGUAGE.into(),
-            &["function_definition", "class_definition"],
-        ),
-        ".swift" => g(
-            "swift",
-            tree_sitter_swift::LANGUAGE.into(),
-            &["function_declaration", "class_declaration", "protocol_declaration"],
-        ),
-        ".sh" => g("bash", tree_sitter_bash::LANGUAGE.into(), &["function_definition"]),
-        ".md" | ".mdx" | ".yml" | ".yaml" | ".css" | ".html" => return Ok(None),
-        // json has a grammar but parseForChunking refuses ".json" before lookup.
-        ".json" => return Ok(None),
-        other => return Err(format!("no grammar linked for {other}")),
-    }))
+/// `LANGUAGES` in `src/lib/core/languages.ts`: extensions, grammar name and
+/// definition types, for every language with a grammar.
+const LANGUAGES: &[(&[&str], &str, &[&str])] = &[
+    (&[".ts"], "typescript", TS_DEFS),
+    (&[".tsx"], "tsx", TS_DEFS),
+    (&[".js", ".jsx", ".mjs", ".cjs"], "tsx", TS_DEFS),
+    (&[".py"], "python", &["function_definition", "class_definition"]),
+    (&[".go"], "go", &["function_declaration", "method_declaration", "type_declaration"]),
+    (&[".rs"], "rust", &["function_item", "impl_item", "trait_item", "struct_item", "enum_item"]),
+    (
+        &[".cpp", ".hpp", ".cc", ".cxx"],
+        "cpp",
+        &["function_definition", "class_specifier", "struct_specifier", "enum_specifier", "namespace_definition"],
+    ),
+    (&[".c", ".h"], "c", &["function_definition", "struct_specifier", "enum_specifier"]),
+    (
+        &[".java"],
+        "java",
+        &["method_declaration", "class_declaration", "interface_declaration", "enum_declaration"],
+    ),
+    (
+        &[".cs"],
+        "c_sharp",
+        &[
+            "method_declaration",
+            "class_declaration",
+            "interface_declaration",
+            "enum_declaration",
+            "struct_declaration",
+            "namespace_declaration",
+        ],
+    ),
+    (&[".rb"], "ruby", &["method", "class", "module"]),
+    (
+        &[".php"],
+        "php",
+        &["function_definition", "method_declaration", "class_declaration", "interface_declaration"],
+    ),
+    (&[".swift"], "swift", &["function_declaration", "class_declaration", "protocol_declaration"]),
+    (&[".kt", ".kts"], "kotlin", &["function_declaration", "class_declaration", "object_declaration"]),
+    (
+        &[".scala", ".sc"],
+        "scala",
+        &["function_definition", "class_definition", "object_definition", "trait_definition"],
+    ),
+    (&[".lua"], "lua", &["function_declaration"]),
+    (&[".json"], "json", &["pair"]),
+    (&[".sh"], "bash", &["function_definition"]),
+];
+
+/// Every grammar gmax downloads (`~/.gmax/grammars`), by name.
+pub const GRAMMAR_NAMES: [&str; 17] = [
+    "bash", "c", "c_sharp", "cpp", "go", "java", "json", "kotlin", "lua", "php", "python", "ruby", "rust",
+    "scala", "swift", "tsx", "typescript",
+];
+
+/// The native grammar built from the same release as gmax's WASM file.
+pub fn language(name: &str) -> Language {
+    match name {
+        "bash" => tree_sitter_bash::LANGUAGE.into(),
+        "c" => tree_sitter_c::LANGUAGE.into(),
+        "c_sharp" => tree_sitter_c_sharp::LANGUAGE.into(),
+        "cpp" => tree_sitter_cpp::LANGUAGE.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        "java" => tree_sitter_java::LANGUAGE.into(),
+        "json" => tree_sitter_json::LANGUAGE.into(),
+        "kotlin" => tree_sitter_kotlin::LANGUAGE.into(),
+        "lua" => tree_sitter_lua::LANGUAGE.into(),
+        // tree-sitter-php.wasm is the `php` grammar (PHP inside HTML), not php_only.
+        "php" => tree_sitter_php::LANGUAGE_PHP.into(),
+        "python" => tree_sitter_python::LANGUAGE.into(),
+        "ruby" => tree_sitter_ruby::LANGUAGE.into(),
+        "rust" => tree_sitter_rust::LANGUAGE.into(),
+        "scala" => tree_sitter_scala::LANGUAGE.into(),
+        "swift" => tree_sitter_swift::LANGUAGE.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        other => panic!("no grammar {other}"),
+    }
+}
+
+/// `getLanguageByExtension` (which lowercases) for the languages with a
+/// grammar. `None` means fallback chunking.
+pub fn grammar_for(ext: &str) -> Option<Grammar> {
+    let ext = ext.to_lowercase();
+    let (_, name, defs) = LANGUAGES.iter().find(|(exts, _, _)| exts.contains(&ext.as_str()))?;
+    Some(Grammar { name, language: language(name), definition_types: defs })
 }
 
 fn is_doc_like(path: &str) -> bool {
@@ -672,7 +736,24 @@ impl<'a> Tree<'a> {
                 }
                 _ => {}
             },
-            "c_sharp" | "php" => unreachable!("grammar not linked"),
+            "c_sharp" => match kind {
+                "parameter" | "property_declaration" | "variable_declaration" => {
+                    self.harvest_type_leaves(n.child_by_field_name("type"), refs)
+                }
+                "method_declaration" => self.harvest_type_leaves(n.child_by_field_name("returns"), refs),
+                "base_list" => self.harvest_type_leaves(Some(n), refs),
+                _ => {}
+            },
+            "php" => match kind {
+                "simple_parameter" | "property_declaration" => {
+                    self.harvest_type_leaves(n.child_by_field_name("type"), refs)
+                }
+                "function_definition" | "method_declaration" => {
+                    self.harvest_type_leaves(n.child_by_field_name("return_type"), refs)
+                }
+                "base_clause" | "class_interface_clause" => self.harvest_type_leaves(Some(n), refs),
+                _ => {}
+            },
             _ => {}
         }
 
@@ -989,8 +1070,9 @@ pub fn chunk(path: &str, src: &[u16]) -> Result<(Vec<Chunk>, Metadata), String> 
     let ext = js::extname(path);
     let mut chunks = Vec::new();
     let mut metadata = Metadata::default();
+    // parseForChunking refuses exactly ".json" before the (lowercasing) lookup.
     if ext != ".json" {
-        if let Some(grammar) = grammar_for(&ext.to_lowercase())? {
+        if let Some(grammar) = grammar_for(&ext) {
             let mut parser = Parser::new();
             parser.set_language(&grammar.language).map_err(|e| e.to_string())?;
             if let Some(tree) = parser.parse_utf16_le(src, None) {
@@ -1134,6 +1216,9 @@ fn format_chunk_text(c: &Chunk, imports: &[String], path: &str) -> String {
 /// `chunkSource` + `prepareChunks` + the defaults `insertBatch` fills.
 pub fn prepare(path: &str, src: &[u16]) -> Result<Vec<PreparedRow>, String> {
     let (parsed, metadata) = chunk(path, src)?;
+    let is_markdown = matches!(js::extname(path).to_lowercase().as_str(), ".md" | ".mdx");
+    let doc_status = if is_markdown { markdown_doc_status(&js::string(src)) } else { None };
+    let skeleton = crate::skeleton::file_skeleton(path, src);
     let anchor = build_anchor_chunk(path, src, &metadata);
     let mut all = vec![anchor];
     all.extend(parsed);
@@ -1155,6 +1240,39 @@ pub fn prepare(path: &str, src: &[u16]) -> Result<Vec<PreparedRow>, String> {
             member_referenced_symbols: c.member_referenced.clone().unwrap_or_default(),
             role: c.role.clone().unwrap_or_default(),
             parent_symbol: c.parent_symbol.clone().unwrap_or_default(),
+            imports: Vec::new(),
+            exports: Vec::new(),
+            file_skeleton: if c.is_anchor || idx == 0 { skeleton.clone() } else { String::new() },
+            doc_status: doc_status.clone(),
         })
         .collect())
+}
+
+const LT: &str = r"\n\r\x{2028}\x{2029}";
+static MD_OPENING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\x{FEFF}?---[ \t]*\r?\n").unwrap());
+// /^---[ \t]*(?:\r?\n|$)/m
+static MD_CLOSING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?:^|(?<=[{LT}]))---[ \t]*(?:\r?\n|(?=[{LT}])|$)")).unwrap()
+});
+// /^(?:status|"status"|'status')[ \t]*:.*$/gm
+static MD_STATUS_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r#"(?:^|(?<=[{LT}]))(?:status|"status"|'status')[ \t]*:[^{LT}]*"#)).unwrap()
+});
+static MD_STATUS_SCALAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#":[ \t]+(?:"([a-z]+)"|'([a-z]+)'|([a-z]+))(?:[ \t]+#.*)?[ \t]*$"#).unwrap()
+});
+
+/// `markdownDocStatus(content)` with a complete file.
+fn markdown_doc_status(content: &str) -> Option<String> {
+    let opening = MD_OPENING.find(content).unwrap()?;
+    let after = &content[opening.end()..];
+    let closing = MD_CLOSING.find(after).unwrap()?;
+    let header = &after[..closing.start()];
+    let keys: Vec<&str> = MD_STATUS_KEY.find_iter(header).map(|m| m.unwrap().as_str()).collect();
+    if keys.len() != 1 {
+        return None;
+    }
+    let caps = MD_STATUS_SCALAR.captures(keys[0]).unwrap()?;
+    let status = caps.get(1).or(caps.get(2)).or(caps.get(3))?.as_str();
+    matches!(status, "archived" | "deprecated" | "outdated").then(|| status.to_string())
 }
