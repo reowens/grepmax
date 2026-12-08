@@ -1,0 +1,25 @@
+{
+  "name": "graph.dependents",
+  "request": {
+    "cmd": "graph.dependents",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "symbols": [
+      "add"
+    ],
+    "detailed": true
+  },
+  "response": {
+    "ok": true,
+    "dependents": [
+      {
+        "file": "<repo>/src/math.ts",
+        "sharedSymbols": 1,
+        "symbols": [
+          "add"
+        ]
+      }
+    ]
+  }
+}

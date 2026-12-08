@@ -1,0 +1,127 @@
+{
+  "name": "rows.project",
+  "request": {
+    "cmd": "rows.project",
+    "projectRoot": "<repo>"
+  },
+  "response": {
+    "ok": true,
+    "overview": {
+      "sampled": false,
+      "totalChunks": 32,
+      "chunks": 32,
+      "files": 8,
+      "extEntries": [
+        [
+          ".ts",
+          15
+        ],
+        [
+          ".swift",
+          7
+        ],
+        [
+          ".py",
+          6
+        ],
+        [
+          ".md",
+          4
+        ]
+      ],
+      "dirEntries": [
+        [
+          "src/",
+          {
+            "files": 3,
+            "chunks": 13
+          }
+        ],
+        [
+          "swift/",
+          {
+            "files": 1,
+            "chunks": 7
+          }
+        ],
+        [
+          "py/",
+          {
+            "files": 1,
+            "chunks": 6
+          }
+        ],
+        [
+          "(root)",
+          {
+            "files": 1,
+            "chunks": 2
+          }
+        ],
+        [
+          "docs/",
+          {
+            "files": 1,
+            "chunks": 2
+          }
+        ],
+        [
+          "tests/",
+          {
+            "files": 1,
+            "chunks": 2
+          }
+        ]
+      ],
+      "roleEntries": [
+        [
+          "DEFINITION",
+          19
+        ],
+        [
+          "IMPLEMENTATION",
+          11
+        ],
+        [
+          "DOCS",
+          2
+        ]
+      ],
+      "topSymbols": [
+        [
+          "total",
+          4
+        ],
+        [
+          "mean",
+          2
+        ],
+        [
+          "formatResult",
+          2
+        ],
+        [
+          "greet",
+          2
+        ],
+        [
+          "Calculator",
+          1
+        ],
+        [
+          "computeTotal",
+          1
+        ],
+        [
+          "multiply",
+          1
+        ],
+        [
+          "Greeter",
+          1
+        ]
+      ],
+      "entryPoints": []
+    }
+  }
+}

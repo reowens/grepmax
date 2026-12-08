@@ -1,0 +1,14 @@
+{
+  "name": "graph.subgraph--error",
+  "request": {
+    "cmd": "graph.subgraph",
+    "projectRoot": "<repo>",
+    "files": [
+      "../outside.ts"
+    ]
+  },
+  "response": {
+    "ok": false,
+    "error": "Path is outside project root: <tmp>/outside.ts"
+  }
+}

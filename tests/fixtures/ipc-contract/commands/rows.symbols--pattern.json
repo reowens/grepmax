@@ -1,0 +1,23 @@
+{
+  "name": "rows.symbols--pattern",
+  "request": {
+    "cmd": "rows.symbols",
+    "projectRoot": "<repo>",
+    "pathPrefix": "src",
+    "pattern": "Result",
+    "limit": 10
+  },
+  "response": {
+    "ok": true,
+    "entries": [
+      {
+        "symbol": "formatResult",
+        "count": 1,
+        "path": "<repo>/src/format.ts",
+        "line": 0,
+        "role": "DEFINITION",
+        "exported": true
+      }
+    ]
+  }
+}

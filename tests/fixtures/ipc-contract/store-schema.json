@@ -1,0 +1,181 @@
+{
+  "tables": {
+    "chunks": {
+      "fields": [
+        {
+          "name": "id",
+          "type": "Utf8",
+          "nullable": false
+        },
+        {
+          "name": "path",
+          "type": "Utf8",
+          "nullable": false
+        },
+        {
+          "name": "hash",
+          "type": "Utf8",
+          "nullable": false
+        },
+        {
+          "name": "content",
+          "type": "Utf8",
+          "nullable": false
+        },
+        {
+          "name": "display_text",
+          "type": "Utf8",
+          "nullable": false
+        },
+        {
+          "name": "start_line",
+          "type": "Int32",
+          "nullable": false
+        },
+        {
+          "name": "end_line",
+          "type": "Int32",
+          "nullable": false
+        },
+        {
+          "name": "vector",
+          "type": "FixedSizeList[384]<Float32>",
+          "nullable": false
+        },
+        {
+          "name": "chunk_index",
+          "type": "Int32",
+          "nullable": true
+        },
+        {
+          "name": "is_anchor",
+          "type": "Bool",
+          "nullable": true
+        },
+        {
+          "name": "context_prev",
+          "type": "Utf8",
+          "nullable": true
+        },
+        {
+          "name": "context_next",
+          "type": "Utf8",
+          "nullable": true
+        },
+        {
+          "name": "chunk_type",
+          "type": "Utf8",
+          "nullable": true
+        },
+        {
+          "name": "complexity",
+          "type": "Float32",
+          "nullable": true
+        },
+        {
+          "name": "is_exported",
+          "type": "Bool",
+          "nullable": true
+        },
+        {
+          "name": "colbert",
+          "type": "Binary",
+          "nullable": true
+        },
+        {
+          "name": "colbert_scale",
+          "type": "Float64",
+          "nullable": true
+        },
+        {
+          "name": "pooled_colbert_48d",
+          "type": "FixedSizeList[48]<Float32>",
+          "nullable": true
+        },
+        {
+          "name": "doc_token_ids",
+          "type": "List<Int32>",
+          "nullable": true
+        },
+        {
+          "name": "defined_symbols",
+          "type": "List<Utf8>",
+          "nullable": true
+        },
+        {
+          "name": "referenced_symbols",
+          "type": "List<Utf8>",
+          "nullable": true
+        },
+        {
+          "name": "type_referenced_symbols",
+          "type": "List<Utf8>",
+          "nullable": true
+        },
+        {
+          "name": "member_referenced_symbols",
+          "type": "List<Utf8>",
+          "nullable": true
+        },
+        {
+          "name": "imports",
+          "type": "List<Utf8>",
+          "nullable": true
+        },
+        {
+          "name": "exports",
+          "type": "List<Utf8>",
+          "nullable": true
+        },
+        {
+          "name": "role",
+          "type": "Utf8",
+          "nullable": true
+        },
+        {
+          "name": "parent_symbol",
+          "type": "Utf8",
+          "nullable": true
+        },
+        {
+          "name": "file_skeleton",
+          "type": "Utf8",
+          "nullable": true
+        },
+        {
+          "name": "summary",
+          "type": "Utf8",
+          "nullable": true
+        },
+        {
+          "name": "doc_status",
+          "type": "Utf8",
+          "nullable": true
+        }
+      ],
+      "indices": [
+        {
+          "name": "content_idx",
+          "indexType": "FTS",
+          "columns": [
+            "content"
+          ]
+        },
+        {
+          "name": "id_idx",
+          "indexType": "BTree",
+          "columns": [
+            "id"
+          ]
+        },
+        {
+          "name": "path_idx",
+          "indexType": "BTree",
+          "columns": [
+            "path"
+          ]
+        }
+      ]
+    }
+  }
+}

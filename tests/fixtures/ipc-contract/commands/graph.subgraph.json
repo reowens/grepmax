@@ -1,0 +1,73 @@
+{
+  "name": "graph.subgraph",
+  "request": {
+    "cmd": "graph.subgraph",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "files": [
+      "src/app.ts",
+      "src/math.ts"
+    ]
+  },
+  "response": {
+    "ok": true,
+    "subgraph": {
+      "files": [
+        "<repo>/src/app.ts",
+        "<repo>/src/math.ts"
+      ],
+      "symbols": [
+        "Calculator",
+        "add",
+        "computeTotal",
+        "multiply",
+        "push",
+        "runApp",
+        "total"
+      ],
+      "internalEdges": [
+        {
+          "from": "Calculator",
+          "to": "add"
+        },
+        {
+          "from": "Calculator",
+          "to": "push"
+        },
+        {
+          "from": "computeTotal",
+          "to": "Calculator"
+        },
+        {
+          "from": "computeTotal",
+          "to": "push"
+        },
+        {
+          "from": "computeTotal",
+          "to": "total"
+        },
+        {
+          "from": "multiply",
+          "to": "add"
+        },
+        {
+          "from": "runApp",
+          "to": "computeTotal"
+        },
+        {
+          "from": "runApp",
+          "to": "multiply"
+        },
+        {
+          "from": "total",
+          "to": "add"
+        }
+      ],
+      "externalDeps": [
+        "formatResult",
+        "reduce"
+      ]
+    }
+  }
+}

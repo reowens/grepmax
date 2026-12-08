@@ -1,0 +1,10 @@
+{
+  "name": "unwatch--error",
+  "request": {
+    "cmd": "unwatch"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing root"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "llm-status",
+  "note": "no model configured",
+  "request": {
+    "cmd": "llm-status"
+  },
+  "response": {
+    "ok": true,
+    "running": false,
+    "pid": null,
+    "port": 9,
+    "model": "<tmp>/no-model.gguf",
+    "uptime": "<duration>"
+  }
+}

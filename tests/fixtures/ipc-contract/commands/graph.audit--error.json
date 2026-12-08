@@ -1,0 +1,14 @@
+{
+  "name": "graph.audit--error",
+  "request": {
+    "cmd": "graph.audit",
+    "projectRoot": "<repo>",
+    "inPrefixes": [
+      "../outside"
+    ]
+  },
+  "response": {
+    "ok": false,
+    "error": "Path is outside project root: <tmp>/outside"
+  }
+}

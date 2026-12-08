@@ -1,0 +1,14 @@
+{
+  "name": "remove",
+  "request": {
+    "cmd": "remove",
+    "root": "<scratch>"
+  },
+  "stream": {
+    "progressKeys": [],
+    "done": {
+      "type": "done",
+      "ok": true
+    }
+  }
+}

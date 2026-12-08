@@ -1,0 +1,11 @@
+{
+  "name": "graph.risk--error",
+  "request": {
+    "cmd": "graph.risk",
+    "projectRoot": "<repo>"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing symbols"
+  }
+}

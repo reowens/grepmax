@@ -1,0 +1,11 @@
+{
+  "name": "unwatch",
+  "request": {
+    "cmd": "unwatch",
+    "root": "<repo>",
+    "holder": "fixture-pin"
+  },
+  "response": {
+    "ok": true
+  }
+}

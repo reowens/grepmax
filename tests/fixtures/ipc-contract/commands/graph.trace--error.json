@@ -1,0 +1,11 @@
+{
+  "name": "graph.trace--error",
+  "request": {
+    "cmd": "graph.trace",
+    "projectRoot": "<repo>"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing target"
+  }
+}

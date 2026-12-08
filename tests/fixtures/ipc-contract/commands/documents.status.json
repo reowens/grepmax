@@ -1,0 +1,55 @@
+{
+  "name": "documents.status",
+  "request": {
+    "cmd": "documents.status",
+    "contractVersion": 1,
+    "checkout": "<repo>",
+    "projectRoot": "<repo>",
+    "store": "<home>/lancedb",
+    "generation": 1,
+    "paths": [
+      "<repo>/README.md",
+      "<repo>/docs/guide.md"
+    ]
+  },
+  "response": {
+    "ok": true,
+    "root": "<repo>",
+    "store": "<home>/lancedb",
+    "generation": 1,
+    "embeddingReady": true,
+    "queryState": "ready",
+    "lastIndexed": "<time>",
+    "indexState": {
+      "indexing": false,
+      "verifying": false,
+      "degraded": false,
+      "catchupRunning": false,
+      "pendingFiles": 0,
+      "failedFiles": 0,
+      "overflowCount": 0,
+      "lastReconciledAt": "<epoch-ms>",
+      "catchupMs": "<number>",
+      "watcherMode": "native"
+    },
+    "covered": [
+      {
+        "path": "<repo>/README.md",
+        "hash": "600af7ebd78cdfc044a83de70c1250253f3c644a725fba386d1696d52901dbfd",
+        "hashAlgorithm": "sha256-bytes",
+        "indexedMtimeMs": "<number>"
+      },
+      {
+        "path": "<repo>/docs/guide.md",
+        "hash": "7b875e72d794e762d6557249ca17e0d10fea0a16e389be3d2b6d3af03fad6cdd",
+        "hashAlgorithm": "sha256-bytes",
+        "indexedMtimeMs": "<number>"
+      }
+    ],
+    "coverage": {
+      "requested": 2,
+      "indexed": 2,
+      "partial": false
+    }
+  }
+}

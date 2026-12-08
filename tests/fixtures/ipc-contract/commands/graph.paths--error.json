@@ -1,0 +1,12 @@
+{
+  "name": "graph.paths--error",
+  "request": {
+    "cmd": "graph.paths",
+    "projectRoot": "<repo>",
+    "from": "runApp"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing to"
+  }
+}

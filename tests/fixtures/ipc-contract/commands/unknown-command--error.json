@@ -1,0 +1,10 @@
+{
+  "name": "unknown-command--error",
+  "request": {
+    "cmd": "no-such-command"
+  },
+  "response": {
+    "ok": false,
+    "error": "unknown command: no-such-command"
+  }
+}

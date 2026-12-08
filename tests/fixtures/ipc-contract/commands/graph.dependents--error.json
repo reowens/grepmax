@@ -1,0 +1,12 @@
+{
+  "name": "graph.dependents--error",
+  "request": {
+    "cmd": "graph.dependents",
+    "projectRoot": "<repo>",
+    "symbols": []
+  },
+  "response": {
+    "ok": false,
+    "error": "missing symbols"
+  }
+}

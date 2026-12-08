@@ -1,0 +1,21 @@
+{
+  "name": "graph.dead",
+  "request": {
+    "cmd": "graph.dead",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "target": "unusedHelper"
+  },
+  "response": {
+    "ok": true,
+    "dead": {
+      "found": true,
+      "defPath": "<repo>/src/format.ts",
+      "defLine": 4,
+      "isExported": true,
+      "callerCount": 0,
+      "topCallers": []
+    }
+  }
+}

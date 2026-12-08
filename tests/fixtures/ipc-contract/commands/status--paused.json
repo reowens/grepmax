@@ -1,0 +1,79 @@
+{
+  "name": "status--paused",
+  "request": {
+    "cmd": "status"
+  },
+  "response": {
+    "backgroundEmbedding": {
+      "mode": "local",
+      "state": "local",
+      "active": false
+    },
+    "ok": true,
+    "pid": "<pid>",
+    "uptime": "<duration>",
+    "projects": [],
+    "leases": [
+      {
+        "root": "<repo>",
+        "holder": "cli",
+        "expiresAt": "<epoch-ms>"
+      },
+      {
+        "root": "<repo>",
+        "holder": "fixture",
+        "pid": "<pid>",
+        "expiresAt": "<epoch-ms>"
+      }
+    ],
+    "diskPressure": "ok",
+    "mlx": {
+      "enabled": false,
+      "state": "stopped",
+      "port": 8100,
+      "model": "ibm-granite/granite-embedding-small-english-r2",
+      "pid": null
+    },
+    "workers": 0,
+    "resources": {
+      "at": "<epoch-ms>",
+      "reason": "paused-transition",
+      "footprintMb": null,
+      "rssMb": "<number>",
+      "heapUsedMb": "<number>",
+      "externalMb": "<number>",
+      "arrayBuffersMb": "<number>",
+      "lanceCacheMb": "<number>",
+      "workers": 0,
+      "pendingFiles": 0,
+      "operations": 1,
+      "maintenance": false,
+      "host": {
+        "at": "<epoch-ms>",
+        "completedAt": "<epoch-ms>",
+        "platform": "<host>",
+        "processes": [],
+        "aggregateFootprintMb": null,
+        "physicalFreeMb": null,
+        "swapUsedMb": null,
+        "memoryPressure": "unsupported",
+        "kernelPressure": "unsupported",
+        "kernelBytes": null,
+        "incompleteReasons": []
+      }
+    },
+    "compaction": null,
+    "versionCleanup": null,
+    "boundedMaintenance": null,
+    "workerThreads": {
+      "value": 1,
+      "source": "env"
+    },
+    "cpuConfiguration": null,
+    "embeddingConfiguration": null,
+    "service": {
+      "mode": "paused",
+      "reason": "ipc-fixture"
+    }
+  }
+}

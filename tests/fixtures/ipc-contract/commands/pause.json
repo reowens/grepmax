@@ -1,0 +1,14 @@
+{
+  "name": "pause",
+  "request": {
+    "cmd": "pause",
+    "reason": "ipc-fixture"
+  },
+  "response": {
+    "ok": true,
+    "service": {
+      "mode": "paused",
+      "reason": "ipc-fixture"
+    }
+  }
+}

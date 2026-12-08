@@ -1,0 +1,142 @@
+{
+  "name": "search--options",
+  "request": {
+    "cmd": "search",
+    "projectRoot": "<repo>",
+    "query": "greeting a person by name",
+    "limit": 3,
+    "maxPerFile": 1,
+    "pathPrefix": "swift",
+    "explain": true,
+    "includeSkeletons": true,
+    "includeGraph": true
+  },
+  "response": {
+    "ok": true,
+    "data": [
+      {
+        "type": "text",
+        "text": "// <repo>/swift/Greeter.swift\nimport Foundation\nFile: <repo>/swift/Greeter.swift > Class: Greeter > Function: greet\nfunc greet(_ name: String) -> String {\n        return prefix + formatGreeting(name)\n    }",
+        "score": 1,
+        "metadata": {
+          "path": "<repo>/swift/Greeter.swift",
+          "hash": "895103532b33430f98a32c7ccd0e1c6d7c654efc34424f39014d0f635a529c5a",
+          "is_anchor": false
+        },
+        "generated_metadata": {
+          "start_line": 9,
+          "end_line": 11,
+          "num_lines": 3,
+          "type": "function"
+        },
+        "complexity": 1,
+        "is_exported": false,
+        "role": "DEFINITION",
+        "parent_symbol": "Greeter",
+        "defined_symbols": [
+          "greet"
+        ],
+        "referenced_symbols": [
+          "prefix + formatGreeting"
+        ],
+        "imports": [],
+        "exports": [],
+        "summary": null,
+        "docStatus": null,
+        "scoreBreakdown": {
+          "rerank": 30.2357,
+          "fused": 0.0328,
+          "boost": 1.98,
+          "archive": 1,
+          "normalized": 1
+        },
+        "confidence": "High"
+      }
+    ],
+    "indexState": {
+      "indexing": false,
+      "pendingFiles": 0,
+      "verifying": false,
+      "failedFiles": 0,
+      "degraded": false,
+      "watcherMode": "native",
+      "catchupRunning": false,
+      "lastReconciledAt": "<epoch-ms>",
+      "overflowCount": 0,
+      "catchupMs": "<number>",
+      "watcherRecovery": {
+        "gapCount": 0,
+        "terminalErrorCount": 0,
+        "coveredGapCount": 0,
+        "outstandingGapCount": 0,
+        "reconciliationNeeded": false,
+        "scanCount": 1,
+        "lastScan": {
+          "id": 1,
+          "startedAt": "<epoch-ms>",
+          "gapCountAtStart": 0,
+          "terminalErrorCountAtStart": 0,
+          "outcome": "complete",
+          "finishedAt": "<epoch-ms>"
+        },
+        "lastCompleteScan": {
+          "id": 1,
+          "startedAt": "<epoch-ms>",
+          "gapCountAtStart": 0,
+          "terminalErrorCountAtStart": 0,
+          "outcome": "complete",
+          "finishedAt": "<epoch-ms>"
+        },
+        "exclusions": {
+          "attached": true,
+          "literalCount": 0,
+          "filterCount": 185,
+          "fingerprint": "eae704282558bf36568f67477b3e1fae7b02e8a6ec4837bfdb5c1632b2fd6098"
+        }
+      },
+      "queue": {
+        "live": 0,
+        "catchup": 0,
+        "cleanup": 0,
+        "activeFiles": 0,
+        "oldestLiveEditAgeMs": null
+      }
+    },
+    "skeletons": {
+      "<repo>/swift/Greeter.swift": "// <repo>/swift/Greeter.swift (skeleton, ~90 tokens)\nimport Foundation\n\nfunc formatGreeting(_ name: String) -> String {\n    // ...\n  }\n\nstruct Greeter {\n    let prefix: String\n\n    func greet(_ name: String) -> String {\n    // → prefix + formatGreeting\n  }\n}\n\nfinal class GreeterService {\n    private let greeter = Greeter(prefix: \"> \")\n\n    func welcome(names: [String]) -> [String] {\n    // → map, greet\n  }\n}"
+    },
+    "graph": {
+      "center": null,
+      "callerTree": [],
+      "callees": [],
+      "importers": [],
+      "work": {
+        "version": 1,
+        "status": "complete",
+        "outcome": "exhausted",
+        "reasons": [],
+        "limits": {
+          "visitedNodes": 500,
+          "queuedNodes": 500,
+          "resultNodes": 500,
+          "expansions": 500,
+          "examinedEdges": 10000,
+          "symbolItems": 20000,
+          "fetchedRows": 10000,
+          "queries": 1500,
+          "deadlineMs": "<number>"
+        },
+        "counts": {
+          "visitedNodes": 1,
+          "queuedNodes": 0,
+          "resultNodes": 0,
+          "expansions": 1,
+          "examinedEdges": 0,
+          "symbolItems": 0,
+          "fetchedRows": 0,
+          "queries": 3
+        }
+      }
+    }
+  }
+}

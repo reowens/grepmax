@@ -1,0 +1,28 @@
+{
+  "name": "add--scratch",
+  "request": {
+    "cmd": "add",
+    "root": "<scratch>"
+  },
+  "stream": {
+    "progressKeys": [
+      [
+        "filePath",
+        "indexed",
+        "processed",
+        "total",
+        "type"
+      ]
+    ],
+    "done": {
+      "type": "done",
+      "ok": true,
+      "processed": 2,
+      "indexed": 2,
+      "total": 2,
+      "failedFiles": 0,
+      "degraded": false,
+      "scanErrors": 0
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "watch",
+  "request": {
+    "cmd": "watch",
+    "root": "<repo>",
+    "holder": "fixture",
+    "pid": "<pid>",
+    "ttlMs": "<number>"
+  },
+  "response": {
+    "ok": true,
+    "pid": "<pid>"
+  }
+}

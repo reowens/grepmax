@@ -1,0 +1,11 @@
+{
+  "name": "fts-build--exists",
+  "request": {
+    "cmd": "fts-build"
+  },
+  "response": {
+    "ok": true,
+    "status": "exists",
+    "elapsedMs": "<number>"
+  }
+}

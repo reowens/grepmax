@@ -1,0 +1,12 @@
+{
+  "name": "graph.resolve--error",
+  "request": {
+    "cmd": "graph.resolve",
+    "projectRoot": "<repo>/missing",
+    "target": "add"
+  },
+  "response": {
+    "ok": false,
+    "error": "project not registered"
+  }
+}

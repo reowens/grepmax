@@ -1,0 +1,12 @@
+{
+  "name": "vector.similar--error",
+  "request": {
+    "cmd": "vector.similar",
+    "projectRoot": "<repo>",
+    "absPath": "<tmp>/outside.ts"
+  },
+  "response": {
+    "ok": false,
+    "error": "Path is outside project root: <tmp>/outside.ts"
+  }
+}

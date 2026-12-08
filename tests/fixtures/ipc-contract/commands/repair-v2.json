@@ -1,0 +1,49 @@
+{
+  "name": "repair-v2",
+  "request": {
+    "cmd": "repair-v2",
+    "protocol": 1
+  },
+  "stream": {
+    "progressKeys": [
+      [
+        "completed",
+        "phase",
+        "project",
+        "root",
+        "totalProjects",
+        "type"
+      ],
+      [
+        "filePath",
+        "indexed",
+        "phase",
+        "processed",
+        "project",
+        "root",
+        "total",
+        "type"
+      ],
+      [
+        "message",
+        "phase",
+        "type"
+      ],
+      [
+        "phase",
+        "projects",
+        "rebuildId",
+        "type"
+      ]
+    ],
+    "done": {
+      "type": "done",
+      "ok": true,
+      "completed": 2,
+      "total": 2,
+      "failures": [],
+      "configChanged": false,
+      "generation": "3d8b95d90d95246f40018889cc2978a72a355633b333b09fcb812a5121810e17"
+    }
+  }
+}

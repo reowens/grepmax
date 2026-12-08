@@ -1,0 +1,28 @@
+{
+  "name": "add",
+  "request": {
+    "cmd": "add",
+    "root": "<repo>"
+  },
+  "stream": {
+    "progressKeys": [
+      [
+        "filePath",
+        "indexed",
+        "processed",
+        "total",
+        "type"
+      ]
+    ],
+    "done": {
+      "type": "done",
+      "ok": true,
+      "processed": 8,
+      "indexed": 8,
+      "total": 8,
+      "failedFiles": 0,
+      "degraded": false,
+      "scanErrors": 0
+    }
+  }
+}

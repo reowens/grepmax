@@ -1,0 +1,18 @@
+{
+  "name": "graph.resolve--paused",
+  "request": {
+    "cmd": "graph.resolve",
+    "projectRoot": "<repo>",
+    "inPrefixes": [],
+    "excludePrefixes": [],
+    "target": "add"
+  },
+  "response": {
+    "ok": true,
+    "symbols": [
+      "add"
+    ],
+    "resolvedAsFile": false,
+    "symbolFamilies": null
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "rows.skeleton",
+  "request": {
+    "cmd": "rows.skeleton",
+    "projectRoot": "<repo>",
+    "path": "src/math.ts"
+  },
+  "response": {
+    "ok": true,
+    "path": "<repo>/src/math.ts",
+    "skeleton": "// <repo>/src/math.ts (skeleton, ~80 tokens)\nexport function add(a: number, b: number): number {\n    // ...\n  }\n\nexport function multiply(a: number, b: number): number {\n    // → add | C:2\n  }\n\nexport class Calculator {\n  private readonly values: number[] = [];\n\n  push(value: number): Calculator {\n    // → push\n  }\n\n  total(): number {\n    // → reduce, add\n  }\n}"
+  }
+}

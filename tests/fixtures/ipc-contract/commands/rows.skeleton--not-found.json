@@ -1,0 +1,13 @@
+{
+  "name": "rows.skeleton--not-found",
+  "request": {
+    "cmd": "rows.skeleton",
+    "projectRoot": "<repo>",
+    "symbol": "NoSuchSymbol"
+  },
+  "response": {
+    "ok": true,
+    "path": null,
+    "skeleton": null
+  }
+}

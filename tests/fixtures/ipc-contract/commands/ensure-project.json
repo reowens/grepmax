@@ -1,0 +1,16 @@
+{
+  "name": "ensure-project",
+  "request": {
+    "cmd": "ensure-project",
+    "root": "<repo>"
+  },
+  "stream": {
+    "progressKeys": [],
+    "done": {
+      "type": "done",
+      "ok": true,
+      "status": "indexed",
+      "watched": true
+    }
+  }
+}

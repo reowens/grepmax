@@ -1,0 +1,10 @@
+{
+  "name": "rows.project--error",
+  "request": {
+    "cmd": "rows.project"
+  },
+  "response": {
+    "ok": false,
+    "error": "missing projectRoot"
+  }
+}

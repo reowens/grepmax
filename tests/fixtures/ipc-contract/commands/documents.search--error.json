@@ -1,0 +1,18 @@
+{
+  "name": "documents.search--error",
+  "request": {
+    "cmd": "documents.search",
+    "contractVersion": 99,
+    "checkout": "<repo>",
+    "projectRoot": "<repo>",
+    "store": "<home>/lancedb",
+    "query": "x",
+    "prefixes": [
+      "<repo>"
+    ]
+  },
+  "response": {
+    "ok": false,
+    "state": "unsupported_tool"
+  }
+}

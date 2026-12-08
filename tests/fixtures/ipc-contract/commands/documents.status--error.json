@@ -1,0 +1,18 @@
+{
+  "name": "documents.status--error",
+  "request": {
+    "cmd": "documents.status",
+    "contractVersion": 1,
+    "checkout": "<repo>",
+    "projectRoot": "<repo>",
+    "store": "<home>/lancedb",
+    "generation": 1,
+    "paths": [
+      "README.md"
+    ]
+  },
+  "response": {
+    "ok": false,
+    "state": "no_coverage"
+  }
+}

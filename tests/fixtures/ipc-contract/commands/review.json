@@ -1,0 +1,12 @@
+{
+  "name": "review",
+  "note": "answers before the review runs; with the LLM off the review only logs an error",
+  "request": {
+    "cmd": "review",
+    "root": "<repo>",
+    "commitRef": "HEAD"
+  },
+  "response": {
+    "ok": true
+  }
+}
