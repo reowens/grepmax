@@ -6,10 +6,13 @@
 //! with `files` sorted by path. Logs go to stderr. SIGTERM or SIGINT stops
 //! it after the current batch.
 //!
+//! [`run`] is the watcher loop for any [`WatchProcessor`]: `gmaxd watch`
+//! drives it with the dry processor, `gmaxd serve --watch` with the real one.
+//!
 //! Differs from Node: the catch-up walk runs on this thread, pausing every
 //! 64 files to take deliveries and run a due batch; Node's walk interleaves
 //! with its event loop at every await. The markdown status refresh at the
-//! start of a catch-up has no store to read here and is left out.
+//! start of a catch-up (`refreshMarkdownDocStatus`) is left out.
 
 use super::super::node_path::{join, relative};
 use super::super::policy::ProjectFilePolicy;
@@ -29,10 +32,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-static STOP: AtomicBool = AtomicBool::new(false);
+/// Set by SIGTERM or SIGINT (or a caller) to stop the loop after the
+/// current batch.
+pub static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_stop(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
+}
+
+/// SIGTERM and SIGINT set [`STOP`].
+pub fn install_stop_handler() {
+    unsafe {
+        libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
+    }
+}
+
+/// What the catch-up asks of a processor beyond the queue's
+/// [`FileProcessor`]: `reconcileProject`'s known paths and its per-file visit.
+pub trait WatchProcessor: FileProcessor {
+    /// The paths a catch-up treats as known (meta entries, then stored rows),
+    /// read once at its start.
+    fn known_paths(&mut self) -> Vec<String>;
+    /// The visit of a walked file: whether the catch-up must reprocess it.
+    fn needs_reprocess(&mut self, abs_path: &str) -> bool;
+}
+
+impl WatchProcessor for DryProcessor {
+    fn known_paths(&mut self) -> Vec<String> {
+        DryProcessor::known_paths(self)
+    }
+
+    fn needs_reprocess(&mut self, abs_path: &str) -> bool {
+        DryProcessor::needs_reprocess(self, abs_path)
+    }
 }
 
 const WALK_PUMP_EVERY: usize = 64;
@@ -53,7 +86,7 @@ struct Owner {
 }
 
 impl Owner {
-    fn apply(&mut self, signals: Vec<Signal>, queue: &mut Queue, proc: &DryProcessor) {
+    fn apply<P: WatchProcessor>(&mut self, signals: Vec<Signal>, queue: &mut Queue, proc: &P) {
         for signal in signals {
             match signal {
                 Signal::Events(events) => {
@@ -105,20 +138,20 @@ impl Owner {
     }
 
     /// Take every delivery waiting, then the subscription's due timers.
-    fn pump(&mut self, queue: &mut Queue, proc: &DryProcessor) {
+    fn pump<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &P) {
         while let Ok(delivery) = self.rx.try_recv() {
             self.deliver(delivery, queue, proc);
         }
         self.timers(queue, proc);
     }
 
-    fn deliver(&mut self, delivery: Delivery, queue: &mut Queue, proc: &DryProcessor) {
+    fn deliver<P: WatchProcessor>(&mut self, delivery: Delivery, queue: &mut Queue, proc: &P) {
         let mut signals = Vec::new();
         self.sub.on_delivery(delivery, &self.policy, Instant::now(), &mut signals);
         self.apply(signals, queue, proc);
     }
 
-    fn timers(&mut self, queue: &mut Queue, proc: &DryProcessor) {
+    fn timers<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &P) {
         let mut signals = Vec::new();
         if let Err(e) = self.sub.poll_timers(Instant::now(), &mut signals) {
             eprintln!("[{}] Subscribe failed: {e}", self.tag);
@@ -150,7 +183,7 @@ impl Owner {
     /// One pass of `reconcile`'s loop: re-subscribe if policy asks, walk,
     /// queue every file as catch-up and every unseen known path as cleanup.
     /// Returns false when it must wait for the subscription.
-    fn reconcile(&mut self, queue: &mut Queue, proc: &mut DryProcessor) -> bool {
+    fn reconcile<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &mut P) -> bool {
         self.policy.invalidate_ignore_cache();
         let mut signals = Vec::new();
         let update = self.sub.update(Instant::now(), &mut signals);
@@ -225,7 +258,7 @@ impl Owner {
         true
     }
 
-    fn fire_if_due(&mut self, queue: &mut Queue, proc: &mut DryProcessor) {
+    fn fire_if_due<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &mut P) {
         if queue.due().is_some_and(|due| due <= now_ms()) {
             let report = queue.fire(proc, &mut |q, p| self.pump(q, p));
             if let Some(report) = report {
@@ -244,13 +277,17 @@ impl Owner {
 pub fn cli_watch(args: &[(String, String)]) -> Result<()> {
     let root = args.iter().find(|(k, _)| k == "root").map(|(_, v)| v.clone()).ok_or_else(|| anyhow!("--root is required"))?;
     let root = crate::paths::resolve(&std::env::current_dir()?.to_string_lossy(), &root);
-    unsafe {
-        libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
-    }
+    install_stop_handler();
     let policy = Rc::new(ProjectFilePolicy::new(&root));
-    let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), 1);
     let mut proc = DryProcessor::new(policy.clone());
+    run(&root, policy, &mut proc)
+}
+
+/// `startWatcher` for `root` with `proc`: subscribe, catch up, then batch
+/// every change until [`STOP`] is set, printing 1 line per finished batch.
+pub fn run<P: WatchProcessor>(root: &str, policy: Rc<ProjectFilePolicy>, proc: &mut P) -> Result<()> {
+    let root = root.to_string();
+    let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), 1);
     let (tx, rx) = channel();
     let mut owner = Owner {
         tag: format!("watch:{}", root.rsplit('/').next().unwrap_or_default()),
@@ -272,7 +309,7 @@ pub fn cli_watch(args: &[(String, String)]) -> Result<()> {
         Ok(_) => {}
         Err(WatchError { message, .. }) => return Err(anyhow!("subscribe failed: {message}")),
     }
-    owner.apply(signals, &mut queue, &proc);
+    owner.apply(signals, &mut queue, &*proc);
     eprintln!("[{}] subscribed, {} folders watched", owner.tag, owner.sub.watched_count());
     owner.reconcile_requested = true;
 
@@ -282,9 +319,9 @@ pub fn cli_watch(args: &[(String, String)]) -> Result<()> {
             owner.reconcile_requested = true;
         }
         if owner.reconcile_requested && !owner.sub.busy() {
-            owner.reconcile(&mut queue, &mut proc);
+            owner.reconcile(&mut queue, proc);
         }
-        owner.fire_if_due(&mut queue, &mut proc);
+        owner.fire_if_due(&mut queue, proc);
         if STOP.load(Ordering::SeqCst) {
             break;
         }
@@ -295,10 +332,10 @@ pub fn cli_watch(args: &[(String, String)]) -> Result<()> {
             .min(Duration::from_millis(250));
         match owner.rx.recv_timeout(wait) {
             Ok(delivery) => {
-                owner.deliver(delivery, &mut queue, &proc);
-                owner.pump(&mut queue, &proc);
+                owner.deliver(delivery, &mut queue, &*proc);
+                owner.pump(&mut queue, &*proc);
             }
-            Err(RecvTimeoutError::Timeout) => owner.timers(&mut queue, &proc),
+            Err(RecvTimeoutError::Timeout) => owner.timers(&mut queue, &*proc),
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }

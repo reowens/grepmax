@@ -19,13 +19,18 @@
 //! is a retry, as Node's is while its pool is healthy; there is no pool to
 //! fall unhealthy.
 
-use super::coherence::{CURRENT_META_HASH_VERSION, is_file_cached, is_meta_entry_cache_current, is_off_generation};
+use super::coherence::{
+    CURRENT_META_HASH_VERSION, Reconciliation, is_file_cached, is_meta_entry_cache_current, is_off_generation,
+    reconcile_meta_entry,
+};
+use super::sync::distinct_paths_for_prefix;
 use super::meta_port::{DocStatusRefresh, MetaEntry, MetaStore};
 use super::worker::{Worker, WorkerError, snapshot_mtime_ms};
 use crate::lease::{Options, StoreLease};
 use crate::walk::content::{SnapshotError, mtime_ms, read_file_snapshot};
 use crate::walk::node_path::basename;
 use crate::walk::policy::{FileStatus, ProjectFilePolicy};
+use crate::walk::watch::cli::WatchProcessor;
 use crate::walk::watch::control::BatchControl;
 use crate::walk::watch::queue::{FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
 use crate::write::rows::{RowWrite, apply_reused_embeddings, keep_stored_rows, write_rows};
@@ -65,6 +70,10 @@ pub struct IndexProcessor<W: Worker> {
     generation_target: Option<String>,
     /// `embeddingGenerationMark(pool.generation)`.
     generation_mark: Option<String>,
+    /// Called after each committed write (rows, then meta).
+    on_commit: Option<Box<dyn FnMut()>>,
+    /// `vectorPaths` of the catch-up in progress (`reconcileProject`).
+    catchup_vectors: HashSet<String>,
 }
 
 impl<W: Worker> IndexProcessor<W> {
@@ -90,7 +99,23 @@ impl<W: Worker> IndexProcessor<W> {
                 return Err(e);
             }
         };
-        Ok(IndexProcessor { policy, worker, meta, db, rt, lease, generation_target, generation_mark })
+        Ok(IndexProcessor {
+            policy,
+            worker,
+            meta,
+            db,
+            rt,
+            lease,
+            generation_target,
+            generation_mark,
+            on_commit: None,
+            catchup_vectors: HashSet::new(),
+        })
+    }
+
+    /// Runs `f` after every committed write.
+    pub fn set_on_commit(&mut self, f: Box<dyn FnMut()>) {
+        self.on_commit = Some(f);
     }
 
     pub fn meta(&self) -> &dyn MetaStore {
@@ -317,7 +342,53 @@ impl<W: Worker> FileProcessor for IndexProcessor<W> {
         for path in meta_deletes {
             self.meta.delete(path);
         }
+        if let Some(f) = self.on_commit.as_mut() {
+            f();
+        }
         Ok(())
+    }
+}
+
+/// `reconcileProject` with `startWatcher`'s visit, over this processor's
+/// MetaCache and store.
+impl<W: Worker> WatchProcessor for IndexProcessor<W> {
+    /// `knownPaths`: the cached paths under the root, then the stored paths
+    /// the cache lacks. The stored paths are kept as the catch-up's
+    /// `vectorPaths`. A failed store read leaves none, as a thrown
+    /// `getDistinctPathsForPrefix` would fail the reconcile in Node; here the
+    /// catch-up goes on with the cached paths and logs the error.
+    fn known_paths(&mut self) -> Vec<String> {
+        let root = &self.policy.project_root;
+        let prefix = if root.ends_with('/') { root.clone() } else { format!("{root}/") };
+        let cached = self.meta.keys_with_prefix(&prefix);
+        let vectors = match self.rt.block_on(distinct_paths_for_prefix(&self.db, &prefix)) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[gmaxd] stored path listing failed for {prefix}: {e:#}");
+                Default::default()
+            }
+        };
+        let cached_set: HashSet<&String> = cached.iter().collect();
+        let mut known: Vec<String> = cached.clone();
+        known.extend(vectors.iter().filter(|p| !cached_set.contains(p)).cloned());
+        self.catchup_vectors = vectors.into_iter().collect();
+        known
+    }
+
+    /// The visit: `reconcileMetaEntry` against the catch-up's stored paths;
+    /// a stamp is written at once (`put` without rows), and a reprocess
+    /// forces the file.
+    fn needs_reprocess(&mut self, abs_path: &str) -> bool {
+        let cached = self.meta.get(abs_path);
+        let present = self.catchup_vectors.contains(abs_path);
+        match reconcile_meta_entry(abs_path, cached.as_ref(), present, self.generation_target.as_deref()) {
+            Reconciliation::Current => false,
+            Reconciliation::Stamp(entry) => {
+                self.meta.put(abs_path, entry, false);
+                false
+            }
+            Reconciliation::Reprocess { .. } => true,
+        }
     }
 }
 
