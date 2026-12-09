@@ -9,6 +9,7 @@ mod chunk;
 mod embed;
 mod encode;
 mod gate;
+mod lease;
 mod maint;
 mod pagerank;
 mod paths;
@@ -34,6 +35,7 @@ const USAGE: &str = "usage:
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
              --baseline-off <json> --baseline-on <json> --out <dir>
   gmaxd walk --root <dir>
+  gmaxd lease --store <dir> --mode shared|exclusive [--timeout-ms <n>] [--hold-ms <n>] [--then upgrade|downgrade]
   gmaxd watch --root <dir>
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)
@@ -78,6 +80,7 @@ fn main() -> Result<()> {
         "watch" => walk::watch::cli::cli_watch(&args),
         "chunk" => chunk::run(&args),
         "embed" => embed::run(&args),
+        "lease" => lease::cli::run(&args),
         "replay" => write::replay::run(&args),
         _ => bail!("{USAGE}"),
     }
