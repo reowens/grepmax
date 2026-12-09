@@ -1,0 +1,338 @@
+//! gmaxd: the Rust daemon's read path (R6-1). `serve` opens a store copy
+//! read-only and answers `search` and `search-v2` on its own Unix socket with
+//! the Node daemon's request and answer shape (one JSON line each way).
+//! `gate` replays a query set over that socket and compares the top results
+//! with a baseline from `src/eval-search-baseline.ts`.
+
+mod encode;
+mod gate;
+mod rank;
+mod search;
+mod store;
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Map, Value, json};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+const USAGE: &str = "usage:
+  gmaxd serve --store <dir with chunks.lance> --socket <path> --project-root <root>...
+              --models <models dir> --ort-lib <libonnxruntime.so>
+  gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
+             --baseline-off <json> --baseline-on <json> --out <dir>";
+
+struct Server {
+    store: store::Store,
+    encoder: encode::Encoder,
+    roots: Vec<String>,
+    started: Instant,
+}
+
+fn args_map(args: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let k = args[i].strip_prefix("--").ok_or_else(|| anyhow!("unexpected argument {}\n{USAGE}", args[i]))?;
+        let v = args.get(i + 1).ok_or_else(|| anyhow!("--{k} needs a value"))?;
+        out.push((k.to_string(), v.clone()));
+        i += 2;
+    }
+    Ok(out)
+}
+
+fn one(args: &[(String, String)], key: &str) -> Result<String> {
+    args.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).ok_or_else(|| anyhow!("--{key} is required\n{USAGE}"))
+}
+
+fn main() -> Result<()> {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let Some(sub) = argv.first() else { bail!("{USAGE}") };
+    let args = args_map(&argv[1..])?;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    match sub.as_str() {
+        "serve" => rt.block_on(serve(&args)),
+        "gate" => rt.block_on(gate::run(&args)),
+        _ => bail!("{USAGE}"),
+    }
+}
+
+async fn serve(args: &[(String, String)]) -> Result<()> {
+    let store_dir = one(args, "store")?;
+    let socket = PathBuf::from(one(args, "socket")?);
+    let roots: Vec<String> = args.iter().filter(|(k, _)| k == "project-root").map(|(_, v)| v.clone()).collect();
+    if roots.is_empty() {
+        bail!("at least one --project-root is required");
+    }
+    let started = Instant::now();
+    let store = store::Store::open(&store_dir).await?;
+    eprintln!(
+        "[gmaxd] store version {} rows {} fts {} doc_status {} indices {:?}",
+        store.version, store.rows, store.fts_available, store.has_doc_status, store.indices
+    );
+    let encoder = encode::Encoder::new(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?))?;
+    if socket.exists() {
+        if UnixStream::connect(&socket).await.is_ok() {
+            bail!("socket {} is in use", socket.display());
+        }
+        std::fs::remove_file(&socket)?;
+    }
+    let listener = UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
+    eprintln!("[gmaxd] listening on {} after {} ms", socket.display(), started.elapsed().as_millis());
+    let server = Arc::new(Server { store, encoder, roots, started });
+    let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
+    loop {
+        tokio::select! {
+            _ = stop_rx.recv() => break,
+            accepted = listener.accept() => {
+                let (conn, _) = accepted?;
+                let server = server.clone();
+                let stop = stop_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = handle_conn(server, conn, stop).await {
+                        eprintln!("[gmaxd] connection error: {e:#}");
+                    }
+                });
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&socket);
+    eprintln!("[gmaxd] {}", process_usage());
+    Ok(())
+}
+
+/// Peak resident memory and CPU time of this process, from /proc.
+fn process_usage() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field = |name: &str| {
+        status.lines().find(|l| l.starts_with(name)).map(|l| l[name.len()..].trim().to_string()).unwrap_or_default()
+    };
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let after = stat.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
+    let f: Vec<&str> = after.split_whitespace().collect();
+    let ticks = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100.0;
+    format!("usage peak_rss={} rss={} user_cpu_s={:.2} sys_cpu_s={:.2}", field("VmHWM:"), field("VmRSS:"), ticks(11), ticks(12))
+}
+
+async fn handle_conn(server: Arc<Server>, conn: UnixStream, stop: tokio::sync::mpsc::Sender<()>) -> Result<()> {
+    let (read, mut write) = conn.into_split();
+    let mut reader = BufReader::new(tokio::io::AsyncReadExt::take(read, 1_000_000));
+    let mut line = String::new();
+    if reader.read_line(&mut line).await? == 0 || !line.ends_with('\n') {
+        return Ok(());
+    }
+    let (resp, shutdown) = match serde_json::from_str::<Value>(line.trim_end_matches('\n')) {
+        Ok(Value::Object(cmd)) => {
+            let shutdown = cmd.get("cmd").and_then(|v| v.as_str()) == Some("shutdown");
+            (handle_command(&server, &cmd).await, shutdown)
+        }
+        Ok(_) => (json!({"ok": false, "error": "unknown command: undefined"}), false),
+        Err(_) => (json!({"ok": false, "error": "invalid JSON"}), false),
+    };
+    let mut out = serde_json::to_string(&resp)?;
+    out.push('\n');
+    write.write_all(out.as_bytes()).await?;
+    write.shutdown().await?;
+    if shutdown {
+        let _ = stop.send(()).await;
+    }
+    Ok(())
+}
+
+/// `String(value || "")`.
+fn js_string(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) if n.as_f64() != Some(0.0) => n.to_string(),
+        Some(Value::Bool(true)) => "true".into(),
+        _ => String::new(),
+    }
+}
+
+/// `path.resolve(root, input)` with a containment check (lexical: symlinks
+/// are not canonicalized as `resolveContainedPath` does for existing paths).
+fn resolve_contained(root: &str, input: &str) -> Result<String> {
+    if input.contains('\0') {
+        bail!("Path is outside project root: {input}");
+    }
+    let joined = if Path::new(input).is_absolute() { PathBuf::from(input) } else { Path::new(root).join(input) };
+    let mut out = PathBuf::from("/");
+    for c in joined.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(p) => out.push(p),
+            _ => {}
+        }
+    }
+    let resolved = out.to_string_lossy().to_string();
+    let root_norm = root.trim_end_matches('/');
+    if resolved != root_norm && !resolved.starts_with(&format!("{root_norm}/")) {
+        bail!("Path is outside project root: {input}");
+    }
+    Ok(resolved)
+}
+
+fn valid_max_per_file(v: Option<&Value>) -> Result<Option<usize>, ()> {
+    match v {
+        None => Ok(None),
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f >= 1.0 && f <= 9_007_199_254_740_991.0 => Ok(Some(f as usize)),
+            _ => Err(()),
+        },
+        _ => Err(()),
+    }
+}
+
+async fn handle_command(server: &Server, cmd: &Map<String, Value>) -> Value {
+    let name = cmd.get("cmd").map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    });
+    match name.as_deref() {
+        Some("ping") => json!({
+            "ok": true,
+            "ready": true,
+            "pid": std::process::id(),
+            "uptime": server.started.elapsed().as_secs(),
+            "version": concat!("gmaxd ", env!("CARGO_PKG_VERSION")),
+            "capabilities": {"searchDiagnostics": 1, "perFileSearch": 1},
+        }),
+        Some("shutdown") => json!({"ok": true}),
+        Some(c @ ("search" | "search-v2")) => match handle_search(server, cmd, c == "search-v2").await {
+            Ok(v) => v,
+            Err(e) => json!({"ok": false, "error": e.to_string()}),
+        },
+        Some(other) => json!({"ok": false, "error": format!("unknown command: {other}")}),
+        None => json!({"ok": false, "error": "unknown command: undefined"}),
+    }
+}
+
+/// The `search` / `search-v2` case of `handleCommand` and `handleDaemonSearch`.
+async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -> Result<Value> {
+    let err = |e: &str| Ok(json!({"ok": false, "error": e}));
+    let project_root = js_string(cmd.get("projectRoot"));
+    if project_root.is_empty() {
+        return err("missing projectRoot");
+    }
+    let query = js_string(cmd.get("query"));
+    if query.is_empty() {
+        return err("missing query");
+    }
+    let limit = match cmd.get("limit") {
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(f64::NAN),
+        _ => 10.0,
+    };
+    let Ok(max_per_file) = valid_max_per_file(cmd.get("maxPerFile")) else {
+        return err("invalid maxPerFile");
+    };
+    if !(limit.fract() == 0.0 && (1.0..=1000.0).contains(&limit)) {
+        return err("invalid limit");
+    }
+    let filters = cmd.get("filters").filter(|f| f.is_object());
+    let project_roots = filters.and_then(|f| f.get("projectRoots"));
+    let eligible = |r: &str| server.roots.iter().any(|x| x == r);
+    if is_v2 {
+        let Some(list) = project_roots.and_then(|v| v.as_array()).filter(|l| !l.is_empty()) else {
+            return err("missing projectRoots");
+        };
+        if list.iter().any(|r| r.as_str().is_none_or(|s| !eligible(s))) {
+            return err("invalid projectRoots");
+        }
+        if filters.is_some_and(|f| f.get("inPrefixes").is_some() || f.get("excludePrefixes").is_some()) {
+            return err("project path filters are not valid for cross-project search");
+        }
+    } else if project_roots.is_some() {
+        return err("projectRoots requires search-v2");
+    } else {
+        if let Some(legacy) = filters.and_then(|f| f.get("project_roots")).and_then(|v| v.as_str()) {
+            if legacy.split(',').any(|r| !eligible(r)) {
+                return err("invalid project_roots");
+            }
+        }
+        for key in ["inPrefixes", "excludePrefixes"] {
+            if let Some(list) = filters.and_then(|f| f.get(key)).and_then(|v| v.as_array()) {
+                for p in list.iter().filter_map(|v| v.as_str()) {
+                    resolve_contained(&project_root, p)?;
+                }
+            }
+        }
+    }
+    let path_prefix = match cmd.get("pathPrefix") {
+        Some(Value::String(p)) => {
+            if is_v2 {
+                return err("pathPrefix is not valid for cross-project search");
+            }
+            Some(format!("{}/", resolve_contained(&project_root, p)?.trim_end_matches('/')))
+        }
+        _ => None,
+    };
+    if cmd.get("seeds").is_some_and(|s| s.is_object()) {
+        return err("seeds are not supported by gmaxd yet");
+    }
+    if !eligible(&project_root) {
+        return Ok(json!({"ok": false, "error": "project not watched", "hint": format!("run: gmax add {project_root}")}));
+    }
+    let diagnostics = cmd.get("diagnostics") == Some(&Value::Bool(true));
+    let opts = search::SearchOptions {
+        rerank: cmd.get("rerank") == Some(&Value::Bool(true)),
+        explain: cmd.get("explain") == Some(&Value::Bool(true)),
+        diagnostics,
+        max_per_file,
+        history: cmd.get("history") == Some(&Value::Bool(true)),
+        project_root: Some(project_root.clone()),
+        debug_stages: cmd.get("debugStages") == Some(&Value::Bool(true)),
+    };
+    let result = match search::search(
+        &server.store,
+        &server.encoder,
+        &query,
+        Some(limit as usize),
+        &opts,
+        filters,
+        path_prefix.as_deref(),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return Ok(json!({"ok": false, "error": "search_failed", "hint": format!("{e:#}")})),
+    };
+    let t = result.timings;
+    eprintln!(
+        "[gmaxd] search {}ms: encode {}ms, vector {}ms, fts {}ms, rerank {}ms, {} results",
+        t.total_ms,
+        t.encode_ms,
+        t.vector_ms,
+        t.fts_ms,
+        t.rerank_ms,
+        result.data.len()
+    );
+    let mut resp = Map::new();
+    resp.insert("ok".into(), json!(true));
+    resp.insert("data".into(), Value::Array(result.data));
+    if !result.warnings.is_empty() {
+        resp.insert("warnings".into(), json!(result.warnings));
+    }
+    if diagnostics {
+        if let Some(d) = result.diagnostics {
+            resp.insert("diagnostics".into(), d);
+        }
+    }
+    // A read-only daemon has no watcher or index queue.
+    resp.insert(
+        "indexState".into(),
+        json!({"indexing": false, "pendingFiles": 0, "verifying": false, "failedFiles": 0, "degraded": false, "catchupRunning": false}),
+    );
+    if let Some(d) = result.debug_stages {
+        resp.insert("debugStages".into(), d);
+    }
+    let resp = Value::Object(resp);
+    let size = serde_json::to_string(&resp).map(|s| s.len()).unwrap_or(0);
+    if size > 2 * 1024 * 1024 && !opts.debug_stages {
+        return Ok(json!({"ok": false, "error": "oversize", "hint": format!("{size} bytes — falling back to in-process search")}));
+    }
+    Ok(resp)
+}

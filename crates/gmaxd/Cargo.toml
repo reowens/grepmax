@@ -1,0 +1,32 @@
+[package]
+name = "gmaxd"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+# Not a member of any workspace: built on its own like the prototypes.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+arrow-array = "59.2"
+arrow-schema = "59.2"
+fancy-regex = "0.14"
+futures = "0.3"
+# The Node package is @lancedb/lancedb 0.42.1; this crate is the same release
+# and pins lance =15.0.0, the table format gmax's stores are written in.
+lancedb = { version = "=0.42.1", default-features = false }
+lance = { version = "=15.0.0", default-features = false }
+lance-io = { version = "=15.0.0", default-features = false }
+# ONNX Runtime is loaded at run time (load-dynamic) from onnxruntime-node's
+# 1.30.0 library, the one gmax's worker uses.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
+
+[profile.release]
+debug = 0
+incremental = false

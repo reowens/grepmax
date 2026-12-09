@@ -1,0 +1,84 @@
+//! The store, opened read-only with the `lancedb` crate. Nothing here writes:
+//! the table is opened, pinned to its current version and only queried.
+
+use anyhow::{Context, Result, anyhow};
+use arrow_array::RecordBatch;
+use futures::TryStreamExt;
+use lancedb::Table;
+use lancedb::query::{ExecutableQuery, QueryExecutionOptions};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const TABLE_NAME: &str = "chunks";
+/// The searcher's LanceDB query deadline (`QUERY_TIMEOUT_MS`).
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+/// `GMAX_LANCE_INDEX_CACHE_MB` and `GMAX_LANCE_METADATA_CACHE_MB` defaults.
+const INDEX_CACHE_MB: usize = 1024;
+const METADATA_CACHE_MB: usize = 256;
+
+pub struct Store {
+    pub table: Table,
+    pub version: u64,
+    pub rows: usize,
+    pub has_doc_status: bool,
+    pub fts_available: bool,
+    pub fts_index_missing: bool,
+    pub indices: Vec<(String, String, Vec<String>)>,
+}
+
+fn env_mb(name: &str, fallback: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v.floor() as usize)
+        .unwrap_or(fallback)
+}
+
+pub fn exec_options() -> QueryExecutionOptions {
+    let mut o = QueryExecutionOptions::default();
+    o.timeout = Some(QUERY_TIMEOUT);
+    o
+}
+
+pub async fn collect(q: &impl ExecutableQuery) -> Result<Vec<RecordBatch>> {
+    let stream = q.execute_with_options(exec_options()).await?;
+    Ok(stream.try_collect::<Vec<_>>().await?)
+}
+
+impl Store {
+    /// Opens `<dir>/chunks.lance` and pins its current version.
+    pub async fn open(dir: &str) -> Result<Self> {
+        let mb = |n: usize| n * 1024 * 1024;
+        let session = Arc::new(lance::session::Session::new(
+            mb(env_mb("GMAX_LANCE_INDEX_CACHE_MB", INDEX_CACHE_MB)),
+            mb(env_mb("GMAX_LANCE_METADATA_CACHE_MB", METADATA_CACHE_MB)),
+            Default::default(),
+        ));
+        let db = lancedb::connect(dir).session(session).execute().await.context("connect")?;
+        let table = db.open_table(TABLE_NAME).execute().await.context("open table")?;
+        let version = table.version().await?;
+        table.checkout(version).await?;
+        let schema = table.schema().await?;
+        let has_doc_status = schema.field_with_name("doc_status").is_ok();
+        let listed = table.list_indices().await?;
+        let indices: Vec<(String, String, Vec<String>)> =
+            listed.iter().map(|i| (i.name.clone(), format!("{:?}", i.index_type), i.columns.clone())).collect();
+        // adoptFTSIndex: an index named content_idx or one over content.
+        let fts = listed.iter().any(|i| i.name == "content_idx" || i.columns.iter().any(|c| c == "content"));
+        let rows = table.count_rows(None).await?;
+        Ok(Self {
+            table,
+            version,
+            rows,
+            has_doc_status,
+            fts_available: fts,
+            fts_index_missing: !fts,
+            indices,
+        })
+    }
+
+    pub fn require_fts(&self) -> Result<()> {
+        if self.fts_available { Ok(()) } else { Err(anyhow!("no full-text index")) }
+    }
+}
