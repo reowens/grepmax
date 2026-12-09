@@ -175,12 +175,23 @@ pub enum HandleResult {
     Queued,
 }
 
+/// What became of one file in a batch: `index` (rows rewritten), `delete`
+/// (rows and meta entry gone), `skip` (nothing to rewrite) or `requeue`
+/// with its reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileResult {
+    pub path: String,
+    pub action: &'static str,
+    pub reason: Option<String>,
+}
+
 /// One batch as it ran.
 #[derive(Debug, Clone)]
 pub struct BatchReport {
     pub kind: WorkKind,
     pub fair_background: bool,
     pub files: Vec<(String, FileEvent)>,
+    pub results: Vec<FileResult>,
     pub concurrency: usize,
     pub settled: usize,
     pub reindexed: usize,
@@ -579,8 +590,25 @@ impl Queue {
                     backoff_override = 60_000;
                 }
             }
-            Err(err) => backoff_override = self.batch_failed(err, &batch, &batch_work),
+            Err(err) => {
+                let reason = match &err {
+                    WriteError::DiskPressure => "disk-pressure",
+                    WriteError::Corruption(_) => "corruption",
+                    WriteError::Other(_) => "batch-failure",
+                };
+                for abs_path in batch.keys() {
+                    st.actions.insert(abs_path.clone(), ("requeue", Some(reason.to_string())));
+                }
+                backoff_override = self.batch_failed(err, &batch, &batch_work);
+            }
         }
+        let results = files
+            .iter()
+            .map(|(path, _)| {
+                let (action, reason) = st.actions.get(path).cloned().unwrap_or(("requeue", Some("unfinished".into())));
+                FileResult { path: path.clone(), action, reason }
+            })
+            .collect();
 
         self.processing = false;
         if self.policy_changed_during_batch {
@@ -608,6 +636,7 @@ impl Queue {
             kind,
             fair_background,
             files,
+            results,
             concurrency,
             settled: st.settled,
             reindexed: st.reindexed + st.committed_reindexed,
@@ -648,7 +677,14 @@ impl Queue {
                 break;
             }
             let force = batch_force.contains_key(&abs_path);
-            match proc.process_one(&abs_path, event, force, disk_critical) {
+            let outcome = proc.process_one(&abs_path, event, force, disk_critical);
+            match &outcome {
+                FileOutcome::PureDelete => st.act(&abs_path, "delete"),
+                FileOutcome::Unchanged | FileOutcome::Updated { reindexed: false, .. } => st.act(&abs_path, "skip"),
+                FileOutcome::Updated { reindexed: true, .. } => st.act(&abs_path, "index"),
+                FileOutcome::Retry | FileOutcome::Defer { .. } => {}
+            }
+            match outcome {
                 FileOutcome::Retry => {
                     st.retry_failures.insert(abs_path.clone());
                 }
@@ -772,6 +808,7 @@ impl Queue {
                 if failed { "file-retry".into() } else { dispatch_yield.clone().unwrap_or_else(|| "unfinished".into()) }
             });
             st.count_requeue(&reason);
+            st.actions.insert(abs_path.clone(), ("requeue", Some(reason)));
             self.requeue_path(abs_path, *event, failed, batch_work);
         }
 
@@ -785,6 +822,7 @@ impl Queue {
             st.completed.shift_remove(&abs_path);
             batch.insert(abs_path.clone(), FileEvent::Change);
             st.count_requeue("delete-recheck");
+            st.actions.insert(abs_path.clone(), ("requeue", Some("delete-recheck".into())));
             self.requeue_path(&abs_path, FileEvent::Change, current == Recheck::Error, batch_work);
         }
         let deletes: Vec<String> = st
@@ -905,6 +943,7 @@ struct BatchRun<M> {
     completed: IndexSet<String>,
     retry_failures: HashSet<String>,
     file_deferrals: HashMap<String, String>,
+    actions: IndexMap<String, (&'static str, Option<String>)>,
     summary: String,
 }
 
@@ -924,8 +963,13 @@ impl<M> BatchRun<M> {
             completed: IndexSet::new(),
             retry_failures: HashSet::new(),
             file_deferrals: HashMap::new(),
+            actions: IndexMap::new(),
             summary: String::new(),
         }
+    }
+
+    fn act(&mut self, path: &str, action: &'static str) {
+        self.actions.insert(path.to_string(), (action, None));
     }
 
     fn count_requeue(&mut self, reason: &str) {
