@@ -44,26 +44,6 @@ export const setup = new Command("setup")
       p.log.info(`${exists ? "✓" : "✗"} ${id}`);
     }
 
-    // Check skiplist
-    const colbertPath = path.join(
-      PATHS.models,
-      ...MODEL_IDS.colbert.split("/"),
-    );
-    const skiplistPath = path.join(colbertPath, "skiplist.json");
-    if (!fs.existsSync(skiplistPath)) {
-      try {
-        const url = `https://huggingface.co/${MODEL_IDS.colbert}/resolve/main/skiplist.json`;
-        const response = await fetch(url);
-        if (response.ok) {
-          const buffer = await response.arrayBuffer();
-          fs.writeFileSync(skiplistPath, Buffer.from(buffer));
-          p.log.success("Skiplist downloaded");
-        }
-      } catch {
-        p.log.warn("Skiplist download failed (will use fallback)");
-      }
-    }
-
     // Step 3: Read existing config
     const paths = ensureProjectPaths(process.cwd());
     const existingConfig = readIndexConfig(paths.configPath);

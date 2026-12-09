@@ -383,9 +383,8 @@ pub fn num(v: f64) -> Value {
 
 /// MaxSim as `rerankColbert` computes it: document rows are int8 times scale
 /// over 127 stored as f32; each query row takes its best dot product (f32
-/// products summed in f64) and the bests add up. Node never passes token ids
-/// here (`doc_token_ids` arrives as an Arrow vector, not an array), so the
-/// skip list never applies.
+/// products summed in f64) and the bests add up. Every document token counts:
+/// gmax has no skip list.
 fn maxsim(query: &[Vec<f32>], colbert: &[i8], scale: f64, dim: usize) -> f64 {
     if query.is_empty() {
         return 0.0;
@@ -923,7 +922,7 @@ pub async fn search(
     let tr = std::time::Instant::now();
     let mut rerank_scores: HashMap<String, f64> = HashMap::new();
     if do_rerank && !rerank_cands.is_empty() {
-        let extra = read_rows(store, &rerank_cands, &["id", "colbert", "colbert_scale", "doc_token_ids"]).await?;
+        let extra = read_rows(store, &rerank_cands, &["id", "colbert", "colbert_scale"]).await?;
         let by_id: HashMap<String, Cand> = extra.into_iter().filter_map(|c| c.id.clone().map(|id| (id, c))).collect();
         for doc in rerank_cands.iter_mut() {
             if let Some(e) = doc.id.as_ref().and_then(|id| by_id.get(id)) {

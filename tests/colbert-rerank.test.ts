@@ -6,8 +6,6 @@ import {
   WorkerOrchestrator,
 } from "../src/lib/workers/orchestrator";
 
-const modelId = "synthetic/no-rerank-skiplist";
-
 it("preserves exact decoded 48d scores across packed and pairwise document shapes", () => {
   const query = Array.from({ length: 32 }, (_, i) =>
     Array.from({ length: 48 }, (_, d) => Math.sin(i * 48 + d) / 8),
@@ -37,9 +35,7 @@ it("preserves exact decoded 48d scores across packed and pairwise document shape
           0,
         );
   });
-  expect(rerankColbert({ query, docs, colbertDim: 48 }, modelId)).toEqual(
-    expected,
-  );
+  expect(rerankColbert({ query, docs, colbertDim: 48 })).toEqual(expected);
   expect({ query, docs }).toEqual(original);
 });
 
@@ -57,47 +53,38 @@ it("reuses decoding buffers without retaining a previous document's tokens or sc
     ],
   };
   const before = structuredClone(input);
-  expect(rerankColbert(input, modelId)).toEqual([8, -6, 10]);
+  expect(rerankColbert(input)).toEqual([8, -6, 10]);
   expect(input).toEqual(before);
 });
 
 it("preserves signed byte view offsets and ignores incomplete trailing tokens", () => {
   const bytes = new Uint8Array([99, 4, 255, 127, 99]);
   expect(
-    rerankColbert(
-      {
-        query: [[1, 1]],
-        colbertDim: 2,
-        docs: [{ colbert: bytes.subarray(1, 4), scale: 127 }],
-      },
-      modelId,
-    ),
+    rerankColbert({
+      query: [[1, 1]],
+      colbertDim: 2,
+      docs: [{ colbert: bytes.subarray(1, 4), scale: 127 }],
+    }),
   ).toEqual([3]);
 });
 
 it("returns zero for empty queries and documents with no complete tokens", () => {
   expect(
-    rerankColbert(
-      {
-        query: [],
-        colbertDim: 48,
-        docs: [{ colbert: new Int8Array([1, 2]), scale: 1 }],
-      },
-      modelId,
-    ),
+    rerankColbert({
+      query: [],
+      colbertDim: 48,
+      docs: [{ colbert: new Int8Array([1, 2]), scale: 1 }],
+    }),
   ).toEqual([0]);
   expect(
-    rerankColbert(
-      {
-        query: [[1, 2]],
-        colbertDim: 2,
-        docs: [
-          { colbert: [], scale: 1 },
-          { colbert: [1], scale: 1 },
-        ],
-      },
-      modelId,
-    ),
+    rerankColbert({
+      query: [[1, 2]],
+      colbertDim: 2,
+      docs: [
+        { colbert: [], scale: 1 },
+        { colbert: [1], scale: 1 },
+      ],
+    }),
   ).toEqual([0, 0]);
 });
 

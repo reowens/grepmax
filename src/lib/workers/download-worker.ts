@@ -1,4 +1,3 @@
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parentPort } from "node:worker_threads";
@@ -64,57 +63,6 @@ async function downloadModelWithTimeout(modelId: string, dtype: PipelineDType) {
   }
 }
 
-// Helper to manually download extra files like skiplist.json
-async function downloadExtraFile(modelId: string, filename: string) {
-  const url = `https://huggingface.co/${modelId}/resolve/main/${filename}`;
-  // Construct path: ~/.gmax/models/ryandono/gmax-colbert-q8/skiplist.json
-  const destDir = path.join(CACHE_DIR, ...modelId.split("/"));
-  const destPath = path.join(destDir, filename);
-
-  if (!fs.existsSync(destDir)) {
-    fs.mkdirSync(destDir, { recursive: true });
-  }
-
-  // If file exists and is non-zero, skip (or implement hash check if you want SOTA robustness)
-  if (fs.existsSync(destPath) && fs.statSync(destPath).size > 0) {
-    return;
-  }
-
-  if (parentPort) {
-    parentPort.postMessage({
-      type: "progress",
-      progress: { status: "downloading", file: filename },
-    });
-  }
-
-  try {
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    }
-    const buffer = await res.arrayBuffer();
-    fs.writeFileSync(destPath, Buffer.from(buffer));
-    if (parentPort) {
-      parentPort.postMessage({
-        type: "progress",
-        progress: { status: "downloaded", file: filename },
-      });
-    }
-  } catch (e) {
-    const errorMsg = e instanceof Error ? e.message : String(e);
-    console.warn(`⚠️ Failed to download ${filename} from ${url}:`, errorMsg);
-    // Don't crash, just warn. The math worker has a fallback (empty set).
-    // But report the failure so setup can retry
-    if (parentPort) {
-      parentPort.postMessage({
-        type: "warning",
-        file: filename,
-        error: errorMsg,
-      });
-    }
-  }
-}
-
 async function download() {
   try {
     // 1. Download Dense Model (q8 is model_quantized.onnx, ONNX_DENSE_FILE)
@@ -127,9 +75,6 @@ async function download() {
       "int8",
     );
     await colbertPipeline.dispose();
-
-    // 3. Download the custom Skiplist
-    await downloadExtraFile(MODEL_IDS.colbert, "skiplist.json");
 
     if (parentPort) {
       parentPort.postMessage({ status: "success" });

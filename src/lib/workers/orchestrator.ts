@@ -71,7 +71,6 @@ export type ProcessFileResult = {
 export type RerankDoc = {
   colbert: Buffer | Int8Array | Uint8Array | number[];
   scale: number;
-  token_ids?: number[];
 };
 
 /**
@@ -527,20 +526,21 @@ export class WorkerOrchestrator {
     colbertDim: number;
   }): Promise<number[]> {
     // Both sides are already encoded; reranking needs no model or parser.
-    return rerankColbert(input, this.generation.colbertModel);
+    return rerankColbert(input);
   }
 }
 
 /** Score already-encoded ColBERT features without loading an embedding backend. */
-export function rerankColbert(
-  input: { query: number[][]; docs: RerankDoc[]; colbertDim: number },
-  modelId: string,
-): number[] {
+export function rerankColbert(input: {
+  query: number[][];
+  docs: RerankDoc[];
+  colbertDim: number;
+}): number[] {
   if (input.query.length === 0) return input.docs.map(() => 0);
   const queryMatrix = input.query.map((row) =>
     row instanceof Float32Array ? row : new Float32Array(row),
   );
-  const scoreDocument = createMaxSimScorer(queryMatrix, modelId);
+  const scoreDocument = createMaxSimScorer(queryMatrix);
   // MaxSim consumes each document synchronously. Reuse token buffers across
   // documents so allocation scales with the longest document, not the batch.
   const rowBuffers: Float32Array[] = [];
@@ -562,10 +562,6 @@ export function rerankColbert(
       }
       docMatrix.push(row);
     }
-    const tokenIds =
-      Array.isArray(doc.token_ids) && doc.token_ids.length === seqLen
-        ? doc.token_ids
-        : undefined;
-    return scoreDocument(docMatrix, tokenIds);
+    return scoreDocument(docMatrix);
   });
 }
