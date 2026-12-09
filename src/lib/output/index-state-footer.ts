@@ -82,7 +82,11 @@ export function formatIndexStateFooter(
     issues.push(
       `watcher degraded: ${state.watcherReason ?? "coverage incomplete"}`,
     );
-  if (state.catchupRunning) issues.push("reconciling filesystem changes");
+  // A migration re-embeds through the catch-up scan, so its own line, with
+  // files done and left, stands for the catch-up while files are left.
+  const migrating = (state.migration?.filesLeft ?? 0) > 0;
+  if (state.catchupRunning && !migrating)
+    issues.push("reconciling filesystem changes");
   if (issues.length) {
     const next =
       state.failedFiles || state.degraded
