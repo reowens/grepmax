@@ -1,7 +1,7 @@
 //! Host and file checks shared by version cleanup and the full-text refresh:
 //! the containment markers (`maintenance-policy.ts`, `fts-refresh.ts` check),
 //! disk and memory samples, table inventories (`prune.py` measure, `fts.py`
-//! inventory), the lease check and the durable receipt write.
+//! inventory), taking the store lease and the durable receipt write.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -61,28 +61,12 @@ pub fn assert_mutation_allowed(store: &Path) -> Result<()> {
     Ok(())
 }
 
-/// No lease is taken (the store lease is not ported). A store whose lease
-/// directory shows an exclusive intent or any reader marker is refused, so a
-/// live Node daemon or reader keeps the store.
-pub fn assert_no_store_owners(store: &Path) -> Result<()> {
-    let root = PathBuf::from(format!("{}.lease", store.display()));
-    if root.join("exclusive-intent").exists() {
-        bail!("ownership: {} holds an exclusive intent", root.display());
-    }
-    if let Ok(entries) = fs::read_dir(root.join("readers")) {
-        for entry in entries {
-            if entry?.file_name().to_string_lossy().ends_with(".json") {
-                bail!("ownership: all shared store owners must close first");
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The exclusive store lease, taken as `refreshFtsStore` takes it: a short
-/// timeout so a live daemon or reader refuses promptly.
-pub fn take_exclusive_lease(store: &Path, timeout_ms: i64, role: &str) -> Result<crate::lease::StoreLease> {
-    let options = crate::lease::Options::new(store).timeout_ms(timeout_ms).role(role);
+/// The exclusive store lease, taken as `refreshFtsStore` and the daemon's
+/// version cleanup take it: a short timeout so a live daemon or reader
+/// refuses promptly. `None` keeps the default role.
+pub fn take_exclusive_lease(store: &Path, timeout_ms: i64, role: Option<&str>) -> Result<crate::lease::StoreLease> {
+    let mut options = crate::lease::Options::new(store).timeout_ms(timeout_ms);
+    options.role = role.map(str::to_string);
     tokio::task::block_in_place(|| crate::lease::StoreLease::acquire_exclusive(options))
 }
 
