@@ -4,7 +4,8 @@
 //! and the display rows. Scores stay in f64 as JavaScript numbers do, and each
 //! sort keeps the tie order of the TypeScript: full-text hits and the fused
 //! list by score then id, the scored list by score only (a stable sort).
-//! Seeds lift fusion scores as `seed-weight.ts` does (see `seed.rs`).
+//! Seeds lift fusion scores as `seed-weight.ts` does (see `seed.rs`), and
+//! `GMAX_PAGERANK=1` adds the PageRank tiebreaker (see `pagerank.rs`).
 
 use crate::encode::{COLBERT_DIM, Encoder};
 use crate::rank::{self, Intent, Preference};
@@ -1056,6 +1057,19 @@ pub async fn search(
             }
         })
         .collect();
+    if let Some(prefix) = path_prefix.filter(|_| pagerank_enabled) {
+        match crate::pagerank::load_or_compute(store, prefix).await {
+            Ok(pr) if pr.max > 0.0 => {
+                let env_weight = rank::env_float("GMAX_PR_WEIGHT");
+                let weight = if env_weight.is_finite() && env_weight >= 0.0 { env_weight } else { 0.05 };
+                for item in scored.iter_mut() {
+                    item.score += weight * crate::pagerank::boost_for_symbols(item.rec.defined(), &pr.scores, pr.max);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[gmaxd] PageRank tiebreaker failed: {e:#}"),
+        }
+    }
     scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     if let Some(d) = diag.as_mut() {
         d.capture("scored", scored.iter().map(|s| &s.rec));

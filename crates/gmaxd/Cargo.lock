@@ -2082,6 +2082,7 @@ dependencies = [
  "anyhow",
  "arrow-array",
  "arrow-schema",
+ "chrono",
  "fancy-regex",
  "futures",
  "indexmap 2.14.2",
@@ -2091,6 +2092,7 @@ dependencies = [
  "ort",
  "serde",
  "serde_json",
+ "sha1_smol",
  "tokenizers",
  "tokio",
 ]

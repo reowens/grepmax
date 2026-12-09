@@ -12,6 +12,9 @@ publish = false
 anyhow = "1"
 arrow-array = "59.2"
 arrow-schema = "59.2"
+# chrono and sha1_smol are already in the lock through lance: PageRank reads
+# Node's cache, named by a SHA-1 prefix and stamped with `computedAt`.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 fancy-regex = "0.14"
 futures = "0.3"
 indexmap = "2"
@@ -25,6 +28,7 @@ lance-io = { version = "=15.0.0", default-features = false }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha1_smol = "1"
 tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 

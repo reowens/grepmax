@@ -6,6 +6,7 @@
 
 mod encode;
 mod gate;
+mod pagerank;
 mod paths;
 mod rank;
 mod search;
