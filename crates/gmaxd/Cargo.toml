@@ -28,6 +28,10 @@ lance-io = { version = "=15.0.0", default-features = false }
 # Store maintenance (src/maint): the inverted index parameters and index files.
 lance-index = { version = "=15.0.0", default-features = false }
 libc = "0.2"
+# R6-2d2b MetaCache: the LMDB C library lmdb-js 3.5.12 vendors (lmdb-js/ explains
+# why), and LZ4 to read a value lmdb-js compressed (already in the lock through lance).
+lmdb-js-sys = { path = "lmdb-js" }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-decode"] }
 # R6-2a: the watcher's native subscription, one non-recursive inotify watch
 # per folder @parcel/watcher 2.6.0 would watch.
 notify = "=9.0.0"

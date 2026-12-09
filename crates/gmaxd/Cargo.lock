@@ -2092,6 +2092,8 @@ dependencies = [
  "lance-io",
  "lancedb",
  "libc",
+ "lmdb-js-sys",
+ "lz4_flex",
  "notify",
  "ort",
  "regex",
@@ -3666,6 +3668,13 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "lmdb-js-sys"
+version = "3.5.12"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "lock_api"

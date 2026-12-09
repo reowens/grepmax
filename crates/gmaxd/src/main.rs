@@ -12,6 +12,7 @@ mod gate;
 mod index;
 mod lease;
 mod maint;
+mod meta;
 mod pagerank;
 mod paths;
 mod rank;
@@ -41,7 +42,8 @@ const USAGE: &str = "usage:
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)
   gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage
-  gmaxd replay --store <dir> --states <jsonl> --models <models dir> --ort-lib <libonnxruntime.so> [--id-index 1]";
+  gmaxd replay --store <dir> --states <jsonl> --models <models dir> --ort-lib <libonnxruntime.so> [--id-index 1]
+  gmaxd meta dump|reencode|copy|apply|watch|reconcile ...";
 
 struct Server {
     store: store::Store,
@@ -71,6 +73,9 @@ fn main() -> Result<()> {
     let Some(sub) = argv.first() else { bail!("{USAGE}") };
     if sub == "maint" {
         return maint::main(&argv[1..]);
+    }
+    if sub == "meta" {
+        return meta::cli::run(&argv[1..]);
     }
     let args = args_map(&argv[1..])?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
