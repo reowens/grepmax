@@ -9,6 +9,7 @@ mod chunk;
 mod embed;
 mod encode;
 mod gate;
+mod index;
 mod lease;
 mod maint;
 mod pagerank;
