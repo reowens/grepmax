@@ -300,6 +300,18 @@ pub fn embed_rows(
     rows: &[crate::chunk::chunker::PreparedRow],
     reusable_keys: Option<&std::collections::HashSet<String>>,
 ) -> Result<EmbeddedRows> {
+    embed_rows_until(embedder, rows, reusable_keys, &|| false)
+}
+
+/// [`embed_rows`] that asks `stop` before each row it embeds, as the worker's
+/// abort signal is checked between chunks; a stop is an error, Node's
+/// `AbortError` (the queue passes `|| control.aborted().is_some()`).
+pub fn embed_rows_until(
+    embedder: &Embedder,
+    rows: &[crate::chunk::chunker::PreparedRow],
+    reusable_keys: Option<&std::collections::HashSet<String>>,
+    stop: &dyn Fn() -> bool,
+) -> Result<EmbeddedRows> {
     let mut embeddings = Vec::with_capacity(rows.len());
     let mut reused = Vec::new();
     for (idx, row) in rows.iter().enumerate() {
@@ -310,6 +322,9 @@ pub fn embed_rows(
                 embeddings.push(None);
                 continue;
             }
+        }
+        if stop() {
+            anyhow::bail!("The operation was aborted");
         }
         embeddings.push(Some(embedder.embed(&row.content)?));
     }
