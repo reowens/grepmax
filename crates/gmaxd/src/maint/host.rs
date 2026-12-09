@@ -39,19 +39,22 @@ pub fn available_disk_bytes(dir: &Path) -> Option<u64> {
     }
 }
 
-/// `assertStoreMutationAllowed` for an explicit store path: the autostart
-/// switch, plus the safety stop and autostart marker in the store's home (the
-/// directory holding the store), as `fts-refresh.ts` checks for an explicit
-/// table, and in `GMAX_HOME` when it is set.
+/// The containment check `fts-refresh.ts` runs for an explicit table:
+/// `assertStoreMutationAllowed()` (the shared safety stop in `$HOME/.gmax`,
+/// `GMAX_NO_AUTOSTART=1` and the autostart markers, as the MetaCache gate
+/// reads them), then the safety stop and autostart marker in the store's home,
+/// the directory holding the store. Version cleanup runs the same check, so
+/// it also refuses on the store's home markers, which Node's
+/// `version-cleanup.ts` does not read.
 pub fn assert_mutation_allowed(store: &Path) -> Result<()> {
-    if std::env::var("GMAX_NO_AUTOSTART").as_deref() == Ok("1") {
-        bail!("gmax store mutation blocked: store mutations are quarantined while daemon autostart is disabled");
+    if let Some(reason) = crate::meta::store_mutation_denied_reason() {
+        bail!("gmax store mutation blocked: {reason}");
     }
-    let mut homes: Vec<PathBuf> = store.parent().map(Path::to_path_buf).into_iter().collect();
-    if let Ok(home) = std::env::var("GMAX_HOME") {
-        homes.push(PathBuf::from(home));
-    }
-    for home in homes {
+    assert_store_home_allowed(store)
+}
+
+fn assert_store_home_allowed(store: &Path) -> Result<()> {
+    if let Some(home) = store.parent() {
         for name in ["safety-stop.json", "autostart-disabled"] {
             if fs::symlink_metadata(home.join(name)).is_ok() {
                 bail!("gmax store mutation blocked: {} present in {}", name, home.display());
@@ -253,4 +256,52 @@ pub fn apply_limits(fts: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("gmaxd-host-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn latch(dir: &Path) {
+        let text = r#"{"schemaVersion":1,"at":1733712345678,"reason":"test stop"}"#;
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("safety-stop.json"), text).unwrap();
+    }
+
+    #[test]
+    fn the_shared_safety_stop_blocks_as_the_metacache_gate_does() {
+        let dir = scratch("shared");
+        let (shared, global) = (dir.join("home/.gmax"), dir.join("gmax-home"));
+        fs::create_dir_all(&global).unwrap();
+        assert_eq!(crate::meta::store_mutation_denied_reason_in(&shared, &global), None);
+        latch(&shared);
+        let reason = crate::meta::store_mutation_denied_reason_in(&shared, &global).unwrap();
+        assert_eq!(reason, "host safety stop: test stop");
+        // A safety stop in GMAX_HOME alone does not, as in Node.
+        fs::remove_file(shared.join("safety-stop.json")).unwrap();
+        latch(&global);
+        assert_eq!(crate::meta::store_mutation_denied_reason_in(&shared, &global), None);
+        fs::write(global.join("autostart-disabled"), "").unwrap();
+        assert!(crate::meta::store_mutation_denied_reason_in(&shared, &global).is_some());
+    }
+
+    #[test]
+    fn the_store_home_markers_block() {
+        let dir = scratch("store-home");
+        let store = dir.join("lancedb");
+        assert!(assert_store_home_allowed(&store).is_ok());
+        fs::write(dir.join("autostart-disabled"), "").unwrap();
+        assert!(assert_store_home_allowed(&store).is_err());
+        fs::remove_file(dir.join("autostart-disabled")).unwrap();
+        latch(&dir);
+        assert!(assert_store_home_allowed(&store).is_err());
+    }
 }
