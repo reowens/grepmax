@@ -6,6 +6,7 @@
 
 mod answer;
 mod chunk;
+mod embed;
 mod encode;
 mod gate;
 mod pagerank;
@@ -29,7 +30,8 @@ const USAGE: &str = "usage:
               --models <models dir> --ort-lib <libonnxruntime.so>
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
              --baseline-off <json> --baseline-on <json> --out <dir>
-  gmaxd chunk --file <path> [--file <path>...]";
+  gmaxd chunk --file <path> [--file <path>...]
+  gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)";
 
 struct Server {
     store: store::Store,
@@ -63,6 +65,7 @@ fn main() -> Result<()> {
         "serve" => rt.block_on(serve(&args)),
         "gate" => rt.block_on(gate::run(&args)),
         "chunk" => chunk::run(&args),
+        "embed" => embed::run(&args),
         _ => bail!("{USAGE}"),
     }
 }
