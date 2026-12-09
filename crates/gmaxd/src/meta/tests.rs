@@ -11,7 +11,8 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn open(name: &str) -> MetaCache {
-    // The containment markers are read from GMAX_HOME; tests run in a scratch one.
+    // The containment markers are read from GMAX_HOME and HOME/.gmax; run the
+    // tests with both set to scratch folders.
     MetaCache::open(&scratch(name), false).unwrap()
 }
 

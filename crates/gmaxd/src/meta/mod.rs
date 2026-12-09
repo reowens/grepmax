@@ -55,26 +55,71 @@ fn assert_fresh_disk_mutation_allowed(path: &Path) -> Result<()> {
     }
 }
 
-/// `assertStoreMutationAllowed` as the store maintenance checks it
-/// (`maint/host.rs`): `GMAX_NO_AUTOSTART=1`, or a safety stop or autostart
-/// marker in the gmax home (the cache lives in `<home>/cache/`) or in
-/// `GMAX_HOME`.
-fn assert_store_mutation_allowed(path: &Path) -> Result<()> {
+/// `SHARED_ROOT` and `GLOBAL_ROOT` (`src/config.ts`): `~/.gmax` under the
+/// process's `HOME`, and `GMAX_HOME` when set, else the shared root.
+fn gmax_roots() -> (PathBuf, PathBuf) {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let shared = home.join(".gmax");
+    let global = match std::env::var_os("GMAX_HOME").filter(|v| !v.is_empty()) {
+        Some(g) => std::path::absolute(PathBuf::from(g)).unwrap_or_default(),
+        None => shared.clone(),
+    };
+    (shared, global)
+}
+
+/// `safetyStopReason()` (`safety-latch.ts`) for the shared root: absent is
+/// none; a file that is not a valid latch, or cannot be read, still stops.
+fn safety_stop_reason(shared: &Path) -> Option<String> {
+    let file = shared.join("safety-stop.json");
+    let meta = match std::fs::symlink_metadata(&file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some("unreadable safety stop".into()),
+    };
+    if !meta.is_file() || meta.len() > 8192 {
+        return Some("unverified safety stop".into());
+    }
+    let Ok(text) = std::fs::read_to_string(&file) else { return Some("unreadable safety stop".into()) };
+    let latch: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) => return Some("unreadable safety stop".into()),
+    };
+    let reason = latch["reason"].as_str().map(str::trim).unwrap_or("");
+    if latch["schemaVersion"] != 1 || !latch["at"].as_f64().is_some_and(f64::is_finite) || reason.is_empty() {
+        return Some("unverified safety stop".into());
+    }
+    let reason = latch["reason"].as_str().unwrap_or_default().replace(['\r', '\n', '\t'], " ");
+    Some(String::from_utf16_lossy(&reason.encode_utf16().take(512).collect::<Vec<_>>()))
+}
+
+/// `storeMutationDeniedReason()` (`maintenance-policy.ts`): the shared
+/// root's safety stop, then `autostartDisabledReason()` other than
+/// `"profile"`: `GMAX_NO_AUTOSTART=1`, or an `autostart-disabled` marker in
+/// the global or shared root that is there or cannot be checked.
+fn store_mutation_denied_reason() -> Option<String> {
+    let (shared, global) = gmax_roots();
+    if let Some(reason) = safety_stop_reason(&shared) {
+        return Some(format!("host safety stop: {reason}"));
+    }
+    let quarantined = "store mutations are quarantined while daemon autostart is disabled".to_string();
     if std::env::var("GMAX_NO_AUTOSTART").as_deref() == Ok("1") {
-        bail!("gmax store mutation blocked: store mutations are quarantined while daemon autostart is disabled");
+        return Some(quarantined);
     }
-    let mut homes: Vec<PathBuf> = path.parent().and_then(Path::parent).map(Path::to_path_buf).into_iter().collect();
-    if let Ok(home) = std::env::var("GMAX_HOME") {
-        homes.push(PathBuf::from(home));
-    }
-    for home in homes {
-        for name in ["safety-stop.json", "autostart-disabled"] {
-            if std::fs::symlink_metadata(home.join(name)).is_ok() {
-                bail!("gmax store mutation blocked: {} present in {}", name, home.display());
-            }
+    for root in [&global, &shared] {
+        match std::fs::symlink_metadata(root.join("autostart-disabled")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Some(quarantined),
         }
     }
-    Ok(())
+    None
+}
+
+/// `assertStoreMutationAllowed()`.
+fn assert_store_mutation_allowed() -> Result<()> {
+    match store_mutation_denied_reason() {
+        Some(reason) => bail!("gmax store mutation blocked: {reason}"),
+        None => Ok(()),
+    }
 }
 
 /// Files under a prefix on a generation mark, and those not yet on it
@@ -123,14 +168,14 @@ impl MetaCache {
     /// `new MetaCache(lmdbPath, { readOnly })`. A cache whose containment or
     /// disk check fails opens read-only, and only if it already exists.
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
-        let allowed = assert_store_mutation_allowed(path).is_ok() && assert_fresh_disk_mutation_allowed(path).is_ok();
+        let allowed = store_mutation_denied_reason().is_none() && assert_fresh_disk_mutation_allowed(path).is_ok();
         let read_only = read_only || !allowed;
         if read_only {
             if std::fs::symlink_metadata(path).is_err() {
                 bail!("gmax metadata cache is quarantined or disk-constrained and unavailable");
             }
         } else {
-            assert_store_mutation_allowed(path)?;
+            assert_store_mutation_allowed()?;
             assert_fresh_disk_mutation_allowed(path)?;
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
@@ -149,7 +194,7 @@ impl MetaCache {
     }
 
     fn assert_writable(&self) -> Result<()> {
-        assert_store_mutation_allowed(&self.path)?;
+        assert_store_mutation_allowed()?;
         assert_fresh_disk_mutation_allowed(&self.path)?;
         if self.read_only {
             bail!("gmax metadata cache was opened read-only; reopen after reviewing containment");
