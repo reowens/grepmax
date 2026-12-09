@@ -565,7 +565,7 @@ pub async fn refresh(store_dir: &Path, request: Request) -> Result<Value> {
     ensure!(!(request.run && request.check), "Choose either --check or --run");
     check(&store, None, false)?;
     // Taken before any setup so a live daemon refuses promptly.
-    let mut lease = host::take_exclusive_lease(&store, 1000, "explicit-fts-refresh")?;
+    let mut lease = host::take_exclusive_lease(&store, 1000, Some("explicit-fts-refresh"))?;
     let result = run_refresh(&table, &request, &lease).await;
     lease.release()?;
     let result = result?;

@@ -6,6 +6,7 @@
 //! rows, compacts or builds indexes.
 
 use super::host::{self, MIB, now_ms};
+use crate::lease::{ExclusiveCheck, StoreLease};
 use anyhow::{Context, Result, bail, ensure};
 use lance::Dataset;
 use lance::dataset::builder::DatasetBuilder;
@@ -73,9 +74,16 @@ fn check(store: &Path) -> Result<()> {
 
 /// `prune.py` prune: the protected set, the bounded eligible list, the
 /// explicit-version cleanup and the checks after it.
-async fn prune(store: &Path, root: &Path, expected: u64, cutoff_ms: i64, max_versions: usize) -> Result<Value> {
+async fn prune(
+    store: &Path,
+    root: &Path,
+    expected: u64,
+    cutoff_ms: i64,
+    max_versions: usize,
+    owner: &ExclusiveCheck,
+) -> Result<Value> {
     ensure!(root.is_dir() && root.extension().is_some_and(|e| e == "lance"), "Cleanup requires a local Lance table directory");
-    host::assert_no_store_owners(store)?;
+    owner.verify(store)?;
     ensure!(expected >= 1, "Cleanup requires a positive current version");
     ensure!(cutoff_ms <= now_ms(), "Cleanup cutoff must not be in the future");
     ensure!((1..=128).contains(&max_versions), "Invalid bounded prune version count");
@@ -105,7 +113,7 @@ async fn prune(store: &Path, root: &Path, expected: u64, cutoff_ms: i64, max_ver
     versions.truncate(max_versions);
     let retained: BTreeSet<u64> = all_versions.iter().map(|v| v.version).filter(|v| !versions.contains(v)).collect();
     ensure!(ds.latest_version_id().await? == expected, "Table or exclusive ownership changed during cleanup admission");
-    host::assert_no_store_owners(store)?;
+    owner.verify(store)?;
     ensure!(protected.len() <= MAX_PROTECTED_VERSIONS, "Protected metadata exceeds bounded recovery version count");
     let mut protected_state = BTreeMap::new();
     for v in &protected {
@@ -114,7 +122,7 @@ async fn prune(store: &Path, root: &Path, expected: u64, cutoff_ms: i64, max_ver
     // The deletion admission: the parent's check again before deleting.
     check(store)?;
     ensure!(ds.latest_version_id().await? == expected, "Table or exclusive ownership changed at deletion boundary");
-    host::assert_no_store_owners(store)?;
+    owner.verify(store)?;
     let stats = if versions.is_empty() {
         None
     } else {
@@ -134,7 +142,7 @@ async fn prune(store: &Path, root: &Path, expected: u64, cutoff_ms: i64, max_ver
             && snapshot(&fresh).await? == current
             && remaining == retained
             && versions.iter().all(|v| !remaining.contains(v))
-            && host::assert_no_store_owners(store).is_ok(),
+            && owner.verify(store).is_ok(),
         "Current/protected state or exclusive ownership changed; no retry"
     );
     for (v, digest) in &protected_state {
@@ -231,15 +239,27 @@ pub async fn run(store: &Path, max_versions: usize) -> Result<Value> {
     let table = host::realpath(&store.join("chunks.lance"))?;
     ensure!(table.extension().is_some_and(|e| e == "lance") && table.is_dir(), "Pruning requires a local Lance table");
     let store_dir = table.parent().context("store")?.to_path_buf();
-    host::assert_no_store_owners(&store_dir)?;
-    let version = open(&table, None).await?.version().version;
+    // The daemon's `upgradeStoreLease(signal, 750)` before it reads the
+    // version; Node passes no role there, so the default stands.
+    let mut lease = host::take_exclusive_lease(&store_dir, 750, None)?;
+    let result = run_leased(&table, &store_dir, max_versions, started, &lease).await;
+    lease.release()?;
+    result
+}
+
+async fn run_leased(table: &Path, store_dir: &Path, max_versions: usize, started: i64, lease: &StoreLease) -> Result<Value> {
+    let owner = lease.check();
+    let version = open(table, None).await?.version().version;
+    // `pruneVersions`: `withExclusiveUse` verifies before the receipt and the
+    // prune, and again after the result checks.
+    owner.verify(store_dir)?;
     let cutoff = now_ms() - VERSION_RETENTION_MS;
     // runVersionCleanup passes retryUncertain: an uncertain receipt is retried
     // and named in the new attempt.
-    let previous = read_prune_state(&store_dir)?;
+    let previous = read_prune_state(store_dir)?;
     let mut attempt = json!({
         "schemaVersion": 1,
-        "storeIdentity": host::identity_string(&host::realpath(&store_dir)?),
+        "storeIdentity": host::identity_string(&host::realpath(store_dir)?),
         "attemptId": uuid::Uuid::new_v4().to_string(),
         "version": version,
         "cutoffMs": cutoff,
@@ -253,7 +273,7 @@ pub async fn run(store: &Path, max_versions: usize) -> Result<Value> {
         attempt["previousUncertainAttemptId"] = prior.clone();
     }
     write_prune_state(&attempt)?;
-    let outcome = prune(&store_dir, &table, version, cutoff, max_versions).await.and_then(|r| {
+    let outcome = prune(store_dir, table, version, cutoff, max_versions, &owner).await.and_then(|r| {
         let counts = ["fragments", "bytesRemoved", "versionsRemoved", "fileBytesBefore", "fileBytesAfter",
             "allocatedBytesBefore", "allocatedBytesAfter", "freeBytesBefore", "freeBytesAfter"];
         ensure!(
@@ -265,6 +285,7 @@ pub async fn run(store: &Path, max_versions: usize) -> Result<Value> {
                 && counts.iter().all(|k| r[*k].as_u64().is_some()),
             "Invalid prune-only cleanup result; cleanup completion is uncertain"
         );
+        owner.verify(store_dir)?;
         Ok(r)
     });
     let result = match outcome {
@@ -281,7 +302,7 @@ pub async fn run(store: &Path, max_versions: usize) -> Result<Value> {
     attempt["result"] = result.clone();
     write_prune_state(&attempt)?;
     let at = now_ms();
-    record_version_cleanup_completed(&store_dir, at)?;
+    record_version_cleanup_completed(store_dir, at)?;
     let n = |k: &str| result[k].as_u64().unwrap_or(0);
     Ok(json!({
         "status": "completed",
