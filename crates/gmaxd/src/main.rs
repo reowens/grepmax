@@ -4,6 +4,7 @@
 //! `gate` replays a query set over that socket and compares the top results
 //! with a baseline from `src/eval-search-baseline.ts`.
 
+mod answer;
 mod encode;
 mod gate;
 mod pagerank;
@@ -302,6 +303,8 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
         t.rerank_ms,
         result.data.len()
     );
+    let skeleton_paths = (cmd.get("includeSkeletons") == Some(&Value::Bool(true)) && !result.data.is_empty())
+        .then(|| answer::skeleton_paths(&result.data, cmd.get("skeletonLimit")));
     let mut resp = Map::new();
     resp.insert("ok".into(), json!(true));
     resp.insert("data".into(), Value::Array(result.data));
@@ -330,6 +333,27 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
             "overflowCount": 0,
         }),
     );
+    let mut skeletons = None;
+    if let Some(paths) = skeleton_paths {
+        let mut found = Map::new();
+        for p in paths {
+            if let Some(sk) = verbs::rows::stored_skeleton(&server.store, &p).await {
+                found.insert(p, Value::String(sk));
+            }
+        }
+        skeletons = Some(found);
+    }
+    // A 1-hop graph around the raw query over the whole project; left out
+    // when it cannot be built, as Node's best-effort graph is.
+    let graph = if cmd.get("includeGraph") == Some(&Value::Bool(true)) {
+        verbs::graph::builder::Builder::new(&server.store, Some(&project_root), &[])
+            .build_graph_multi_hop(&query, 1, None)
+            .await
+            .ok()
+    } else {
+        None
+    };
+    answer::attach(&mut resp, skeletons, graph);
     if let Some(d) = result.debug_stages {
         resp.insert("debugStages".into(), d);
     }
