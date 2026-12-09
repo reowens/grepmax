@@ -321,10 +321,22 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
             resp.insert("diagnostics".into(), d);
         }
     }
-    // A read-only daemon has no watcher or index queue.
+    // A read-only daemon has no watcher or index queue: the answer is Node's
+    // `indexState` for an indexed project no session watches, where
+    // `WatcherManager.health` leaves out the reconcile, catch-up and recovery
+    // fields and `progress.queue` is absent.
     resp.insert(
         "indexState".into(),
-        json!({"indexing": false, "pendingFiles": 0, "verifying": false, "failedFiles": 0, "degraded": false, "catchupRunning": false}),
+        json!({
+            "indexing": false,
+            "pendingFiles": 0,
+            "verifying": false,
+            "failedFiles": 0,
+            "degraded": false,
+            "watcherMode": "native",
+            "catchupRunning": false,
+            "overflowCount": 0,
+        }),
     );
     if let Some(d) = result.debug_stages {
         resp.insert("debugStages".into(), d);
