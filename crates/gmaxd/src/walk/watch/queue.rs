@@ -1168,7 +1168,9 @@ mod tests {
         let clock = Rc::new(Cell::new(1_000_000u64));
         let c = clock.clone();
         let policy = Rc::new(ProjectFilePolicy::new(&dir.to_string_lossy()));
-        (clock, Queue::new(policy, Rc::new(move || c.get()), 1), Stub { meta: RefCell::new(HashMap::new()) })
+        let mut q = Queue::new(policy, Rc::new(move || c.get()), 1);
+        q.set_route_check(Box::new(|| None));
+        (clock, q, Stub { meta: RefCell::new(HashMap::new()) })
     }
 
     #[test]
