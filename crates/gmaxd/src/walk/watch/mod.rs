@@ -5,4 +5,5 @@
 pub mod errors;
 pub mod ignore;
 pub mod picomatch;
+pub mod queue;
 pub mod recovery;
