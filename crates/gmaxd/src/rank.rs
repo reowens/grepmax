@@ -263,7 +263,7 @@ pub fn env_int(name: &str) -> Option<i64> {
 }
 
 /// The longest leading decimal literal, as `parseFloat` reads it.
-fn js_parse_float(s: &str) -> f64 {
+pub fn js_parse_float(s: &str) -> f64 {
     let s = js_trim(s);
     let mut best = f64::NAN;
     for end in (1..=s.len()).rev() {
