@@ -61,8 +61,8 @@ pub fn write_key_string(s: &str, out: &mut Vec<u8>) {
     }
 }
 
-/// The key bytes for a file path, refused as lmdb-js refuses them (empty or
-/// longer than `MAX_KEY_SIZE`).
+/// The key bytes for a file path, refused as lmdb-js refuses one longer
+/// than `MAX_KEY_SIZE`. The empty path is the 27 prefix alone, as in Node.
 pub fn encode_key(path: &str) -> Result<Vec<u8>> {
     encode_key_parts(&[path])
 }
@@ -85,49 +85,83 @@ pub fn encode_key_parts(parts: &[&str]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// ordered-binary `readKey` as far as MetaCache keys need it: a string, an
+/// array of strings, or anything else as `Other`. A part starting at byte 24
+/// or above is a string (a leading 27 is skipped); it ends at the first byte
+/// 0 to 3, and byte 4 takes the next byte as a character code. A 0 after a
+/// string separates the next part (a trailing 0 ends the key); 1 to 3 after
+/// a string start a part that is not a string. Keys of 64 or more UTF-16
+/// units are written unescaped, so Node reads one holding a byte 1 to 3 as
+/// an array and drops a byte 4; this reads them the same way.
 pub fn decode_key(bytes: &[u8]) -> Key {
     let mut parts = Vec::new();
-    let (mut start, mut i) = (0, 0);
-    while i < bytes.len() {
-        match bytes[i] {
-            4 => i += 2,
-            0 => {
-                parts.push(&bytes[start..i]);
-                i += 1;
-                start = i;
-            }
-            _ => i += 1,
+    let mut pos = 0;
+    let end = bytes.len();
+    loop {
+        let Some(&control) = bytes.get(pos) else { return Key::Other(bytes.to_vec()) };
+        if control < 24 {
+            return Key::Other(bytes.to_vec());
+        }
+        if control == 27 {
+            pos += 1;
+        }
+        let Some((s, next)) = read_key_string(bytes, pos) else { return Key::Other(bytes.to_vec()) };
+        parts.push(s);
+        // `next` is the terminator's index, or `end` when the string ran out.
+        pos = next;
+        if pos < end && bytes[pos] == 0 {
+            pos += 1;
+        }
+        if pos >= end {
+            break;
         }
     }
-    parts.push(&bytes[start.min(bytes.len())..]);
-    let mut out = Vec::with_capacity(parts.len());
-    for part in parts {
-        match decode_key_string(part) {
-            Some(s) => out.push(s),
-            None => return Key::Other(bytes.to_vec()),
-        }
-    }
-    if out.len() == 1 { Key::Str(out.pop().unwrap()) } else { Key::Parts(out) }
+    if parts.len() == 1 { Key::Str(parts.pop().unwrap()) } else { Key::Parts(parts) }
 }
 
-fn decode_key_string(part: &[u8]) -> Option<String> {
-    let body = match part.first() {
-        Some(27) => &part[1..],
-        Some(&c) if c >= 28 => part,
-        _ => return None,
-    };
-    let mut out = Vec::with_capacity(body.len());
-    let mut i = 0;
-    while i < body.len() {
-        if body[i] == 4 && i + 1 < body.len() {
-            out.push(body[i + 1]);
-            i += 2;
-        } else {
-            out.push(body[i]);
-            i += 1;
+/// ordered-binary's string builder from `pos`: UTF-16 units until a byte 0
+/// to 3 or the end. Returns the string and the index it stopped at. A
+/// sequence that is not UTF-8, or a lone surrogate, is `None`.
+fn read_key_string(bytes: &[u8], mut pos: usize) -> Option<(String, usize)> {
+    let mut units: Vec<u16> = Vec::new();
+    while pos < bytes.len() {
+        let b = bytes[pos];
+        if b < 4 {
+            break;
         }
+        if b == 4 {
+            // `v = source[position++]`: the next byte is a code unit as is.
+            pos += 1;
+            match bytes.get(pos) {
+                Some(&c) => {
+                    units.push(c as u16);
+                    pos += 1;
+                }
+                // Past the end it reads the 0 `readStringSafely` puts there.
+                None => {
+                    units.push(0);
+                    break;
+                }
+            }
+            continue;
+        }
+        if b < 0x80 {
+            units.push(b as u16);
+            pos += 1;
+            continue;
+        }
+        let len = match b {
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf7 => 4,
+            _ => return None,
+        };
+        let ch = std::str::from_utf8(bytes.get(pos..pos + len)?).ok()?.chars().next()?;
+        let mut buf = [0u16; 2];
+        units.extend_from_slice(ch.encode_utf16(&mut buf));
+        pos += len;
     }
-    String::from_utf8(out).ok()
+    Some((String::from_utf16(&units).ok()?, pos.min(bytes.len())))
 }
 
 /// lmdb-js `compression: true` on read: a value starting 254 (24-bit length)
@@ -470,7 +504,15 @@ mod tests {
         want.extend_from_slice("a".repeat(70).as_bytes());
         assert_eq!(encode_key(&long).unwrap(), want);
         assert_eq!(encode_key_parts(&["marker-v1", "/repo"]).unwrap(), b"marker-v1\0/repo");
-        assert!(encode_key("").is_err());
+        // lmdb-js stores the empty string as the 27 prefix alone.
+        assert_eq!(encode_key("").unwrap(), b"\x1b");
+        assert_eq!(decode_key(b"\x1b"), Key::Str(String::new()));
+        // At 64 units the key is unescaped: 1 to 3 make it an array, 4 is dropped.
+        let long = format!("/{}", "a".repeat(70));
+        assert!(matches!(decode_key(&encode_key(&format!("{long}\x01b")).unwrap()), Key::Other(_)));
+        assert_eq!(decode_key(&encode_key(&format!("{long}\x04b")).unwrap()), Key::Str(format!("{long}b")));
+        assert_eq!(decode_key(&encode_key(&format!("{long}\x00b")).unwrap()), Key::Parts(vec![long.clone(), "b".into()]));
+        assert_eq!(decode_key(&encode_key("/x/\x01b").unwrap()), Key::Str("/x/\x01b".into()));
         assert!(encode_key(&"a".repeat(MAX_KEY_SIZE + 1)).is_err());
         assert_eq!(decode_key(b"/a/b.ts"), Key::Str("/a/b.ts".into()));
         assert_eq!(decode_key(b"marker-v1\0/repo"), Key::Parts(vec!["marker-v1".into(), "/repo".into()]));

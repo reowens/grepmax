@@ -214,9 +214,10 @@ impl MetaCache {
         })
     }
 
-    /// Removes every entry whose path starts with `prefix` in one
-    /// transaction, the keys `getKeysWithPrefix` lists (`remove.ts` and the
-    /// daemon's project removal delete each of them). Returns how many went.
+    /// Deletes, in one transaction, each key `getKeysWithPrefix` lists, as
+    /// `remove.ts` and the daemon's project removal do: the listed string is
+    /// encoded again, so a long key Node reads back changed (a byte 4
+    /// dropped) is missed as Node misses it. Returns how many went.
     pub fn delete_prefix(&self, prefix: &str) -> Result<usize> {
         self.assert_writable()?;
         let start = codec::encode_key(prefix)?;
@@ -224,15 +225,18 @@ impl MetaCache {
             let mut keys = Vec::new();
             t.range(Some(&start), |k, _| match codec::decode_key(k) {
                 Key::Str(s) if s.starts_with(prefix) => {
-                    keys.push(k.to_vec());
+                    keys.push(s);
                     Ok(true)
                 }
                 _ => Ok(false),
             })?;
-            for k in &keys {
-                t.del(k)?;
+            let mut gone = 0;
+            for s in &keys {
+                if t.del(&codec::encode_key(s)?)? {
+                    gone += 1;
+                }
             }
-            Ok(keys.len())
+            Ok(gone)
         })
     }
 
