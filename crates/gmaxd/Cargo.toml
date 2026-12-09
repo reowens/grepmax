@@ -14,6 +14,7 @@ arrow-array = "59.2"
 arrow-schema = "59.2"
 fancy-regex = "0.14"
 futures = "0.3"
+indexmap = "2"
 # The Node package is @lancedb/lancedb 0.42.1; this crate is the same release
 # and pins lance =15.0.0, the table format gmax's stores are written in.
 lancedb = { version = "=0.42.1", default-features = false }
