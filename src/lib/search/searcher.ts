@@ -1121,7 +1121,6 @@ export class Searcher {
               "id",
               "colbert",
               "colbert_scale",
-              "doc_token_ids",
             ]),
         );
         const colbertMap = new Map(colbertRows.map((r: any) => [r.id, r]));
@@ -1130,7 +1129,6 @@ export class Searcher {
           if (extra) {
             (doc as any).colbert = extra.colbert;
             (doc as any).colbert_scale = extra.colbert_scale;
-            (doc as any).doc_token_ids = extra.doc_token_ids;
           }
         }
       }
@@ -1165,9 +1163,6 @@ export class Searcher {
                     typeof doc.colbert_scale === "number"
                       ? doc.colbert_scale
                       : 1,
-                  token_ids: Array.isArray((doc as any).doc_token_ids)
-                    ? ((doc as any).doc_token_ids as number[])
-                    : undefined,
                 })),
                 colbertDim,
               },

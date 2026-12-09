@@ -107,9 +107,12 @@ it("takes zero and 64-bit row IDs from vector and FTS results without ID scans",
     [BigInt("9007199254740993"), BigInt(0)],
   ]);
   expect(f.pool.rerank.mock.calls[0][0].docs).toMatchObject([
-    { colbert: Buffer.alloc(48, 1), token_ids: [100] },
-    { colbert: Buffer.alloc(48, 2), token_ids: [101] },
+    { colbert: Buffer.alloc(48, 1), scale: 1 },
+    { colbert: Buffer.alloc(48, 2), scale: 1 },
   ]);
+  expect(f.pool.rerank.mock.calls[0][0].docs[0]).not.toHaveProperty(
+    "token_ids",
+  );
   expect(result.data.map((row) => row.summary)).toEqual([
     "summary-1",
     "summary-0",
