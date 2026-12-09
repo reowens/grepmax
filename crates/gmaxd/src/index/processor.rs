@@ -9,10 +9,15 @@
 //! The processor holds a shared store lease from `new` until it is dropped,
 //! as `VectorDB.getLease` holds one for the life of the process.
 //!
-//! Left to the queue (R6-2d3b): the watchdog and pause aborts and refusing
-//! the remote-embedding route. Node's remote path (`backgroundEmbeddingClient`)
-//! is not ported. A worker failure is a retry, as Node's is while its pool is
-//! healthy; there is no pool to fall unhealthy.
+//! The queue calls [`FileProcessor::process_one_controlled`]: the worker
+//! embeds until the batch's control reports an abort (the watchdog, the
+//! maintenance grace or a cancel), and every step `processOne` would throw
+//! from answers [`FileOutcome::Failed`], so the queue defers an aborted file
+//! with its cancellation reason and retries any other, as `processOne`'s
+//! `catch` does. Refusing the remote-embedding route is the queue's. Node's
+//! remote path (`backgroundEmbeddingClient`) is not ported. A worker failure
+//! is a retry, as Node's is while its pool is healthy; there is no pool to
+//! fall unhealthy.
 
 use super::coherence::{CURRENT_META_HASH_VERSION, is_file_cached, is_meta_entry_cache_current, is_off_generation};
 use super::meta_port::{DocStatusRefresh, MetaEntry, MetaStore};
@@ -21,6 +26,7 @@ use crate::lease::{Options, StoreLease};
 use crate::walk::content::{SnapshotError, mtime_ms, read_file_snapshot};
 use crate::walk::node_path::basename;
 use crate::walk::policy::{FileStatus, ProjectFilePolicy};
+use crate::walk::watch::control::BatchControl;
 use crate::walk::watch::queue::{FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
 use crate::write::rows::{RowWrite, apply_reused_embeddings, keep_stored_rows, write_rows};
 use crate::write::table::WriteTable;
@@ -108,37 +114,36 @@ impl<W: Worker> IndexProcessor<W> {
         &self.policy.project_root
     }
 
-    /// `processOne`'s catch for an error before the worker's result.
-    fn failed(&self, abs_path: &str, error: &str, not_found: bool) -> FileOutcome<PendingMeta> {
-        if not_found {
-            return FileOutcome::PureDelete;
+    /// `processOne`'s catch for an error before the worker's result. Under
+    /// the queue's control the abort is tested first, as the catch does: an
+    /// aborted batch defers even a missing file, and any other error is
+    /// [`FileOutcome::Failed`], which the queue logs and retries.
+    fn failed(&self, abs_path: &str, error: &str, not_found: bool, control: Option<&BatchControl>) -> FileOutcome<PendingMeta> {
+        match control {
+            Some(c) if not_found && c.aborted().is_none() => FileOutcome::PureDelete,
+            Some(_) => FileOutcome::Failed(error.to_string()),
+            None if not_found => FileOutcome::PureDelete,
+            None => {
+                eprintln!("[gmaxd] Failed to process {abs_path}: {error}");
+                FileOutcome::Retry
+            }
         }
-        eprintln!("[gmaxd] Failed to process {abs_path}: {error}");
-        FileOutcome::Retry
     }
 
-    fn snapshot_failed(&self, abs_path: &str, e: SnapshotError) -> FileOutcome<PendingMeta> {
+    fn snapshot_failed(&self, abs_path: &str, e: SnapshotError, control: Option<&BatchControl>) -> FileOutcome<PendingMeta> {
         let not_found = matches!(&e, SnapshotError::Io(io) if io.kind() == std::io::ErrorKind::NotFound);
-        self.failed(abs_path, &e.to_string(), not_found)
-    }
-}
-
-impl<W: Worker> Drop for IndexProcessor<W> {
-    fn drop(&mut self) {
-        if !self.lease.released() {
-            let _ = self.lease.release();
-        }
-    }
-}
-
-impl<W: Worker> FileProcessor for IndexProcessor<W> {
-    type Meta = PendingMeta;
-
-    fn meta_has(&self, path: &str) -> bool {
-        self.meta.get(path).is_some()
+        self.failed(abs_path, &e.to_string(), not_found, control)
     }
 
-    fn process_one(&mut self, abs_path: &str, event: FileEvent, force: bool, disk_critical: bool) -> FileOutcome<PendingMeta> {
+    /// `processOne`; `control` is the batch's when the queue calls.
+    fn process(
+        &mut self,
+        abs_path: &str,
+        event: FileEvent,
+        force: bool,
+        disk_critical: bool,
+        control: Option<&BatchControl>,
+    ) -> FileOutcome<PendingMeta> {
         let stats = match self.policy.classify_file(abs_path) {
             FileStatus::Error { error, .. } => {
                 eprintln!("[gmaxd] Policy could not classify {abs_path}: {error}");
@@ -173,11 +178,11 @@ impl<W: Worker> FileProcessor for IndexProcessor<W> {
         {
             let snapshot = match read_file_snapshot(abs_path, Some(self.root())) {
                 Ok(s) => s,
-                Err(e) => return self.snapshot_failed(abs_path, e),
+                Err(e) => return self.snapshot_failed(abs_path, e, control),
             };
             let snap_mtime = snapshot_mtime_ms(snapshot.mtime);
             if snapshot.size != stat_size || snap_mtime != stat_mtime {
-                return self.failed(abs_path, "File changed after policy classification", false);
+                return self.failed(abs_path, "File changed after policy classification", false, control);
             }
             if crate::chunk::sha256_hex(&snapshot.buffer) == c.hash {
                 let entry = MetaEntry { mtime_ms: snap_mtime, ..c.clone() };
@@ -201,13 +206,14 @@ impl<W: Worker> FileProcessor for IndexProcessor<W> {
         let started = std::time::Instant::now();
         let keys: Option<HashSet<String>> =
             stored.as_ref().filter(|s| !s.embeddings.is_empty()).map(|s| s.embeddings.keys().cloned().collect());
-        let mut result = match self.worker.process_file(abs_path, &self.policy.project_root, keys.as_ref()) {
+        let stop = || control.is_some_and(|c| c.aborted().is_some());
+        let mut result = match self.worker.process_file_until(abs_path, &self.policy.project_root, keys.as_ref(), &stop) {
             Ok(r) => r,
-            Err(WorkerError::NotFound(m)) => return self.failed(abs_path, &m, true),
-            Err(WorkerError::Failed(m)) => return self.failed(abs_path, &m, false),
+            Err(WorkerError::NotFound(m)) => return self.failed(abs_path, &m, true, control),
+            Err(WorkerError::Failed(m)) => return self.failed(abs_path, &m, false, control),
         };
         if let Err(e) = apply_reused_embeddings(&mut result.records, &result.reused, stored.as_ref().map(|s| &s.embeddings)) {
-            return self.failed(abs_path, &format!("{e:#}"), false);
+            return self.failed(abs_path, &format!("{e:#}"), false, control);
         }
         let vectors = result.records.len();
         let reused: Vec<usize> = result.reused.iter().map(|(i, _)| *i).collect();
@@ -251,6 +257,37 @@ impl<W: Worker> FileProcessor for IndexProcessor<W> {
             return FileOutcome::Updated { meta: pending(entry, None), replace: true, reindexed: true };
         }
         FileOutcome::Updated { meta: pending(entry, Some(rows)), replace: true, reindexed: true }
+    }
+}
+
+impl<W: Worker> Drop for IndexProcessor<W> {
+    fn drop(&mut self) {
+        if !self.lease.released() {
+            let _ = self.lease.release();
+        }
+    }
+}
+
+impl<W: Worker> FileProcessor for IndexProcessor<W> {
+    type Meta = PendingMeta;
+
+    fn meta_has(&self, path: &str) -> bool {
+        self.meta.get(path).is_some()
+    }
+
+    fn process_one(&mut self, abs_path: &str, event: FileEvent, force: bool, disk_critical: bool) -> FileOutcome<PendingMeta> {
+        self.process(abs_path, event, force, disk_critical, None)
+    }
+
+    fn process_one_controlled(
+        &mut self,
+        abs_path: &str,
+        event: FileEvent,
+        force: bool,
+        disk_critical: bool,
+        control: &BatchControl,
+    ) -> FileOutcome<PendingMeta> {
+        self.process(abs_path, event, force, disk_critical, Some(control))
     }
 
     fn recheck(&mut self, path: &str) -> Recheck {

@@ -8,11 +8,17 @@ use crate::embed::reuse_key;
 use crate::index::meta_port::MemoryMeta;
 use crate::index::worker::{FileResult, read_and_chunk};
 use crate::write::rows::{Embedding, prepare_records};
+use crate::meta::MetaCache;
+use crate::walk::watch::control::{AbortReason, system_clock};
 use std::cell::Cell;
+use std::sync::Arc;
 
 #[derive(Default)]
 struct StubWorker {
     embedded: Cell<usize>,
+    /// After this many rows are embedded, the control is aborted with the
+    /// watchdog's reason, as its deadline passing mid-file would.
+    abort_after: RefCell<Option<(usize, Arc<BatchControl>)>>,
 }
 
 fn fake_embedding(text: &str) -> Embedding {
@@ -29,7 +35,13 @@ fn fake_embedding(text: &str) -> Embedding {
 }
 
 impl Worker for StubWorker {
-    fn process_file(&self, abs_path: &str, root: &str, keys: Option<&HashSet<String>>) -> Result<FileResult, WorkerError> {
+    fn process_file_until(
+        &self,
+        abs_path: &str,
+        root: &str,
+        keys: Option<&HashSet<String>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<FileResult, WorkerError> {
         let (hash, mtime_ms, size, rows) = read_and_chunk(abs_path, root)?;
         let Some(rows) = rows else {
             return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: vec![], reused: vec![] });
@@ -42,8 +54,16 @@ impl Worker for StubWorker {
             if keys.is_some_and(|k| k.contains(&key)) {
                 reused.push((i, key));
             } else {
+                if stop() {
+                    return Err(WorkerError::Failed("AbortError: This operation was aborted".into()));
+                }
                 r.embedding = fake_embedding(&text);
                 self.embedded.set(self.embedded.get() + 1);
+                if let Some((n, control)) = self.abort_after.borrow().as_ref()
+                    && self.embedded.get() == *n
+                {
+                    control.abort_with(AbortReason::WatchdogExpired);
+                }
             }
         }
         Ok(FileResult { hash, mtime_ms, size, should_delete: false, records, reused })
@@ -51,6 +71,10 @@ impl Worker for StubWorker {
 }
 
 fn setup(name: &str) -> (String, String, IndexProcessor<StubWorker>) {
+    setup_with(name, |_| Box::new(MemoryMeta::new()))
+}
+
+fn setup_with(name: &str, meta: impl FnOnce(&std::path::Path) -> Box<dyn MetaStore>) -> (String, String, IndexProcessor<StubWorker>) {
     let dir = std::env::temp_dir().join(format!("gmaxd-index-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let root = dir.join("repo");
@@ -58,8 +82,8 @@ fn setup(name: &str) -> (String, String, IndexProcessor<StubWorker>) {
     let root = root.to_string_lossy().into_owned();
     let store = dir.join("store").to_string_lossy().into_owned();
     let policy = Rc::new(ProjectFilePolicy::new(&root));
-    let p = IndexProcessor::new(policy, &store, StubWorker::default(), Box::new(MemoryMeta::new()), None, Some("g/chunker-7".into()))
-        .unwrap();
+    let meta = meta(&dir);
+    let p = IndexProcessor::new(policy, &store, StubWorker::default(), meta, None, Some("g/chunker-7".into())).unwrap();
     (root, store, p)
 }
 
@@ -188,4 +212,72 @@ fn moved_rows_are_patched_in_place_with_an_id_index() {
     let after = stored(&p, &file);
     let moved: Vec<_> = before.iter().filter_map(|b| after.iter().find(|a| a.0 == b.0).map(|a| (b.1, a.1))).collect();
     assert!(!moved.is_empty() && moved.iter().all(|(old, new)| new > old), "{moved:?}");
+}
+
+#[test]
+fn the_lmdb_metacache_holds_what_the_processor_writes() {
+    let (root, store, mut p) = setup_with("lmdb", |dir| Box::new(MetaCache::open(&dir.join("cache/meta.lmdb"), false).unwrap()));
+    let lmdb = std::path::Path::new(&root).parent().unwrap().join("cache/meta.lmdb");
+    let file = format!("{root}/a.ts");
+    let doc = format!("{root}/notes.md");
+    std::fs::write(&file, FIRST).unwrap();
+    std::fs::write(&doc, "# Notes\n\nSome text about alpha.\n").unwrap();
+    for f in [&file, &doc] {
+        let outcome = p.process_one(f, FileEvent::Change, false, false);
+        commit(&mut p, f, outcome);
+    }
+    let written = p.meta().get(&file).unwrap();
+    p.close().unwrap();
+
+    // LMDB allows 1 open of an environment per process, so each reader below
+    // opens it after the last one closed.
+    let reread = MetaCache::open(&lmdb, true).unwrap();
+    let entry = MetaStore::get(&reread, &file).unwrap();
+    assert_eq!(entry, written);
+    assert_eq!((entry.has_vectors, entry.hash_version, entry.generation.as_deref()), (Some(true), Some(1), Some("g/chunker-7")));
+    assert_eq!(MetaStore::get(&reread, &doc).unwrap().doc_status_refresh, Some(DocStatusRefresh::Indexed));
+    assert_eq!(MetaStore::keys_with_prefix(&reread, &format!("{root}/")), vec![file.clone(), doc.clone()]);
+    drop(reread);
+
+    // A new processor on the same store and cache reads the entry back:
+    // unchanged on disk is a skip, and a delete leaves no entry.
+    let policy = Rc::new(ProjectFilePolicy::new(&root));
+    let meta = Box::new(MetaCache::open(&lmdb, false).unwrap());
+    let mut p = IndexProcessor::new(policy, &store, StubWorker::default(), meta, None, Some("g/chunker-7".into())).unwrap();
+    assert!(matches!(p.process_one(&file, FileEvent::Change, false, false), FileOutcome::Unchanged));
+    std::fs::remove_file(&file).unwrap();
+    let gone = p.process_one(&file, FileEvent::Unlink, false, false);
+    commit(&mut p, &file, gone);
+    p.close().unwrap();
+    let reread = MetaCache::open(&lmdb, true).unwrap();
+    assert!(MetaStore::get(&reread, &file).is_none());
+    assert!(MetaStore::get(&reread, &doc).is_some());
+}
+
+#[test]
+fn an_abort_between_chunks_fails_the_file_and_writes_nothing() {
+    let (root, _store, mut p) = setup("abort");
+    let file = format!("{root}/a.ts");
+    std::fs::write(&file, FIRST).unwrap();
+    let control = BatchControl::new(system_clock());
+    // The watchdog passes after the first row: the second is never embedded.
+    *p.worker.abort_after.borrow_mut() = Some((1, control.clone()));
+    let outcome = p.process_one_controlled(&file, FileEvent::Change, false, false, &control);
+    let FileOutcome::Failed(message) = &outcome else { panic!("{outcome:?}") };
+    assert!(message.contains("AbortError"), "{message}");
+    assert_eq!(p.worker.embedded.get(), 1);
+    assert_eq!(control.aborted(), Some(AbortReason::WatchdogExpired));
+    assert!(p.meta().get(&file).is_none());
+    assert!(stored(&p, &file).is_empty());
+
+    // processOne's catch tests the abort first: aborted, even a missing file
+    // is a failure the queue defers; with no abort it is a delete, and any
+    // other error a failure the queue logs and retries.
+    let missing = format!("{root}/gone.ts");
+    let fresh = BatchControl::new(system_clock());
+    assert!(matches!(p.failed(&missing, "ENOENT", true, Some(&fresh)), FileOutcome::PureDelete));
+    fresh.abort_with(AbortReason::Cancelled);
+    assert!(matches!(p.failed(&missing, "ENOENT", true, Some(&fresh)), FileOutcome::Failed(_)));
+    assert!(matches!(p.failed(&missing, "boom", false, Some(&BatchControl::new(system_clock()))), FileOutcome::Failed(_)));
+    assert!(matches!(p.failed(&missing, "boom", false, None), FileOutcome::Retry));
 }
