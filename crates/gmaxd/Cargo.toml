@@ -26,6 +26,9 @@ lance-io = { version = "=15.0.0", default-features = false }
 # Store maintenance (src/maint): the inverted index parameters and index files.
 lance-index = { version = "=15.0.0", default-features = false }
 libc = "0.2"
+# R6-2a: the watcher's native subscription, one non-recursive inotify watch
+# per folder @parcel/watcher 2.6.0 would watch.
+notify = "=9.0.0"
 # ONNX Runtime is loaded at run time (load-dynamic) from onnxruntime-node's
 # 1.30.0 library, the one gmax's worker uses.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
