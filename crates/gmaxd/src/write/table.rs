@@ -46,7 +46,9 @@ fn utf8_list(name: &str) -> Field {
     Field::new(name, DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))), true)
 }
 
-/// `buildSchema()`, field for field.
+/// `buildSchema()`, field for field, except that `vector` and
+/// `pooled_colbert_48d` have nullable items: Node declares them non-nullable,
+/// and every table it creates stores them nullable.
 pub fn build_schema(vector_dim: i32) -> Schema {
     Schema::new(vec![
         Field::new("id", DataType::Utf8, false),
@@ -58,7 +60,7 @@ pub fn build_schema(vector_dim: i32) -> Schema {
         Field::new("end_line", DataType::Int32, false),
         Field::new(
             "vector",
-            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, false)), vector_dim),
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), vector_dim),
             false,
         ),
         Field::new("chunk_index", DataType::Int32, true),
@@ -72,7 +74,7 @@ pub fn build_schema(vector_dim: i32) -> Schema {
         Field::new("colbert_scale", DataType::Float64, true),
         Field::new(
             "pooled_colbert_48d",
-            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, false)), COLBERT_DIM),
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), COLBERT_DIM),
             true,
         ),
         Field::new("doc_token_ids", DataType::List(Arc::new(Field::new("item", DataType::Int32, true))), true),
