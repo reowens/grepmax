@@ -23,7 +23,7 @@ cd "$G"
 env $ENVS $CAP /usr/bin/time -v node_modules/.bin/tsx crates/gmaxd/check/index/node-index.ts "$D/root" "$D/node-store" "$D/node-meta/meta.lmdb" "$E/node-result.json" "$E/node-meta.jsonl" > "$E/node.log" 2>&1
 echo "node exit=$?"
 MARK=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).mark)' "$E/node-result.json")
-env $ENVS TMPDIR=$SCRATCH/tmp $CAP /usr/bin/time -v "$BIN" index --root "$D/root" --store "$D/rust-store" --models "$SCRATCH/home/.gmax/models" --ort-lib "$ORT" --generation-mark "$MARK" --meta-out "$E/rust-meta.jsonl" > "$E/rust-result.json" 2> "$E/rust.log"
+env $ENVS TMPDIR=$SCRATCH/tmp $CAP /usr/bin/time -v "$BIN" index --root "$D/root" --store "$D/rust-store" --models "$SCRATCH/home/.gmax/models" --ort-lib "$ORT" --generation-mark "$MARK" --meta "$D/rust-meta/meta.lmdb" --meta-out "$E/rust-meta.jsonl" > "$E/rust-result.json" 2> "$E/rust.log"
 echo "rust exit=$?"
 for side in node rust; do
   env $ENVS node_modules/.bin/tsx crates/gmaxd/check/index/steps.ts "$D/$side-store" "$E/$side-steps.jsonl" > "$E/$side-steps.log" 2>&1
@@ -34,6 +34,11 @@ node crates/gmaxd/check/write/compare.mjs "$E/node-steps.jsonl" "$E/rust-steps.j
 echo "rows compare exit=$?"; head -5 "$E/compare.txt"
 node crates/gmaxd/check/index/compare-meta.mjs "$E/node-meta.jsonl" "$E/rust-meta.jsonl" > "$E/compare-meta.txt" 2>&1
 echo "meta compare exit=$?"; head -5 "$E/compare-meta.txt"
+# Both LMDB files, every stored key and value byte, read back by Node's lmdb.
+for side in node rust; do
+  env $ENVS node_modules/.bin/tsx crates/gmaxd/check/meta/node-meta.ts dump "$D/$side-meta/meta.lmdb" "$E/$side-lmdb.jsonl" > "$E/$side-lmdb.log" 2>&1
+done
+cmp -s "$E/node-lmdb.jsonl" "$E/rust-lmdb.jsonl" && echo "lmdb bytes equal ($(wc -l < "$E/node-lmdb.jsonl") entries)" || echo "LMDB BYTES DIFFER"
 echo "node: $(cat "$E/node-result.json")"
 echo "rust: $(cat "$E/rust-result.json")"
 grep -h "Maximum resident\|Elapsed (wall" "$E/node.log" "$E/rust.log"

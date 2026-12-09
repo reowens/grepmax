@@ -8,11 +8,12 @@
 //! embedder's models, and the unit tests put a stand-in behind it.
 
 use crate::chunk::prepare_file;
-use crate::embed::{Embedder, embed_rows};
+use crate::embed::{Embedder, embed_rows_until};
 use crate::walk::content::{SnapshotError, read_file_snapshot};
 use crate::walk::patterns::is_indexable_file;
 use crate::write::rows::{Record, prepare_records};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// `ProcessFileResult`.
 #[derive(Debug)]
@@ -64,6 +65,18 @@ pub trait Worker {
         abs_path: &str,
         project_root: &str,
         reusable_keys: Option<&HashSet<String>>,
+    ) -> Result<FileResult, WorkerError> {
+        self.process_file_until(abs_path, project_root, reusable_keys, &|| false)
+    }
+
+    /// `processFile(input, signal)`: `stop` is asked before each row is
+    /// embedded, and a stop fails the file as the worker's `AbortError` does.
+    fn process_file_until(
+        &self,
+        abs_path: &str,
+        project_root: &str,
+        reusable_keys: Option<&HashSet<String>>,
+        stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError>;
 }
 
@@ -83,22 +96,26 @@ pub fn read_and_chunk(
     Ok((f.hash, mtime_ms, snapshot.size, rows))
 }
 
+/// The worker on the embedder's models, which a serving process shares with
+/// its query encoder.
 pub struct EmbedWorker {
-    pub embedder: Embedder,
+    pub embedder: Arc<Embedder>,
 }
 
 impl Worker for EmbedWorker {
-    fn process_file(
+    fn process_file_until(
         &self,
         abs_path: &str,
         project_root: &str,
         reusable_keys: Option<&HashSet<String>>,
+        stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
         let (hash, mtime_ms, size, rows) = read_and_chunk(abs_path, project_root)?;
         let Some(rows) = rows else {
             return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: Vec::new(), reused: Vec::new() });
         };
-        let embedded = embed_rows(&self.embedder, &rows, reusable_keys).map_err(|e| WorkerError::Failed(format!("{e:#}")))?;
+        let embedded =
+            embed_rows_until(&self.embedder, &rows, reusable_keys, stop).map_err(|e| WorkerError::Failed(format!("{e:#}")))?;
         let mut records = prepare_records(abs_path, &hash, rows);
         for (r, e) in records.iter_mut().zip(embedded.embeddings) {
             if let Some(e) = e {

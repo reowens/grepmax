@@ -1,22 +1,38 @@
-//! `gmaxd index --root <dir> --store <dir> --models <dir> --ort-lib <lib>
-//! [--reset 1] [--generation-mark <mark>] [--meta-out <jsonl>]`: a one-shot
-//! full index of a root into a store, then exit. The store is held under a
-//! shared store lease for the whole run, as `VectorDB.getLease` holds it; the
-//! MetaCache is in memory. Prints the sync result as 1 JSON line; with
-//! `--meta-out`, every MetaCache entry left, 1 JSON line each in key order.
+//! `gmaxd index --root <dir> --store <dir> --meta <meta.lmdb> --models <dir>
+//! --ort-lib <lib> [--reset 1] [--generation-mark <mark>] [--meta-out <jsonl>]`:
+//! a one-shot full index of a root into a store, then exit. The store is held
+//! under a shared store lease for the whole run, as `VectorDB.getLease` holds
+//! it; the MetaCache is the LMDB cache at `--meta`, written as Node's
+//! `MetaCache` writes it. Node's default path is `cache/meta.lmdb` under
+//! `GMAX_HOME`; here it is always given, so no run falls back to the shared
+//! `~/.gmax`. Prints the sync result as 1 JSON line; with `--meta-out`, every
+//! MetaCache entry left, 1 JSON line each in key order.
 
-use super::meta_port::{DocStatusRefresh, MemoryMeta, MetaStore};
+use super::meta_port::{DocStatusRefresh, MetaStore};
 use super::sync::{SyncOptions, initial_sync};
 use super::worker::EmbedWorker;
 use crate::embed::Embedder;
 use crate::lease::{Options, StoreLease};
+use crate::meta::MetaCache;
 use crate::write::table::WriteTable;
 use anyhow::{Result, anyhow};
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
-const USAGE: &str = "usage: gmaxd index --root <dir> --store <dir> --models <dir> --ort-lib <lib> [--reset 1] [--generation-mark <mark>] [--meta-out <jsonl>]";
+const USAGE: &str = "usage: gmaxd index --root <dir> --store <dir> --meta <meta.lmdb> --models <dir> --ort-lib <lib> [--reset 1] [--generation-mark <mark>] [--meta-out <jsonl>]";
+
+/// Opens the LMDB MetaCache for writing; one that opens read-only (the
+/// containment or disk check refused) is an error here, since the indexing
+/// path cannot record what it writes.
+pub fn open_meta(path: &str) -> Result<MetaCache> {
+    let meta = MetaCache::open(Path::new(&crate::walk::node_path::resolve(path)), false)?;
+    if meta.is_read_only() {
+        return Err(anyhow!("MetaCache {path} opened read-only; store writes are refused"));
+    }
+    Ok(meta)
+}
 
 pub fn run(args: &[(String, String)]) -> Result<()> {
     let get = |k: &str| args.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone());
@@ -25,6 +41,7 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
     let store = crate::walk::node_path::resolve(&need("store")?);
     let models = need("models")?;
     let ort_lib = need("ort-lib")?;
+    let meta_path = need("meta")?;
     let options = SyncOptions {
         project_root: root,
         reset: get("reset").is_some_and(|v| v != "0"),
@@ -33,8 +50,8 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
     std::fs::create_dir_all(&store)?;
     let mut lease = StoreLease::acquire_shared(Options::new(&store).role("gmaxd index"))?;
     let outcome = (|| {
-        let worker = EmbedWorker { embedder: Embedder::new(Path::new(&models), Path::new(&ort_lib))? };
-        let mut meta = MemoryMeta::new();
+        let mut meta = open_meta(&meta_path)?;
+        let worker = EmbedWorker { embedder: Arc::new(Embedder::new(Path::new(&models), Path::new(&ort_lib))?) };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let result = rt.block_on(async {
             let db = WriteTable::connect(&store).await?;
@@ -48,8 +65,8 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
     println!("{}", result.to_json());
     if let Some(out) = get("meta-out") {
         let mut f = std::io::BufWriter::new(std::fs::File::create(&out)?);
-        for key in meta.keys_with_prefix("") {
-            let e = meta.get(&key).unwrap();
+        for key in MetaStore::keys_with_prefix(&meta, "") {
+            let Some(e) = MetaStore::get(&meta, &key) else { continue };
             let refresh = e.doc_status_refresh.map(|r| match r {
                 DocStatusRefresh::Pending => "pending",
                 DocStatusRefresh::Indexed => "indexed",

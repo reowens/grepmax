@@ -13,8 +13,13 @@
 //!   (Node walks and embeds `WORKER_THREADS` files at once). Flush points are
 //!   the same as Node's with `GMAX_WORKER_THREADS=1`.
 //! - `refreshMarkdownDocStatus` runs in Node only for an LMDB `MetaCache`
-//!   (`mc instanceof MetaCache`); it is not ported, so a store passed here is
-//!   treated as Node treats any other MetaCache.
+//!   (`mc instanceof MetaCache`); it is not ported. On a cache built from empty,
+//!   by this port or by Node, it finds nothing to refresh: every markdown
+//!   entry written with rows carries `docStatusRefresh: "indexed"`.
+//! - Each file's worker step runs under `catch_unwind`, as the queue runs
+//!   each file's step: a panic fails that file as Node's throw does. The
+//!   flushes and MetaCache writes are outside it, so a failed cache write
+//!   still stops the run.
 //! - The project registry is not read: there is no stale-generation refusal
 //!   and no migration target (`migrationTarget` answers null for a project
 //!   the registry does not hold as indexed).
@@ -274,7 +279,8 @@ impl Syncer<'_> {
             self.seen.insert(abs_path.to_string());
             return Ok(());
         }
-        let result = worker.process_file(abs_path, resolved_root, None)?;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.process_file(abs_path, resolved_root, None)))
+            .unwrap_or_else(|panic| Err(WorkerError::Failed(crate::walk::watch::queue::panic_message(panic.as_ref()))))?;
         match self.policy.classify_file(abs_path) {
             FileStatus::Error { error, protected_path } => {
                 self.protect(protected_path, error);
@@ -507,3 +513,6 @@ pub async fn initial_sync(
     s.result.degraded = !s.state.root_complete || !s.state.errors.is_empty() || s.result.failed_files > 0;
     Ok(s.result)
 }
+
+#[cfg(test)]
+mod tests;
