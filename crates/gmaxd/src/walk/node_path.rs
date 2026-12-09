@@ -1,0 +1,136 @@
+//! The few `node:path` (posix) functions the walker and watcher lean on, with
+//! Node's exact results: `relative`, `basename`, `dirname`, `extname`, `join`,
+//! plus `isPathWithin` from `src/lib/utils/path-containment.ts`.
+
+/// `path.resolve(p)` for a path the caller already holds.
+pub fn resolve(p: &str) -> String {
+    crate::paths::resolve("/", p)
+}
+
+pub fn join(a: &str, b: &str) -> String {
+    if b.is_empty() {
+        return resolve_lexical(a);
+    }
+    resolve_lexical(&format!("{a}/{b}"))
+}
+
+/// `path.join` normalization for an absolute path: `.` and `..` folded,
+/// duplicate separators collapsed, no trailing separator.
+fn resolve_lexical(p: &str) -> String {
+    crate::paths::resolve("/", p)
+}
+
+fn split(p: &str) -> Vec<&str> {
+    p.split('/').filter(|s| !s.is_empty()).collect()
+}
+
+/// `path.relative(from, to)` for two absolute paths.
+pub fn relative(from: &str, to: &str) -> String {
+    let from = resolve(from);
+    let to = resolve(to);
+    if from == to {
+        return String::new();
+    }
+    let f = split(&from);
+    let t = split(&to);
+    let mut common = 0;
+    while common < f.len() && common < t.len() && f[common] == t[common] {
+        common += 1;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for _ in common..f.len() {
+        parts.push("..");
+    }
+    parts.extend_from_slice(&t[common..]);
+    parts.join("/")
+}
+
+/// `isPathWithin(root, candidate)`.
+pub fn is_path_within(root: &str, candidate: &str) -> bool {
+    let rel = relative(root, candidate);
+    rel.is_empty() || (rel != ".." && !rel.starts_with("../") && !rel.starts_with('/'))
+}
+
+pub fn basename(p: &str) -> &str {
+    let t = p.trim_end_matches('/');
+    match t.rfind('/') {
+        Some(i) => &t[i + 1..],
+        None => t,
+    }
+}
+
+pub fn dirname(p: &str) -> String {
+    let t = p.trim_end_matches('/');
+    match t.rfind('/') {
+        Some(0) => "/".into(),
+        Some(i) => t[..i].to_string(),
+        None if p.starts_with('/') => "/".into(),
+        None => ".".into(),
+    }
+}
+
+/// `path.extname`, Node's posix algorithm: a leading dot names no extension.
+pub fn extname(p: &str) -> &str {
+    let b = p.as_bytes();
+    let mut start_dot: isize = -1;
+    let mut start_part: usize = 0;
+    let mut end: isize = -1;
+    let mut matched_slash = true;
+    let mut pre_dot_state = 0;
+    let mut i = b.len() as isize - 1;
+    while i >= 0 {
+        let code = b[i as usize];
+        if code == b'/' {
+            if !matched_slash {
+                start_part = i as usize + 1;
+                break;
+            }
+            i -= 1;
+            continue;
+        }
+        if end == -1 {
+            matched_slash = false;
+            end = i + 1;
+        }
+        if code == b'.' {
+            if start_dot == -1 {
+                start_dot = i;
+            } else if pre_dot_state != 1 {
+                pre_dot_state = 1;
+            }
+        } else if start_dot != -1 {
+            pre_dot_state = -1;
+        }
+        i -= 1;
+    }
+    if start_dot == -1
+        || end == -1
+        || pre_dot_state == 0
+        || (pre_dot_state == 1 && start_dot == end - 1 && start_dot == start_part as isize + 1)
+    {
+        return "";
+    }
+    &p[start_dot as usize..end as usize]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn node_results() {
+        assert_eq!(extname("/a/.gitignore"), "");
+        assert_eq!(extname("/a/b.TS"), ".TS");
+        assert_eq!(extname("/a/b."), ".");
+        assert_eq!(extname("/a/..foo"), ".foo");
+        assert_eq!(extname("/a/Makefile"), "");
+        assert_eq!(relative("/a/b", "/a/b/c/d"), "c/d");
+        assert_eq!(relative("/a/b", "/a/x"), "../x");
+        assert_eq!(relative("/a/b", "/a/b"), "");
+        assert!(is_path_within("/a/b", "/a/b/c"));
+        assert!(!is_path_within("/a/b", "/a/bc"));
+        assert_eq!(dirname("/a/b/c"), "/a/b");
+        assert_eq!(dirname("/a"), "/");
+        assert_eq!(basename("/a/b/c.ts"), "c.ts");
+    }
+}
