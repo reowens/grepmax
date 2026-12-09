@@ -1,0 +1,364 @@
+//! Document embedding (R6-2b): the embedding columns of a row, as gmax's
+//! worker fills them on the ONNX CPU path (`WorkerOrchestrator.computeHybrid`,
+//! `GraniteModel` in `embeddings/granite.ts`, `ColbertModel` in
+//! `embeddings/colbert.ts`, `ColBERTTokenizer.encodeDoc`). Both models run 1
+//! chunk per call, as Node's do. The Hugging Face `tokenizers` crate already
+//! splits whitespace the way `hf-whitespace.ts` makes transformers.js split it.
+//! Ported from `prototypes/rust-identity` (`tokens.rs`, `vectors.rs`), whose
+//! bytes equal Node's (P4-2), with R6-0c's `[SEP]` on full dense rows.
+//!
+//! Not ported: the MLX dense path (Macs, R6-5), the gemma2 tier (its title
+//! prefix, and no reuse) and `remoteEmbedding` (chunk without embedding).
+
+use anyhow::{Context, Result, anyhow};
+use ort::session::Session;
+use ort::session::builder::GraphOptimizationLevel;
+use ort::value::Tensor;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Mutex;
+use tokenizers::Tokenizer;
+
+pub const COLBERT_MODEL: &str = "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8";
+pub const DENSE_MODEL: &str = "onnx-community/granite-embedding-small-english-r2-ONNX";
+const DENSE_FILE: &str = "onnx/model_quantized.onnx";
+const COLBERT_FILE: &str = "onnx/model_int8.onnx";
+pub const VECTOR_DIM: usize = 384;
+/// `DENSE_MAX_TOKENS` in `granite.ts`.
+const DENSE_MAX_TOKENS: usize = 256;
+/// `DOC_MAXLEN` in `colbert-tokenizer.ts`.
+const DOC_MAXLEN: usize = 512;
+
+/// The embedding columns `processFile` puts on a row.
+#[derive(Debug, Clone)]
+pub struct DocEmbedding {
+    /// `vector`: mean-pooled, L2-normalized, 384 dimensions.
+    pub vector: Vec<f32>,
+    /// `colbert`: every token row L2-normalized, scaled by 127 / max and
+    /// rounded to int8 (the packed bytes).
+    pub colbert: Vec<i8>,
+    /// `colbert_scale`: the max absolute normalized value.
+    pub colbert_scale: f64,
+    /// `pooled_colbert_48d`: the mean of the normalized token rows, normalized.
+    pub pooled_colbert_48d: Vec<f32>,
+    /// `doc_token_ids`: `[CLS] [D] ... [SEP]`.
+    pub doc_token_ids: Vec<i64>,
+}
+
+pub struct Embedder {
+    _env: ort::environment::Environment,
+    dense_tok: Tokenizer,
+    colbert_tok: Tokenizer,
+    dense_sep: i64,
+    cls: i64,
+    sep: i64,
+    doc_marker: i64,
+    dense: Mutex<Session>,
+    colbert: Mutex<Session>,
+}
+
+fn load_tokenizer(models: &Path, id: &str) -> Result<Tokenizer> {
+    Tokenizer::from_file(models.join(id).join("tokenizer.json")).map_err(|e| anyhow!("{e}"))
+}
+
+/// `cpuSessionOptions()`: CPU provider without its arena, intra-op threads
+/// from GMAX_ONNX_THREADS (1 to 4, default 1), 1 inter-op thread, every graph
+/// optimization, no memory pattern, no intra-op spinning.
+fn session(env: &ort::environment::Environment, model: &Path) -> Result<Session> {
+    let threads = std::env::var("GMAX_ONNX_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .map(|n| n.min(4))
+        .unwrap_or(1);
+    let e = |e: ort::Error<_>| anyhow!("{e}");
+    Session::builder(env)
+        .map_err(|e| anyhow!("{e}"))?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+        .map_err(e)?
+        .with_intra_threads(threads)
+        .map_err(e)?
+        .with_inter_threads(1)
+        .map_err(e)?
+        .with_optimization_level(GraphOptimizationLevel::All)
+        .map_err(e)?
+        .with_memory_pattern(false)
+        .map_err(e)?
+        .with_intra_op_spinning(false)
+        .map_err(e)?
+        .commit_from_file(model)
+        .map_err(|e| anyhow!("{e}"))
+}
+
+fn i64_tensor(v: &[i64]) -> Result<Tensor<i64>> {
+    Tensor::from_array(([1usize, v.len()], v.to_vec().into_boxed_slice())).map_err(|e| anyhow!("{e}"))
+}
+
+/// `Math.round`: halves round up.
+fn js_round(x: f64) -> f64 {
+    (x + 0.5).floor()
+}
+
+impl Embedder {
+    pub fn new(models: &Path, ort_lib: &Path) -> Result<Self> {
+        let env = ort::init_from(ort_lib).map_err(|e| anyhow!("{e}"))?.build().map_err(|e| anyhow!("{e}"))?;
+        let colbert_tok = load_tokenizer(models, COLBERT_MODEL)?;
+        let dense_tok = load_tokenizer(models, DENSE_MODEL)?;
+        // ColBERTTokenizer.init: the same names, the same fallbacks.
+        let get = |t: &str, fallback: i64| colbert_tok.token_to_id(t).map(i64::from).unwrap_or(fallback);
+        let (cls, sep, doc_marker) = (get("[CLS]", 50281), get("[SEP]", 50282), get("[D] ", 50369));
+        let dense_sep = dense_tok.token_to_id("[SEP]").map(i64::from).context("dense tokenizer has no [SEP]")?;
+        let dense = session(&env, &models.join(DENSE_MODEL).join(DENSE_FILE))?;
+        let colbert = session(&env, &models.join(COLBERT_MODEL).join(COLBERT_FILE))?;
+        Ok(Self {
+            _env: env,
+            dense_tok,
+            colbert_tok,
+            dense_sep,
+            cls,
+            sep,
+            doc_marker,
+            dense: Mutex::new(dense),
+            colbert: Mutex::new(colbert),
+        })
+    }
+
+    /// `encodeDense` for 1 text: `[CLS] ... [SEP]` cut to 256 ids, and a row
+    /// that fills the limit ends in `[SEP]`.
+    pub fn dense_ids(&self, text: &str) -> Result<(Vec<i64>, Vec<i64>)> {
+        let enc = self.dense_tok.encode(text, true).map_err(|e| anyhow!("{e}"))?;
+        let mut ids: Vec<i64> = enc.get_ids().iter().take(DENSE_MAX_TOKENS).map(|&i| i as i64).collect();
+        let mask: Vec<i64> = enc.get_attention_mask().iter().take(DENSE_MAX_TOKENS).map(|&i| i as i64).collect();
+        if ids.len() == DENSE_MAX_TOKENS && mask[DENSE_MAX_TOKENS - 1] > 0 {
+            ids[DENSE_MAX_TOKENS - 1] = self.dense_sep;
+        }
+        Ok((ids, mask))
+    }
+
+    /// `ColBERTTokenizer.encodeDoc`: the text's ids without special tokens cut
+    /// to 509, wrapped as `[CLS] [D] ... [SEP]`, every position attended.
+    pub fn colbert_doc_ids(&self, text: &str) -> Result<Vec<i64>> {
+        let enc = self.colbert_tok.encode(text, false).map_err(|e| anyhow!("{e}"))?;
+        let mut ids = vec![self.cls, self.doc_marker];
+        ids.extend(enc.get_ids().iter().take(DOC_MAXLEN - 3).map(|&i| i as i64));
+        ids.push(self.sep);
+        Ok(ids)
+    }
+
+    /// `GraniteModel.inferBatch` for 1 text, then `meanPool` at 384 dimensions.
+    pub fn dense(&self, text: &str) -> Result<Vec<f32>> {
+        let (ids, mask) = self.dense_ids(text)?;
+        let mut session = self.dense.lock().map_err(|_| anyhow!("dense session poisoned"))?;
+        let names: Vec<String> = session.inputs().iter().map(|i| i.name().to_string()).collect();
+        let mut inputs: Vec<(String, Tensor<i64>)> = Vec::new();
+        for name in &names {
+            let t = match name.as_str() {
+                "input_ids" => i64_tensor(&ids)?,
+                "attention_mask" => i64_tensor(&mask)?,
+                "token_type_ids" => i64_tensor(&vec![0; ids.len()])?,
+                other => return Err(anyhow!("unexpected dense input {other}")),
+            };
+            inputs.push((name.clone(), t));
+        }
+        let first_output = session.outputs()[0].name().to_string();
+        let out = session.run(inputs)?;
+        let hidden = out.get("last_hidden_state").or_else(|| out.get(&first_output)).context("no hidden state")?;
+        let (shape, data) = hidden.try_extract_tensor::<f32>()?;
+        let (seq, hidden_dim) = (shape[1] as usize, shape[2] as usize);
+        let usable = seq.min(mask.len());
+        let dim = hidden_dim.min(VECTOR_DIM);
+        // A Float32Array sum: every step rounds to f32.
+        let mut sum = vec![0f32; dim];
+        let mut count = 0u32;
+        for s in 0..usable {
+            if mask[s] > 0 {
+                count += 1;
+                for d in 0..dim {
+                    sum[d] += data[s * hidden_dim + d];
+                }
+            }
+        }
+        let count = count.max(1) as f32;
+        let mut norm = 0f64;
+        for v in sum.iter_mut() {
+            *v /= count;
+            norm += (*v as f64) * (*v as f64);
+        }
+        let norm = if norm.sqrt() == 0.0 { 1.0 } else { norm.sqrt() };
+        for v in sum.iter_mut() {
+            *v = (*v as f64 / norm) as f32;
+        }
+        sum.resize(VECTOR_DIM, 0.0);
+        Ok(sum)
+    }
+
+    /// `ColbertModel.inferBatch` for 1 text: each token row divided by its L2
+    /// norm (f64, stored as f32), int8 at 127 / max, the max as scale, and the
+    /// mean of the normalized rows (an f32 sum), L2 normalized.
+    pub fn colbert(&self, text: &str) -> Result<(Vec<i8>, f64, Vec<f32>, Vec<i64>)> {
+        let ids = self.colbert_doc_ids(text)?;
+        let mask = vec![1i64; ids.len()];
+        let mut session = self.colbert.lock().map_err(|_| anyhow!("colbert session poisoned"))?;
+        let first_output = session.outputs()[0].name().to_string();
+        let out = session.run(vec![
+            ("input_ids".to_string(), i64_tensor(&ids)?),
+            ("attention_mask".to_string(), i64_tensor(&mask)?),
+        ])?;
+        let (shape, data) = out.get(&first_output).context("no ColBERT output")?.try_extract_tensor::<f32>()?;
+        let dim = shape[2] as usize;
+        let len = ids.len();
+        let mut normalized = vec![0f32; len * dim];
+        let mut max_val = 0f64;
+        for s in 0..len {
+            let row = &data[s * dim..(s + 1) * dim];
+            let sum_sq: f64 = row.iter().map(|&v| (v as f64) * (v as f64)).sum();
+            let norm = if sum_sq.sqrt() == 0.0 { 1.0 } else { sum_sq.sqrt() };
+            for d in 0..dim {
+                let val = row[d] as f64 / norm;
+                normalized[s * dim + d] = val as f32;
+                if val.abs() > max_val {
+                    max_val = val.abs();
+                }
+            }
+        }
+        if max_val == 0.0 {
+            max_val = 1.0;
+        }
+        let int8 = normalized.iter().map(|&v| js_round((v as f64 / max_val) * 127.0).clamp(-127.0, 127.0) as i8).collect();
+        let mut pooled = vec![0f32; dim];
+        for s in 0..len {
+            for d in 0..dim {
+                pooled[d] += normalized[s * dim + d];
+            }
+        }
+        let tokens = len.max(1) as f32;
+        let mut pn = 0f64;
+        for v in pooled.iter_mut() {
+            *v /= tokens;
+            pn += (*v as f64) * (*v as f64);
+        }
+        let pn = if pn.sqrt() == 0.0 { 1.0 } else { pn.sqrt() };
+        for v in pooled.iter_mut() {
+            *v = (*v as f64 / pn) as f32;
+        }
+        Ok((int8, max_val, pooled, ids))
+    }
+
+    /// Both models for 1 chunk's text (the row's `content`).
+    pub fn embed(&self, text: &str) -> Result<DocEmbedding> {
+        let vector = self.dense(text)?;
+        let (colbert, colbert_scale, pooled_colbert_48d, doc_token_ids) = self.colbert(text)?;
+        Ok(DocEmbedding { vector, colbert, colbert_scale, pooled_colbert_48d, doc_token_ids })
+    }
+}
+
+/// `embeddingReuseKey`: SHA-256 of the exact text passed to the embedder.
+pub fn reuse_key(content: &str) -> String {
+    crate::chunk::sha256_hex(content.as_bytes())
+}
+
+/// The embedding half of `processFile` for a file's prepared rows.
+pub struct EmbeddedRows {
+    /// Per row; `None` for a reused row, whose record Node leaves with an
+    /// empty vector, empty ColBERT bytes and scale 1 for the caller to fill
+    /// from the stored row before insert.
+    pub embeddings: Vec<Option<DocEmbedding>>,
+    /// `reused`: each reused row's index and key.
+    pub reused: Vec<(usize, String)>,
+}
+
+/// `processFile` from the prepared rows on: a row whose `embeddingReuseKey`
+/// the caller already holds is not embedded; every other row is, in order.
+pub fn embed_rows(
+    embedder: &Embedder,
+    rows: &[crate::chunk::chunker::PreparedRow],
+    reusable_keys: Option<&std::collections::HashSet<String>>,
+) -> Result<EmbeddedRows> {
+    let mut embeddings = Vec::with_capacity(rows.len());
+    let mut reused = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
+        if let Some(keys) = reusable_keys.filter(|k| !k.is_empty()) {
+            let key = reuse_key(&row.content);
+            if keys.contains(&key) {
+                reused.push((idx, key));
+                embeddings.push(None);
+                continue;
+            }
+        }
+        embeddings.push(Some(embedder.embed(&row.content)?));
+    }
+    Ok(EmbeddedRows { embeddings, reused })
+}
+
+/// The embedding columns as JSON; `colbert` as the signed byte values.
+pub fn embedding_json(e: &DocEmbedding) -> Value {
+    json!({
+        "vector": e.vector,
+        "colbert": e.colbert,
+        "colbert_scale": e.colbert_scale,
+        "pooled_colbert_48d": e.pooled_colbert_48d,
+        "doc_token_ids": e.doc_token_ids,
+    })
+}
+
+/// `gmaxd embed --models <dir> --ort-lib <lib> (--texts <json array> | --file <path>...)`:
+/// with `--texts`, 1 JSON line of embedding columns per text; with `--file`,
+/// `processFile` whole: 1 JSON line per file with every row and its columns.
+pub fn run(args: &[(String, String)]) -> Result<()> {
+    use std::io::Write;
+    const USAGE: &str =
+        "usage: gmaxd embed --models <dir> --ort-lib <lib> (--texts <json array of strings> | --file <path>...)";
+    let get = |k: &str| {
+        args.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).ok_or_else(|| anyhow!("--{k} is required\n{USAGE}"))
+    };
+    let files: Vec<&String> = args.iter().filter(|(k, _)| k == "file").map(|(_, v)| v).collect();
+    let texts = args.iter().find(|(k, _)| k == "texts").map(|(_, v)| v.clone());
+    if texts.is_none() == files.is_empty() {
+        anyhow::bail!("{USAGE}");
+    }
+    let embedder = Embedder::new(Path::new(&get("models")?), Path::new(&get("ort-lib")?))?;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    if let Some(texts) = texts {
+        let texts: Vec<String> = serde_json::from_str(&std::fs::read_to_string(texts)?)?;
+        for text in &texts {
+            writeln!(out, "{}", embedding_json(&embedder.embed(text)?))?;
+        }
+        return Ok(());
+    }
+    for path in files {
+        let bytes = std::fs::read(path).map_err(|e| anyhow!("read {path}: {e}"))?;
+        let f = crate::chunk::prepare_file(path, &bytes);
+        if let Some(why) = f.skipped {
+            writeln!(out, "{}", json!({"path": path, "hash": f.hash, "skipped": why}))?;
+            continue;
+        }
+        let embedded = embed_rows(&embedder, &f.rows, None)?;
+        let rows: Vec<Value> = f
+            .rows
+            .iter()
+            .zip(&embedded.embeddings)
+            .map(|(r, e)| {
+                let mut row = crate::chunk::row_json(path, &f.hash, r);
+                if let (Some(obj), Some(Value::Object(cols))) = (row.as_object_mut(), e.as_ref().map(embedding_json)) {
+                    obj.extend(cols);
+                }
+                row
+            })
+            .collect();
+        writeln!(out, "{}", json!({"path": path, "hash": f.hash, "rows": rows}))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::js_round;
+
+    #[test]
+    fn js_round_halves_up() {
+        assert_eq!(js_round(-0.5), 0.0);
+        assert_eq!(js_round(0.5), 1.0);
+        assert_eq!(js_round(-1.5), -1.0);
+        assert_eq!(js_round(126.5), 127.0);
+    }
+}
