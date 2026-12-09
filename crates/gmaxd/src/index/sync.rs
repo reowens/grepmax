@@ -1,0 +1,509 @@
+//! `initialSync` (`src/lib/index/syncer.ts`) in daemon mode, where the caller
+//! hands in the store and the MetaCache: coherence over the cached and stored
+//! paths, the walk with each file through the worker, flushes of 2,000
+//! vectors (or 2,000 deletes or meta entries), stale cleanup and the final
+//! policy pass. A full sync reads no stored rows and keeps none.
+//!
+//! As in Node with full-table maintenance contained
+//! (`fullTableMaintenanceDisabled()`), the compaction every 10 flushes and the
+//! closing `runMaintenance` do nothing, so neither is called.
+//!
+//! Differences from Node, by design of the port:
+//! - Files go through the worker 1 at a time in walk order, after the walk
+//!   (Node walks and embeds `WORKER_THREADS` files at once). Flush points are
+//!   the same as Node's with `GMAX_WORKER_THREADS=1`.
+//! - `refreshMarkdownDocStatus` runs in Node only for an LMDB `MetaCache`
+//!   (`mc instanceof MetaCache`); it is not ported, so a store passed here is
+//!   treated as Node treats any other MetaCache.
+//! - The project registry is not read: there is no stale-generation refusal
+//!   and no migration target (`migrationTarget` answers null for a project
+//!   the registry does not hold as indexed).
+
+use super::coherence::{CURRENT_META_HASH_VERSION, Reconciliation, is_file_cached, reconcile_meta_entry};
+use super::meta_port::{MetaEntry, MetaStore};
+use super::worker::{Worker, WorkerError};
+use crate::walk::node_path::{join, resolve};
+use crate::walk::policy::{FileStatus, ProjectFilePolicy};
+use crate::walk::walker::{WalkState, is_path_protected, walk};
+use crate::write::rows::{Record, RowWrite, write_rows};
+use crate::write::table::{WriteTable, path_starts_with, str_at};
+use anyhow::{Result, anyhow};
+use futures::TryStreamExt;
+use indexmap::{IndexMap, IndexSet};
+use lancedb::query::{ExecutableQuery, QueryBase, Select};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+/// `batchLimit`.
+pub const BATCH_LIMIT: usize = 2000;
+
+pub struct SyncOptions {
+    pub project_root: String,
+    pub reset: bool,
+    /// `embeddingGenerationMark(generation)` written on each entry.
+    pub generation_mark: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct SyncResult {
+    pub processed: usize,
+    pub indexed: usize,
+    pub failed_files: usize,
+    pub cache_hits: usize,
+    pub walked_files: usize,
+    pub flushes: usize,
+    pub stale: usize,
+    pub final_policy_deletes: usize,
+    pub degraded: bool,
+    pub scan_errors: usize,
+}
+
+impl SyncResult {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "processed": self.processed,
+            "indexed": self.indexed,
+            "total": self.processed,
+            "failedFiles": self.failed_files,
+            "cacheHits": self.cache_hits,
+            "walkedFiles": self.walked_files,
+            "flushes": self.flushes,
+            "stale": self.stale,
+            "finalPolicyDeletes": self.final_policy_deletes,
+            "degraded": self.degraded,
+            "scanErrors": self.scan_errors,
+        })
+    }
+}
+
+/// `findGitRoot`.
+pub fn find_git_root(start: &str) -> Option<String> {
+    let mut dir = resolve(start);
+    loop {
+        if std::path::Path::new(&join(&dir, ".git")).exists() {
+            return Some(dir);
+        }
+        let parent = crate::walk::node_path::dirname(&dir);
+        if parent == dir {
+            return None;
+        }
+        dir = parent;
+    }
+}
+
+/// `getDistinctPathsForPrefix`: opens (or creates) the table, as Node's
+/// `ensureTable` does.
+pub async fn distinct_paths_for_prefix(db: &WriteTable, prefix: &str) -> Result<IndexSet<String>> {
+    let table = db.ensure_table().await?;
+    let prefix = if prefix.ends_with('/') { prefix.to_string() } else { format!("{prefix}/") };
+    let mut stream =
+        table.query().select(Select::columns(&["path"])).only_if(path_starts_with(&prefix)).execute().await?;
+    let mut out = IndexSet::new();
+    while let Some(batch) = stream.try_next().await? {
+        let col = batch.column_by_name("path").ok_or_else(|| anyhow!("no path column"))?;
+        for i in 0..batch.num_rows() {
+            if let Some(p) = str_at(col.as_ref(), i) {
+                out.insert(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct Syncer<'a> {
+    db: &'a WriteTable,
+    meta: &'a mut dyn MetaStore,
+    policy: ProjectFilePolicy,
+    state: WalkState,
+    batch: Vec<Record>,
+    pending_meta: IndexMap<String, MetaEntry>,
+    pending_deletes: IndexSet<String>,
+    pending_meta_deletes: IndexSet<String>,
+    seen: IndexSet<String>,
+    unstable: HashSet<String>,
+    flush_error: Option<String>,
+    should_skip_cleanup: bool,
+    result: SyncResult,
+}
+
+impl Syncer<'_> {
+    fn protect(&mut self, protected_path: String, error: String) {
+        if !self.state.protected_paths.contains(&protected_path) {
+            self.state.protected_paths.push(protected_path.clone());
+        }
+        self.state.errors.push((protected_path, error));
+    }
+
+    fn mark_unstable(&mut self, path: &str) {
+        if self.unstable.insert(path.to_string()) {
+            self.result.failed_files += 1;
+        }
+    }
+
+    /// The path's rows and entry go at the next flush.
+    fn queue_delete(&mut self, path: &str) {
+        self.pending_deletes.insert(path.to_string());
+        self.pending_meta.shift_remove(path);
+        self.pending_meta_deletes.insert(path.to_string());
+    }
+
+    /// `flush(force)`. After a failed flush every later one fails unrun, as
+    /// Node's rejected `flushLock` chain does.
+    async fn flush(&mut self, force: bool) -> Result<(), String> {
+        let should = force
+            || self.batch.len() >= BATCH_LIMIT
+            || self.pending_deletes.len() >= BATCH_LIMIT
+            || self.pending_meta.len() >= BATCH_LIMIT
+            || self.pending_meta_deletes.len() >= BATCH_LIMIT;
+        if !should {
+            return Ok(());
+        }
+        if let Some(e) = &self.flush_error {
+            return Err(e.clone());
+        }
+        let records = std::mem::take(&mut self.batch);
+        let meta_entries = std::mem::take(&mut self.pending_meta);
+        let mut deletes: Vec<String> = std::mem::take(&mut self.pending_deletes).into_iter().collect();
+        let meta_deletes: Vec<String> = std::mem::take(&mut self.pending_meta_deletes).into_iter().collect();
+        let mut authoritative = Vec::new();
+        if !meta_deletes.is_empty() {
+            self.policy.invalidate_ignore_cache();
+            for candidate in meta_deletes {
+                match self.policy.classify_file(&candidate) {
+                    FileStatus::Missing | FileStatus::Excluded(_) => {
+                        authoritative.push(candidate);
+                        continue;
+                    }
+                    status => {
+                        if let Some(i) = deletes.iter().position(|d| *d == candidate) {
+                            deletes.remove(i);
+                        }
+                        self.seen.insert(candidate.clone());
+                        self.mark_unstable(&candidate);
+                        if let FileStatus::Error { error, protected_path } = status {
+                            self.protect(protected_path, error);
+                        }
+                    }
+                }
+            }
+        }
+        let written = write_rows(self.db, RowWrite { records, ..Default::default() }, &deletes).await;
+        if let Err(e) = written {
+            let msg = format!("{e:#}");
+            eprintln!("[index] flush error: {msg}");
+            self.flush_error = Some(msg.clone());
+            self.should_skip_cleanup = true;
+            return Err(msg);
+        }
+        for (p, entry) in meta_entries {
+            self.meta.put(&p, entry, true);
+        }
+        for p in authoritative {
+            self.meta.delete(&p);
+        }
+        self.result.flushes += 1;
+        Ok(())
+    }
+
+    /// 1 walked file, the body of `schedule`'s task.
+    #[allow(clippy::too_many_arguments)]
+    async fn file(
+        &mut self,
+        worker: &dyn Worker,
+        resolved_root: &str,
+        abs_path: &str,
+        rel_path: &str,
+        force_reprocess: bool,
+        reprocess: &HashSet<String>,
+        must_rewrite: &HashSet<String>,
+        vector_paths: &IndexSet<String>,
+        mark: Option<&str>,
+    ) {
+        if let Err(err) =
+            self.file_inner(worker, resolved_root, abs_path, force_reprocess, reprocess, must_rewrite, vector_paths, mark).await
+        {
+            match err {
+                WorkerError::NotFound(_) => {
+                    self.queue_delete(abs_path);
+                    self.result.processed += 1;
+                    let _ = self.flush(false).await;
+                }
+                WorkerError::Failed(msg) => {
+                    self.mark_unstable(abs_path);
+                    self.result.processed += 1;
+                    self.seen.insert(abs_path.to_string());
+                    eprintln!("[sync] Failed to process {rel_path}: {msg}");
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn file_inner(
+        &mut self,
+        worker: &dyn Worker,
+        resolved_root: &str,
+        abs_path: &str,
+        force_reprocess: bool,
+        reprocess: &HashSet<String>,
+        must_rewrite: &HashSet<String>,
+        vector_paths: &IndexSet<String>,
+        mark: Option<&str>,
+    ) -> Result<(), WorkerError> {
+        let flushed = |r: Result<(), String>| r.map_err(WorkerError::Failed);
+        let stats = match self.policy.classify_file(abs_path) {
+            FileStatus::Error { error, protected_path } => {
+                self.protect(protected_path, error);
+                self.mark_unstable(abs_path);
+                return Ok(());
+            }
+            FileStatus::Missing => {
+                self.queue_delete(abs_path);
+                self.result.processed += 1;
+                return flushed(self.flush(false).await);
+            }
+            FileStatus::Excluded(_) => return Ok(()),
+            FileStatus::Indexable(stats) => stats,
+        };
+        let cached = self.meta.get(abs_path);
+        let force_path = force_reprocess || reprocess.contains(abs_path);
+        let (mtime, size) = (crate::walk::content::mtime_ms(&stats), stats.len());
+        if !force_path && is_file_cached(cached.as_ref(), mtime, size) {
+            self.result.cache_hits += 1;
+            self.result.processed += 1;
+            self.seen.insert(abs_path.to_string());
+            return Ok(());
+        }
+        let result = worker.process_file(abs_path, resolved_root, None)?;
+        match self.policy.classify_file(abs_path) {
+            FileStatus::Error { error, protected_path } => {
+                self.protect(protected_path, error);
+                self.mark_unstable(abs_path);
+                self.seen.insert(abs_path.to_string());
+                return Ok(());
+            }
+            FileStatus::Excluded(_) | FileStatus::Missing => {
+                self.queue_delete(abs_path);
+                self.result.processed += 1;
+                self.seen.insert(abs_path.to_string());
+                return flushed(self.flush(false).await);
+            }
+            FileStatus::Indexable(current) => {
+                if crate::walk::content::mtime_ms(&current) != result.mtime_ms || current.len() != result.size {
+                    return Err(WorkerError::Failed("File changed while it was being indexed".into()));
+                }
+            }
+        }
+        let has_vectors = !result.records.is_empty();
+        let entry = MetaEntry {
+            hash: result.hash.clone(),
+            mtime_ms: result.mtime_ms,
+            size: result.size,
+            hash_version: Some(CURRENT_META_HASH_VERSION),
+            has_vectors: Some(has_vectors),
+            doc_status_refresh: None,
+            generation: mark.map(str::to_string),
+        };
+        if result.should_delete {
+            self.pending_deletes.insert(abs_path.to_string());
+            self.pending_meta.insert(abs_path.to_string(), entry);
+            self.pending_meta_deletes.shift_remove(abs_path);
+            let r = self.flush(false).await;
+            flushed(r)?;
+            self.result.processed += 1;
+            self.seen.insert(abs_path.to_string());
+            return Ok(());
+        }
+        if !force_reprocess
+            && !must_rewrite.contains(abs_path)
+            && cached.as_ref().is_some_and(|c| c.hash == result.hash)
+            && vector_paths.contains(abs_path) == has_vectors
+        {
+            self.meta.put(abs_path, entry, false);
+            self.result.processed += 1;
+            self.seen.insert(abs_path.to_string());
+            return Ok(());
+        }
+        self.pending_deletes.insert(abs_path.to_string());
+        self.pending_meta_deletes.shift_remove(abs_path);
+        if has_vectors {
+            self.batch.extend(result.records);
+            self.result.indexed += 1;
+        }
+        self.pending_meta.insert(abs_path.to_string(), entry);
+        self.seen.insert(abs_path.to_string());
+        self.result.processed += 1;
+        flushed(self.flush(false).await)
+    }
+
+    /// Classify `candidates` in slices of 50 with a fresh ignore cache each;
+    /// answers the missing or excluded ones of each slice through `slice_done`.
+    fn classify_slice(&mut self, slice: &[String], final_pass: bool) -> Vec<String> {
+        self.policy.invalidate_ignore_cache();
+        let mut authoritative = Vec::new();
+        for candidate in slice {
+            match self.policy.classify_file(candidate) {
+                FileStatus::Missing | FileStatus::Excluded(_) => authoritative.push(candidate.clone()),
+                FileStatus::Error { error, protected_path } => {
+                    self.protect(protected_path, error);
+                    if final_pass {
+                        self.mark_unstable(candidate);
+                    }
+                }
+                FileStatus::Indexable(stat) => {
+                    if !final_pass {
+                        self.mark_unstable(candidate);
+                    } else {
+                        let cached = self.meta.get(candidate);
+                        let current = cached.is_some_and(|c| {
+                            c.mtime_ms == crate::walk::content::mtime_ms(&stat) && c.size == stat.len()
+                        });
+                        if !current {
+                            self.mark_unstable(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        authoritative
+    }
+}
+
+/// `initialSync` with the store, the MetaCache and the worker supplied.
+pub async fn initial_sync(
+    db: &WriteTable,
+    meta: &mut dyn MetaStore,
+    worker: &dyn Worker,
+    options: &SyncOptions,
+) -> Result<SyncResult> {
+    let resolved_root = resolve(&options.project_root);
+    let root_prefix = if resolved_root.ends_with('/') { resolved_root.clone() } else { format!("{resolved_root}/") };
+    // findProjectRoot with no registered project: the nearest .git, else the root.
+    let walk_root = find_git_root(&resolved_root).unwrap_or_else(|| resolved_root.clone());
+    let mark = options.generation_mark.as_deref();
+    eprintln!("[index] Root: {resolved_root}");
+    let policy = ProjectFilePolicy::with_options(&resolved_root, &["**/.git/**", "**/.gmax/**"], None);
+
+    let project_keys = meta.keys_with_prefix(&root_prefix);
+    eprintln!("[index] Cached files: {}", project_keys.len());
+    let vector_paths = distinct_paths_for_prefix(db, &root_prefix).await?;
+    let mut reprocess: HashSet<String> = HashSet::new();
+    let mut must_rewrite: HashSet<String> = HashSet::new();
+    let mut stamped = 0usize;
+    for key in &project_keys {
+        match reconcile_meta_entry(key, meta.get(key).as_ref(), vector_paths.contains(key), None) {
+            Reconciliation::Stamp(entry) => {
+                meta.put(key, entry, false);
+                stamped += 1;
+            }
+            Reconciliation::Reprocess { must_rewrite_vectors } => {
+                reprocess.insert(key.clone());
+                if must_rewrite_vectors {
+                    must_rewrite.insert(key.clone());
+                }
+            }
+            Reconciliation::Current => {}
+        }
+    }
+    let key_set: HashSet<&String> = project_keys.iter().collect();
+    for p in &vector_paths {
+        if !key_set.contains(p) {
+            reprocess.insert(p.clone());
+            must_rewrite.insert(p.clone());
+        }
+    }
+    if !project_keys.is_empty() || !vector_paths.is_empty() {
+        eprintln!(
+            "[index] Coherence: {} vector files / {} cached; {stamped} metadata stamps, {} paths to reconcile",
+            vector_paths.len(),
+            project_keys.len(),
+            reprocess.len()
+        );
+    }
+    let force_reprocess = options.reset;
+    let cached_paths = meta.keys_with_prefix(&root_prefix);
+
+    let mut s = Syncer {
+        db,
+        meta,
+        policy,
+        state: WalkState::default(),
+        batch: Vec::new(),
+        pending_meta: IndexMap::new(),
+        pending_deletes: IndexSet::new(),
+        pending_meta_deletes: IndexSet::new(),
+        seen: IndexSet::new(),
+        unstable: HashSet::new(),
+        flush_error: None,
+        should_skip_cleanup: false,
+        result: SyncResult::default(),
+    };
+    let mut walked = Vec::new();
+    walk(&walk_root, &s.policy, &mut s.state, &mut |rel| {
+        walked.push(rel);
+        true
+    });
+    s.result.walked_files = walked.len();
+    for rel in &walked {
+        let abs = join(&walk_root, rel);
+        s.file(worker, &resolved_root, &abs, rel, force_reprocess, &reprocess, &must_rewrite, &vector_paths, mark).await;
+    }
+    eprintln!("[index] Walk: {} files", s.result.walked_files);
+    eprintln!(
+        "[index] Embed: {} new, {} cached, {} failed",
+        s.result.indexed, s.result.cache_hits, s.result.failed_files
+    );
+    let _ = s.flush(true).await;
+    if let Some(e) = &s.flush_error {
+        return Err(anyhow!("{e}"));
+    }
+
+    // Stale cleanup over both stores.
+    let mut stale_source: IndexSet<String> = cached_paths.into_iter().collect();
+    stale_source.extend(vector_paths.iter().cloned());
+    let candidates: Vec<String> = stale_source
+        .iter()
+        .filter(|p| !s.seen.contains(*p) && !is_path_protected(p, &s.state))
+        .cloned()
+        .collect();
+    let mut stale: Vec<String> = Vec::new();
+    for slice in candidates.chunks(50) {
+        let authoritative = s.classify_slice(slice, false);
+        if !authoritative.is_empty() && !s.should_skip_cleanup {
+            db.delete_paths(&authoritative).await?;
+            for c in &authoritative {
+                s.meta.delete(c);
+            }
+        }
+        stale.extend(authoritative);
+    }
+    if !stale.is_empty() {
+        eprintln!("[index] Stale cleanup: {} paths", stale.len());
+    }
+
+    // The final policy pass.
+    let stale_set: HashSet<&String> = stale.iter().collect();
+    let mut final_source = stale_source.clone();
+    final_source.extend(s.seen.iter().cloned());
+    let final_candidates: Vec<String> = final_source
+        .into_iter()
+        .filter(|p| !stale_set.contains(p) && !is_path_protected(p, &s.state))
+        .collect();
+    let mut final_deletes = 0usize;
+    for slice in final_candidates.chunks(50) {
+        let authoritative = s.classify_slice(slice, true);
+        if !authoritative.is_empty() {
+            db.delete_paths(&authoritative).await?;
+            for c in &authoritative {
+                s.meta.delete(c);
+            }
+        }
+        final_deletes += authoritative.len();
+    }
+
+    s.result.stale = stale.len();
+    s.result.final_policy_deletes = final_deletes;
+    s.result.scan_errors = s.state.errors.len();
+    s.result.degraded = !s.state.root_complete || !s.state.errors.is_empty() || s.result.failed_files > 0;
+    Ok(s.result)
+}

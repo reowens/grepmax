@@ -1,0 +1,110 @@
+//! The worker's `processFile` (`WorkerOrchestrator.processFile` in
+//! `src/lib/workers/orchestrator.ts`) as both indexing paths call it: a stable
+//! read contained in the project, the content hash, the non-indexable, empty,
+//! binary and machine-generated skips (`shouldDelete`), chunking, then
+//! embedding every row whose reuse key the caller does not already hold.
+//!
+//! [`Worker`] is the step; [`EmbedWorker`] runs it in process with the
+//! embedder's models, and the unit tests put a stand-in behind it.
+
+use crate::chunk::prepare_file;
+use crate::embed::{Embedder, embed_rows};
+use crate::walk::content::{SnapshotError, read_file_snapshot};
+use crate::walk::patterns::is_indexable_file;
+use crate::write::rows::{Record, prepare_records};
+use std::collections::HashSet;
+
+/// `ProcessFileResult`.
+#[derive(Debug)]
+pub struct FileResult {
+    pub hash: String,
+    pub mtime_ms: f64,
+    pub size: u64,
+    pub should_delete: bool,
+    /// `vectors`, each with a fresh id; a reused row's embedding is empty
+    /// until the caller fills it from the stored row.
+    pub records: Vec<Record>,
+    /// `reused`: each reused row's index and key.
+    pub reused: Vec<(usize, String)>,
+}
+
+/// How a failed `processFile` reaches its caller: a missing file (ENOENT) is
+/// a delete to both callers, anything else a failure.
+#[derive(Debug)]
+pub enum WorkerError {
+    NotFound(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for WorkerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WorkerError::NotFound(m) | WorkerError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<SnapshotError> for WorkerError {
+    fn from(e: SnapshotError) -> Self {
+        match e {
+            SnapshotError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => WorkerError::NotFound(e.to_string()),
+            other => WorkerError::Failed(other.to_string()),
+        }
+    }
+}
+
+pub fn snapshot_mtime_ms(mtime: (i64, i64)) -> f64 {
+    mtime.0 as f64 * 1000.0 + mtime.1 as f64 / 1e6
+}
+
+pub trait Worker {
+    /// `processFile({ path, absolutePath, projectRoot, reusableKeys })`.
+    fn process_file(
+        &self,
+        abs_path: &str,
+        project_root: &str,
+        reusable_keys: Option<&HashSet<String>>,
+    ) -> Result<FileResult, WorkerError>;
+}
+
+/// The read and the skips; `None` rows mean `shouldDelete`.
+pub fn read_and_chunk(
+    abs_path: &str,
+    project_root: &str,
+) -> Result<(String, f64, u64, Option<Vec<crate::chunk::chunker::PreparedRow>>), WorkerError> {
+    let snapshot = read_file_snapshot(abs_path, Some(project_root))?;
+    let mtime_ms = snapshot_mtime_ms(snapshot.mtime);
+    if !is_indexable_file(abs_path, snapshot.size) {
+        let hash = crate::chunk::sha256_hex(&snapshot.buffer);
+        return Ok((hash, mtime_ms, snapshot.size, None));
+    }
+    let f = prepare_file(abs_path, &snapshot.buffer);
+    let rows = if f.skipped.is_some() { None } else { Some(f.rows) };
+    Ok((f.hash, mtime_ms, snapshot.size, rows))
+}
+
+pub struct EmbedWorker {
+    pub embedder: Embedder,
+}
+
+impl Worker for EmbedWorker {
+    fn process_file(
+        &self,
+        abs_path: &str,
+        project_root: &str,
+        reusable_keys: Option<&HashSet<String>>,
+    ) -> Result<FileResult, WorkerError> {
+        let (hash, mtime_ms, size, rows) = read_and_chunk(abs_path, project_root)?;
+        let Some(rows) = rows else {
+            return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: Vec::new(), reused: Vec::new() });
+        };
+        let embedded = embed_rows(&self.embedder, &rows, reusable_keys).map_err(|e| WorkerError::Failed(format!("{e:#}")))?;
+        let mut records = prepare_records(abs_path, &hash, rows);
+        for (r, e) in records.iter_mut().zip(embedded.embeddings) {
+            if let Some(e) = e {
+                r.embedding = e.into();
+            }
+        }
+        Ok(FileResult { hash, mtime_ms, size, should_delete: false, records, reused: embedded.reused })
+    }
+}
