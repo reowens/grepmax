@@ -96,16 +96,21 @@ fn safety_stop_reason(shared: &Path) -> Option<String> {
 /// root's safety stop, then `autostartDisabledReason()` other than
 /// `"profile"`: `GMAX_NO_AUTOSTART=1`, or an `autostart-disabled` marker in
 /// the global or shared root that is there or cannot be checked.
-fn store_mutation_denied_reason() -> Option<String> {
+pub(crate) fn store_mutation_denied_reason() -> Option<String> {
     let (shared, global) = gmax_roots();
-    if let Some(reason) = safety_stop_reason(&shared) {
+    store_mutation_denied_reason_in(&shared, &global)
+}
+
+/// [`store_mutation_denied_reason`] for explicit shared and global roots.
+pub(crate) fn store_mutation_denied_reason_in(shared: &Path, global: &Path) -> Option<String> {
+    if let Some(reason) = safety_stop_reason(shared) {
         return Some(format!("host safety stop: {reason}"));
     }
     let quarantined = "store mutations are quarantined while daemon autostart is disabled".to_string();
     if std::env::var("GMAX_NO_AUTOSTART").as_deref() == Ok("1") {
         return Some(quarantined);
     }
-    for root in [&global, &shared] {
+    for root in [global, shared] {
         match std::fs::symlink_metadata(root.join("autostart-disabled")) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             _ => return Some(quarantined),
