@@ -12,7 +12,10 @@
 // --per-commit N takes at most N files from 1 commit, so a sweep commit does not fill the sample.
 // --hunks applies each file's diff 1 hunk at a time and replays each step as its own edit: a commit
 // bundles many saves, and the indexer sees each save.
+// --emit <file> also writes each replayed edit as a JSON line (repo-relative path, commit, and the file's
+// bytes before and after as base64), so a store write can replay the same edits (crates/gmaxd/check/write/).
 import { execFileSync } from "node:child_process";
+import { appendFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { type ChunkWithContext, TreeSitterChunker } from "../src/lib/index/chunker";
 import { embeddingReuseKey } from "../src/lib/index/embedding-reuse";
@@ -38,7 +41,10 @@ const flagValue = (name: string) => {
   const i = argv.indexOf(name);
   return i >= 0 ? argv[i + 1] : undefined;
 };
-const positional = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--per-commit");
+const positional = argv.filter(
+  (a, i) => !a.startsWith("--") && argv[i - 1] !== "--per-commit" && argv[i - 1] !== "--emit",
+);
+const emitPath = flagValue("--emit");
 const [repoArg, countArg, revArg = "HEAD"] = positional;
 const useBuild = argv.includes("--build");
 const useHunks = argv.includes("--hunks");
@@ -126,7 +132,7 @@ function ownText(chunk: ChunkWithContext) {
   return JSON.stringify([chunk.context, chunk.content, chunk.docstring ?? ""]);
 }
 
-type Prepared = { chunks: ChunkWithContext[]; rows: PreparedChunk[] };
+type Prepared = { chunks: ChunkWithContext[]; rows: PreparedChunk[]; buffer: Buffer };
 
 async function main() {
   const chunker = new TreeSitterChunker();
@@ -174,7 +180,7 @@ async function main() {
       chunks,
       skeleton.success ? skeleton.skeleton : undefined,
     );
-    return { chunks, rows };
+    return { chunks, rows, buffer };
   }
 
   const multiset = (keys: string[]) => {
@@ -258,8 +264,19 @@ async function main() {
     }
   }
 
+  if (emitPath) writeFileSync(emitPath, "");
   for await (const { edit, before, after } of replayed()) {
     if (files.length >= wanted) break;
+    if (emitPath)
+      appendFileSync(
+        emitPath,
+        `${JSON.stringify({
+          commit: edit.commit,
+          file: edit.file,
+          before: before.buffer.toString("base64"),
+          after: after.buffer.toString("base64"),
+        })}\n`,
+      );
     const ext = path.extname(edit.file).toLowerCase() || path.basename(edit.file);
     const cause = causeOf(ext);
 

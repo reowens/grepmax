@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 anyhow = "1"
 arrow-array = "59.2"
+# R6-2d1 writes: list offsets and null masks for the insert and patch batches.
+arrow-buffer = "59.2"
 arrow-schema = "59.2"
 # chrono and sha1_smol are already in the lock through lance: PageRank reads
 # Node's cache, named by a SHA-1 prefix and stamped with `computedAt`.
