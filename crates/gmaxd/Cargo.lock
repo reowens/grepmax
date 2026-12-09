@@ -2084,6 +2084,7 @@ dependencies = [
  "arrow-schema",
  "fancy-regex",
  "futures",
+ "indexmap 2.14.2",
  "lance",
  "lance-io",
  "lancedb",

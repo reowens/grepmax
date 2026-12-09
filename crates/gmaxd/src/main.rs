@@ -6,13 +6,15 @@
 
 mod encode;
 mod gate;
+mod paths;
 mod rank;
 mod search;
 mod store;
+mod verbs;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -151,29 +153,9 @@ fn js_string(v: Option<&Value>) -> String {
     }
 }
 
-/// `path.resolve(root, input)` with a containment check (lexical: symlinks
-/// are not canonicalized as `resolveContainedPath` does for existing paths).
+/// `resolveContainedPath(root, input)` as the search case calls it.
 fn resolve_contained(root: &str, input: &str) -> Result<String> {
-    if input.contains('\0') {
-        bail!("Path is outside project root: {input}");
-    }
-    let joined = if Path::new(input).is_absolute() { PathBuf::from(input) } else { Path::new(root).join(input) };
-    let mut out = PathBuf::from("/");
-    for c in joined.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::Normal(p) => out.push(p),
-            _ => {}
-        }
-    }
-    let resolved = out.to_string_lossy().to_string();
-    let root_norm = root.trim_end_matches('/');
-    if resolved != root_norm && !resolved.starts_with(&format!("{root_norm}/")) {
-        bail!("Path is outside project root: {input}");
-    }
-    Ok(resolved)
+    Ok(paths::contained(root, input)?)
 }
 
 fn valid_max_per_file(v: Option<&Value>) -> Result<Option<usize>, ()> {
@@ -206,7 +188,13 @@ async fn handle_command(server: &Server, cmd: &Map<String, Value>) -> Value {
             Ok(v) => v,
             Err(e) => json!({"ok": false, "error": e.to_string()}),
         },
-        Some(other) => json!({"ok": false, "error": format!("unknown command: {other}")}),
+        Some(other) => {
+            let ctx = verbs::Ctx { store: &server.store, roots: &server.roots };
+            match verbs::dispatch(&ctx, other, cmd).await {
+                Some(v) => v,
+                None => json!({"ok": false, "error": format!("unknown command: {other}")}),
+            }
+        }
         None => json!({"ok": false, "error": "unknown command: undefined"}),
     }
 }
