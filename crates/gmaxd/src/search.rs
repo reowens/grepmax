@@ -722,14 +722,8 @@ pub async fn search(
     if let Some(w) = &where_clause {
         vq = vq.only_if(w);
     }
-    let tv = std::time::Instant::now();
-    let vector_results = rows(&collect(&vq).await?);
-    timings.vector_ms = tv.elapsed().as_millis();
-
-    let mut fts_results: Vec<Cand> = Vec::new();
     let mut fts_available = store.fts_available;
-    let mut fts_failed = false;
-    if fts_available {
+    let fq = fts_available.then(|| {
         let mut fq = store
             .table
             .query()
@@ -740,18 +734,46 @@ pub async fn search(
         if let Some(w) = &where_clause {
             fq = fq.only_if(w);
         }
-        let tf = std::time::Instant::now();
-        match collect(&fq).await {
-            Ok(b) => {
-                fts_results = rows(&b);
-                fts_results.sort_by(|a, b| {
-                    b.stage_score
-                        .unwrap_or(0.0)
-                        .partial_cmp(&a.stage_score.unwrap_or(0.0))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| by_key(a.id.as_deref().unwrap_or(""), b.id.as_deref().unwrap_or("")))
-                });
-                timings.fts_ms = tf.elapsed().as_millis();
+        fq
+    });
+    let vector_stage = async move {
+        let t = std::time::Instant::now();
+        let r = collect(&vq).await.map(|b| rows(&b));
+        (r, t.elapsed().as_millis())
+    };
+    let fts_stage = fq.map(|fq| async move {
+        let t = std::time::Instant::now();
+        let r = collect(&fq).await.map(|b| {
+            let mut v = rows(&b);
+            v.sort_by(|a, b| {
+                b.stage_score
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.stage_score.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| by_key(a.id.as_deref().unwrap_or(""), b.id.as_deref().unwrap_or("")))
+            });
+            v
+        });
+        (r, t.elapsed().as_millis())
+    });
+    // Node runs the vector search, then the full-text search; they are
+    // independent reads, so both run at once and their answers are the same.
+    let vector_task = tokio::spawn(vector_stage);
+    let fts_task = fts_stage.map(tokio::spawn);
+    let vector_out = vector_task.await?;
+    let fts_out = match fts_task {
+        Some(h) => Some(h.await?),
+        None => None,
+    };
+    let vector_results = vector_out.0?;
+    timings.vector_ms = vector_out.1;
+    let mut fts_results: Vec<Cand> = Vec::new();
+    let mut fts_failed = false;
+    if let Some((r, ms)) = fts_out {
+        match r {
+            Ok(v) => {
+                fts_results = v;
+                timings.fts_ms = ms;
             }
             Err(_) => {
                 fts_failed = true;
