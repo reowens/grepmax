@@ -6,6 +6,7 @@
 
 use super::cleanup::{index_text, open, tag_versions};
 use super::host::{self, MIB, now_ms};
+use crate::lease::{ExclusiveCheck, StoreLease};
 use anyhow::{Context, Result, bail, ensure};
 use arrow_array::{Array, LargeStringArray, StringArray};
 use futures::TryStreamExt;
@@ -374,13 +375,14 @@ async fn run_native(
     store: &Path,
     expected: u64,
     run: bool,
+    owner: &ExclusiveCheck,
     admit: impl FnOnce() -> Result<()>,
 ) -> Result<Value> {
     ensure!(
         root.is_absolute() && root.is_dir() && root.file_name().is_some_and(|n| n == "chunks.lance") && host::realpath(root)? == root,
         "table"
     );
-    host::assert_no_store_owners(store)?;
+    owner.verify(store)?;
     let before_files = host::inventory(root)?;
     let mut ds = open(root, None).await?;
     ensure!(ds.version().version == expected && ds.latest_version_id().await? == expected, "version");
@@ -395,7 +397,7 @@ async fn run_native(
     let fp = fingerprint(&plan.fragments, &before_indices, &schema, &tags);
     ensure!(host::available_disk_bytes(root).is_some_and(|f| f >= MAX_GROWTH + DISK_MARGIN), "disk");
     admit()?;
-    ensure!(host::assert_no_store_owners(store).is_ok() && ds.latest_version_id().await? == expected, "ownership-or-version");
+    ensure!(owner.verify(store).is_ok() && ds.latest_version_id().await? == expected, "ownership-or-version");
     let started = Instant::now();
     let batch_rows = plan.report["batchRows"].as_u64().unwrap_or(0);
     let unindexed = plan.report["unindexedRows"].as_u64().unwrap_or(0);
@@ -403,12 +405,14 @@ async fn run_native(
     if changed {
         let head = open(root, None).await?;
         let store_owned = store.to_path_buf();
+        let owner_owned = owner.clone();
         let verify = move || {
             let head = head.clone();
             let store = store_owned.clone();
+            let owner = owner_owned.clone();
             Box::pin(async move {
                 ensure!(
-                    host::assert_no_store_owners(&store).is_ok() && head.latest_version_id().await? == expected,
+                    owner.verify(&store).is_ok() && head.latest_version_id().await? == expected,
                     "ownership-or-version"
                 );
                 Ok(())
@@ -445,7 +449,7 @@ async fn run_native(
                         && added[0].fragment_bitmap.as_ref().map(|b| b.iter().collect::<BTreeSet<_>>()) == Some(plan.batch.iter().copied().collect())))
                 && index_config(&after, root).await?.0 == details,
         ),
-        ("owner", host::assert_no_store_owners(store).is_ok()),
+        ("owner", owner.verify(store).is_ok()),
     ];
     for (name, passed) in checks {
         ensure!(passed, "verification-{name}");
@@ -475,11 +479,15 @@ async fn run_native(
 
 /// `runFtsRefresh` with the receipt; the parent's periodic check runs at
 /// admission and again after the native step.
-async fn run_refresh(table: &Path, request: &Request) -> Result<Value> {
+async fn run_refresh(table: &Path, request: &Request, lease: &StoreLease) -> Result<Value> {
     let store = table.parent().context("store")?.to_path_buf();
     let expected = request.expected_version.filter(|v| *v >= 1).context("FTS refresh requires a positive --expected-version")?;
     check(&store, None, false)?;
     let initial_swap = host::memory()?.1;
+    // `withExclusiveUse` verifies before the work and after it; a failed
+    // check after the work leaves the attempt uncertain, as Node's catch does.
+    let owner = lease.check();
+    owner.verify(&store)?;
     let previous = read_state(&store)?;
     if request.run && previous.as_ref().is_some_and(|p| p["outcome"] == "uncertain") {
         let id = previous.as_ref().unwrap()["attemptId"].as_str().unwrap_or("").to_string();
@@ -512,13 +520,14 @@ async fn run_refresh(table: &Path, request: &Request) -> Result<Value> {
         }
         Ok(())
     };
-    let outcome = tokio::time::timeout(Duration::from_millis(MAX_MS), run_native(table, &store, expected, request.run, admit))
+    let outcome = tokio::time::timeout(Duration::from_millis(MAX_MS), run_native(table, &store, expected, request.run, &owner, admit))
         .await
         .unwrap_or_else(|_| Err(anyhow::anyhow!("FTS refresh timed out")))
         .and_then(|r| {
             check(&store, Some(initial_swap), true)?;
             ensure!(table_bytes(table)?.saturating_sub(before_bytes) <= MAX_GROWTH, "FTS refresh sampled disk growth exceeded limit");
             ensure!(valid_result(&r, expected, request.run), "Invalid FTS result; completion is uncertain");
+            owner.verify(&store)?;
             Ok(r)
         });
     let attempt = attempt.into_inner();
@@ -555,8 +564,11 @@ pub async fn refresh(store_dir: &Path, request: Request) -> Result<Value> {
     ensure!(request.expected_version.is_some_and(|v| v >= 1), "FTS refresh requires a positive --expected-version");
     ensure!(!(request.run && request.check), "Choose either --check or --run");
     check(&store, None, false)?;
-    host::assert_no_store_owners(&store)?;
-    let result = run_refresh(&table, &request).await?;
+    // Taken before any setup so a live daemon refuses promptly.
+    let mut lease = host::take_exclusive_lease(&store, 1000, "explicit-fts-refresh")?;
+    let result = run_refresh(&table, &request, &lease).await;
+    lease.release()?;
+    let result = result?;
     Ok(json!({
         "outcome": result["outcome"],
         "table": table,
