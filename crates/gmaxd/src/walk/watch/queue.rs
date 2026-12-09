@@ -10,15 +10,22 @@
 //! Node runs a batch as a promise while events keep arriving; here a batch
 //! runs to its end inside [`Queue::run_batch`], which calls `drain` after each
 //! file and before the end-of-batch rechecks, the points where Node's event
-//! loop would have delivered them. Files run 1 at a time. The watchdog, the
-//! pause grace and the remote-embedding gate are not part of this queue.
+//! loop would have delivered them. Files run 1 at a time. The pause, the
+//! watchdog and the maintenance grace live in a shared [`BatchControl`], so a
+//! pause from another thread and a long step checking between chunks see the
+//! same abort reason. Each file's step runs under `catch_unwind`: a panic
+//! fails that file as a throw from Node's `processOne` does. A remote
+//! background-embedding route starts no batch (gmaxd has no remote worker).
 
 use super::super::node_path::{basename, dirname};
 use super::super::patterns::is_indexable_file;
 use super::super::policy::ProjectFilePolicy;
 use indexmap::{IndexMap, IndexSet};
+use super::control::{AbortReason, BatchControl, Clock};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub const DEBOUNCE_MS: u64 = 2000;
 pub const MAX_RETRIES: u32 = 5;
@@ -129,6 +136,10 @@ pub enum FileOutcome<M> {
     Unchanged,
     /// A new meta entry; `replace` also deletes the path's old rows.
     Updated { meta: M, replace: bool, reindexed: bool },
+    /// The step threw (or panicked, or stopped on the batch's abort): the
+    /// `catch` of `processOne`. Aborted, the file is deferred with the
+    /// cancellation reason; otherwise it is retried.
+    Failed(String),
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +158,20 @@ pub trait FileProcessor {
         false
     }
     fn process_one(&mut self, path: &str, event: FileEvent, force_reprocess: bool, disk_critical: bool) -> FileOutcome<Self::Meta>;
+    /// What the queue calls: `process_one` with the batch's control, which a
+    /// step that takes long checks between chunks ([`BatchControl::aborted`])
+    /// and answers [`FileOutcome::Failed`] when it stops.
+    fn process_one_controlled(
+        &mut self,
+        path: &str,
+        event: FileEvent,
+        force_reprocess: bool,
+        disk_critical: bool,
+        control: &BatchControl,
+    ) -> FileOutcome<Self::Meta> {
+        let _ = control;
+        self.process_one(path, event, force_reprocess, disk_critical)
+    }
     fn recheck(&mut self, path: &str) -> Recheck;
     /// `writeRows` with these deletes, then the meta puts and deletes.
     fn write(
@@ -241,7 +266,11 @@ pub struct Queue {
     active_batch: bool,
     processing: bool,
     closed: bool,
-    pause_reason: Option<&'static str>,
+    control: Arc<BatchControl>,
+    batch_timeout_ms: u64,
+    abort_logged: bool,
+    /// `None` when a batch may start; see [`super::control::background_embedding_refusal`].
+    route_check: Box<dyn Fn() -> Option<String>>,
     backend_failures: u32,
     backend_retry_at: u64,
     policy_changed_during_batch: bool,
@@ -251,7 +280,18 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// A queue on `clock`; the watchdog and the grace read the system clock.
+    /// [`Queue::with_clock`] gives both one clock.
     pub fn new(policy: Rc<ProjectFilePolicy>, clock: Rc<dyn Fn() -> u64>, concurrency: usize) -> Self {
+        Self::build(policy, clock, BatchControl::new(super::control::system_clock()), concurrency)
+    }
+
+    pub fn with_clock(policy: Rc<ProjectFilePolicy>, clock: Clock, concurrency: usize) -> Self {
+        let c = clock.clone();
+        Self::build(policy, Rc::new(move || c()), BatchControl::new(clock), concurrency)
+    }
+
+    fn build(policy: Rc<ProjectFilePolicy>, clock: Rc<dyn Fn() -> u64>, control: Arc<BatchControl>, concurrency: usize) -> Self {
         let tag = format!("watch:{}", basename(&policy.project_root));
         Queue {
             policy,
@@ -272,7 +312,10 @@ impl Queue {
             active_batch: false,
             processing: false,
             closed: false,
-            pause_reason: None,
+            control,
+            batch_timeout_ms: super::control::batch_timeout_ms(),
+            abort_logged: false,
+            route_check: Box::new(|| super::control::background_embedding_refusal(&crate::pagerank::global_root())),
             backend_failures: 0,
             backend_retry_at: 0,
             policy_changed_during_batch: false,
@@ -295,20 +338,67 @@ impl Queue {
         self.debounce_due
     }
 
+    /// The shared pause and abort state: another thread pauses through it
+    /// ([`BatchControl::pause`]), and a step checks it between chunks.
+    pub fn control(&self) -> Arc<BatchControl> {
+        self.control.clone()
+    }
+
+    pub fn batch_timeout_ms(&self) -> u64 {
+        self.batch_timeout_ms
+    }
+
+    /// Replaces the background-embedding route check (tests).
+    pub fn set_route_check(&mut self, check: Box<dyn Fn() -> Option<String>>) {
+        self.route_check = check;
+    }
+
     pub fn close(&mut self) {
         self.closed = true;
         self.debounce_due = None;
+        if self.control.batch_active() {
+            self.control.abort_with(AbortReason::Cancelled);
+        }
     }
 
     /// `pause(0)`: stop starting batches; events keep queuing.
     pub fn pause(&mut self) {
-        self.pause_reason = Some("watcher-paused");
+        self.pause_for(0);
+    }
+
+    /// `pause(graceMs)`: a grace lets the file in flight finish within it.
+    pub fn pause_for(&mut self, grace_ms: u64) {
+        self.control.pause(grace_ms);
     }
 
     pub fn resume(&mut self) {
-        if self.pause_reason.take().is_some() {
+        if self.control.clear_pause() {
             self.schedule_pending_batch(DEBOUNCE_MS);
         }
+    }
+
+    fn paused(&self) -> bool {
+        self.control.pause_reason().is_some()
+    }
+
+    /// The batch's abort reason, logged the first time it is seen, as Node's
+    /// timers log when they fire.
+    fn observe_abort(&mut self) -> Option<AbortReason> {
+        let reason = self.control.aborted()?;
+        if !self.abort_logged {
+            self.abort_logged = true;
+            match reason {
+                AbortReason::WatchdogExpired => {
+                    self.log(format!("Batch made no progress for {}ms, aborting", self.batch_timeout_ms))
+                }
+                AbortReason::GraceExpired => self.log(format!(
+                    "Maintenance grace expired after {}ms; cancelling watcher work",
+                    self.control.grace_ms()
+                )),
+                AbortReason::Cancelled => {}
+            }
+        }
+        Some(reason)
     }
 
     /// `handleFileEvent`.
@@ -434,7 +524,7 @@ impl Queue {
 
     /// `scheduleBatch`.
     fn schedule_batch(&mut self, delay_ms: u64) {
-        if self.closed || self.pause_reason.is_some() {
+        if self.closed || self.paused() {
             return;
         }
         if !self.active_batch && self.debounce_due.is_none() {
@@ -445,7 +535,12 @@ impl Queue {
 
     /// `schedulePendingBatch`.
     fn schedule_pending_batch(&mut self, default_delay_ms: u64) {
-        if self.closed || self.pause_reason.is_some() {
+        // Keep pending events; never spin or silently run document models locally.
+        if (self.route_check)().is_some() {
+            self.debounce_due = None;
+            return;
+        }
+        if self.closed || self.paused() {
             return;
         }
         let now = self.now();
@@ -466,7 +561,11 @@ impl Queue {
     /// ran, if one did.
     pub fn fire<P: FileProcessor>(&mut self, proc: &mut P, drain: &mut dyn FnMut(&mut Queue, &P)) -> Option<BatchReport> {
         self.debounce_due = None;
-        if self.active_batch || self.pause_reason.is_some() {
+        if self.active_batch || self.paused() {
+            return None;
+        }
+        // A timer set before the route turned remote starts nothing either.
+        if (self.route_check)().is_some() {
             return None;
         }
         self.active_batch = true;
@@ -513,7 +612,7 @@ impl Queue {
 
     /// `processBatch`.
     fn process_batch<P: FileProcessor>(&mut self, proc: &mut P, drain: &mut dyn FnMut(&mut Queue, &P)) -> Option<BatchReport> {
-        if self.closed || self.pause_reason.is_some() || self.processing || self.pending.is_empty() {
+        if self.closed || self.paused() || self.processing || self.pending.is_empty() {
             return None;
         }
         let disk_critical = proc.disk_pressure_critical();
@@ -562,6 +661,8 @@ impl Queue {
             return None;
         }
         self.processing = true;
+        self.abort_logged = false;
+        self.control.begin_batch(self.batch_timeout_ms);
         self.active_work = batch_work.clone();
         if kind == WorkKind::Live {
             self.live_batches += 1;
@@ -583,6 +684,7 @@ impl Queue {
         let start = self.now();
         let mut st = BatchRun::<P::Meta>::new(start);
         let result = self.run_files(proc, drain, &mut batch, &batch_work, &batch_force, kind, fair_background, disk_critical, &mut st);
+        self.control.end_batch();
         let mut backoff_override: u64 = 0;
         match result {
             Ok(()) => {
@@ -668,8 +770,15 @@ impl Queue {
         let mut backend_unavailable = false;
         let snapshot: Vec<(String, FileEvent)> = batch.iter().map(|(p, e)| (p.clone(), *e)).collect();
         for (abs_path, event) in snapshot {
-            if self.pause_reason.is_some() || stop_dispatch.is_some() {
-                dispatch_yield = Some(self.pause_reason.or(stop_dispatch).unwrap_or_default().to_string());
+            let aborted = self.observe_abort();
+            let pause = self.control.pause_reason();
+            if aborted.is_some() || pause.is_some() || stop_dispatch.is_some() {
+                // The abort reason wins over the pause reason.
+                let reason = match aborted {
+                    Some(r) => r.requeue_reason(),
+                    None => pause.map(|p| p.name()).or(stop_dispatch).unwrap_or_default(),
+                };
+                dispatch_yield = Some(reason.to_string());
                 break;
             }
             if kind != WorkKind::Live && st.settled > 0 && !fair_background && self.has_ready_live_work() {
@@ -677,15 +786,15 @@ impl Queue {
                 break;
             }
             let force = batch_force.contains_key(&abs_path);
-            let outcome = proc.process_one(&abs_path, event, force, disk_critical);
+            let outcome = self.compute(proc, &abs_path, event, force, disk_critical);
             match &outcome {
                 FileOutcome::PureDelete => st.act(&abs_path, "delete"),
                 FileOutcome::Unchanged | FileOutcome::Updated { reindexed: false, .. } => st.act(&abs_path, "skip"),
                 FileOutcome::Updated { reindexed: true, .. } => st.act(&abs_path, "index"),
-                FileOutcome::Retry | FileOutcome::Defer { .. } => {}
+                FileOutcome::Retry | FileOutcome::Defer { .. } | FileOutcome::Failed(_) => {}
             }
             match outcome {
-                FileOutcome::Retry => {
+                FileOutcome::Retry | FileOutcome::Failed(_) => {
                     st.retry_failures.insert(abs_path.clone());
                 }
                 FileOutcome::Defer { reason, stop, backend_unavailable: unavailable } => {
@@ -716,6 +825,7 @@ impl Queue {
                 }
             }
             st.settled += 1;
+            self.control.arm_watchdog(self.batch_timeout_ms);
             // maybeCommitSettled: background batches commit what has settled.
             let now = self.now();
             if kind != WorkKind::Live
@@ -866,6 +976,35 @@ impl Queue {
         Ok(())
     }
 
+    /// One file's step under `catch_unwind`, and the `catch` of `processOne`:
+    /// a failure while the batch is aborted is deferred with the cancellation
+    /// reason, any other is logged and retried.
+    fn compute<P: FileProcessor>(
+        &mut self,
+        proc: &mut P,
+        abs_path: &str,
+        event: FileEvent,
+        force: bool,
+        disk_critical: bool,
+    ) -> FileOutcome<P::Meta> {
+        let control = self.control.clone();
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            proc.process_one_controlled(abs_path, event, force, disk_critical, &control)
+        }))
+        .unwrap_or_else(|panic| FileOutcome::Failed(panic_message(panic.as_ref())));
+        let aborted = self.observe_abort();
+        match outcome {
+            FileOutcome::Failed(message) => match aborted {
+                Some(reason) => FileOutcome::Defer { reason: reason.requeue_reason(), stop: false, backend_unavailable: false },
+                None => {
+                    self.log(format!("Failed to process {abs_path}: {message}"));
+                    FileOutcome::Failed(message)
+                }
+            },
+            other => other,
+        }
+    }
+
     /// The `catch` block of `processBatch`; returns the backoff override.
     fn batch_failed(
         &mut self,
@@ -925,6 +1064,16 @@ impl Queue {
                 0
             }
         }
+    }
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = panic.downcast_ref::<&str>() {
+        format!("panic: {s}")
+    } else if let Some(s) = panic.downcast_ref::<String>() {
+        format!("panic: {s}")
+    } else {
+        "panic".into()
     }
 }
 
@@ -1068,5 +1217,179 @@ mod tests {
         }
         assert_eq!(kinds[0], (WorkKind::Live, 1), "live first, though catch-up was queued first: {kinds:?}");
         assert!(kinds.contains(&(WorkKind::Catchup, 1)), "after 3 live batches 1 catch-up file runs: {kinds:?}");
+    }
+    /// A step that runs `chunks` chunks per file, each `chunk_ms` long on the
+    /// queue's clock, checking the batch's abort before each; `on_start` runs
+    /// as a file starts (a pause from another thread), `panic_on` panics.
+    struct Timed {
+        clock: Arc<std::sync::atomic::AtomicU64>,
+        chunk_ms: u64,
+        chunks: u32,
+        on_start: Box<dyn FnMut(&str, &BatchControl)>,
+        panic_on: Option<&'static str>,
+    }
+
+    impl FileProcessor for Timed {
+        type Meta = ();
+        fn meta_has(&self, _: &str) -> bool {
+            false
+        }
+        fn process_one(&mut self, _: &str, _: FileEvent, _: bool, _: bool) -> FileOutcome<()> {
+            unreachable!("the queue calls process_one_controlled")
+        }
+        fn process_one_controlled(&mut self, path: &str, _: FileEvent, _: bool, _: bool, control: &BatchControl) -> FileOutcome<()> {
+            (self.on_start)(path, control);
+            if self.panic_on == Some(basename(path)) {
+                panic!("injected panic in {}", basename(path));
+            }
+            for _ in 0..self.chunks {
+                if control.aborted().is_some() {
+                    return FileOutcome::Failed("aborted".into());
+                }
+                self.clock.fetch_add(self.chunk_ms, std::sync::atomic::Ordering::SeqCst);
+            }
+            FileOutcome::Updated { meta: (), replace: true, reindexed: true }
+        }
+        fn recheck(&mut self, _: &str) -> Recheck {
+            Recheck::Gone
+        }
+        fn write(&mut self, _: &[String], _: &[(String, (), bool)], _: &[String]) -> Result<(), WriteError> {
+            Ok(())
+        }
+    }
+
+    fn timed(chunk_ms: u64, chunks: u32) -> (Queue, Timed) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = std::env::temp_dir().join(format!("gmaxd-queue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let c = clock.clone();
+        let policy = Rc::new(ProjectFilePolicy::new(&dir.to_string_lossy()));
+        let mut q = Queue::with_clock(policy, Arc::new(move || c.load(Ordering::SeqCst)), 1);
+        q.set_route_check(Box::new(|| None));
+        (q, Timed { clock, chunk_ms, chunks, on_start: Box::new(|_, _| {}), panic_on: None })
+    }
+
+    fn queue_files(q: &mut Queue, names: &[&str]) {
+        let root = q.policy.project_root.clone();
+        let forced = EventOptions { force_reprocess: true, ..Default::default() };
+        for name in names {
+            assert_eq!(q.handle_file_event(FileEvent::Change, &format!("{root}/{name}"), forced, &|_| false), HandleResult::Queued);
+        }
+    }
+
+    fn run_due(q: &mut Queue, p: &mut Timed) -> BatchReport {
+        p.clock.store(q.due().expect("a batch is due"), std::sync::atomic::Ordering::SeqCst);
+        q.fire(p, &mut |_, _| {}).expect("a batch ran")
+    }
+
+    fn actions(r: &BatchReport) -> Vec<(&str, &str, Option<&str>)> {
+        r.results.iter().map(|f| (basename(&f.path), f.action, f.reason.as_deref())).collect()
+    }
+
+    fn logged(q: &Queue, text: &str) -> bool {
+        q.notices.iter().any(|n| matches!(n, Notice::Log(l) if l.contains(text)))
+    }
+
+    #[test]
+    fn the_watchdog_rearms_each_time_a_file_settles() {
+        let (mut q, mut p) = timed(0, 3);
+        p.chunk_ms = q.batch_timeout_ms() / 3 - 1;
+        queue_files(&mut q, &["a.ts", "b.ts", "c.ts"]);
+        let r = run_due(&mut q, &mut p);
+        // 3 files of 3 ms under a timeout each: no file goes a timeout without settling.
+        assert_eq!(actions(&r), [("a.ts", "index", None), ("b.ts", "index", None), ("c.ts", "index", None)]);
+    }
+
+    #[test]
+    fn the_watchdog_aborts_a_file_that_makes_no_progress() {
+        let (mut q, mut p) = timed(0, 3);
+        let timeout = q.batch_timeout_ms();
+        p.chunk_ms = timeout / 2;
+        queue_files(&mut q, &["a.ts", "b.ts", "c.ts"]);
+        let r = run_due(&mut q, &mut p);
+        let expired = Some("watchdog-expired");
+        assert_eq!(actions(&r), [("a.ts", "requeue", expired), ("b.ts", "requeue", expired), ("c.ts", "requeue", expired)]);
+        assert!(logged(&q, &format!("Batch made no progress for {timeout}ms, aborting")));
+        // A cancellation is not the file's fault: no retry counted, all 3 queued again.
+        assert_eq!(q.progress().pending_files, 3);
+        assert!(q.retry_count.is_empty());
+        p.chunk_ms = 1;
+        let r = run_due(&mut q, &mut p);
+        assert_eq!(r.reindexed, 3, "the next batch starts with a fresh watchdog");
+    }
+
+    #[test]
+    fn a_maintenance_pause_lets_the_file_in_flight_finish_within_its_grace() {
+        let (mut q, mut p) = timed(1_000, 3);
+        p.on_start = Box::new(|path, control| {
+            if path.ends_with("/a.ts") {
+                control.pause(5_000);
+            }
+        });
+        queue_files(&mut q, &["a.ts", "b.ts", "c.ts"]);
+        let r = run_due(&mut q, &mut p);
+        let paused = Some("maintenance-pause");
+        assert_eq!(actions(&r), [("a.ts", "index", None), ("b.ts", "requeue", paused), ("c.ts", "requeue", paused)]);
+        assert_eq!(q.due(), None, "paused: no batch scheduled");
+        q.resume();
+        assert!(q.due().is_some());
+    }
+
+    #[test]
+    fn an_expired_grace_aborts_and_its_reason_wins_over_the_pause() {
+        let (mut q, mut p) = timed(1_000, 3);
+        p.on_start = Box::new(|path, control| {
+            if path.ends_with("/a.ts") {
+                control.pause(2_000);
+            }
+        });
+        queue_files(&mut q, &["a.ts", "b.ts", "c.ts"]);
+        let r = run_due(&mut q, &mut p);
+        let expired = Some("maintenance-grace-expired");
+        assert_eq!(actions(&r), [("a.ts", "requeue", expired), ("b.ts", "requeue", expired), ("c.ts", "requeue", expired)]);
+        assert!(logged(&q, "Maintenance grace expired after 2000ms; cancelling watcher work"));
+    }
+
+    #[test]
+    fn an_explicit_pause_during_a_batch_cancels_it() {
+        let (mut q, mut p) = timed(1_000, 3);
+        p.on_start = Box::new(|path, control| {
+            if path.ends_with("/a.ts") {
+                control.pause(0);
+            }
+        });
+        queue_files(&mut q, &["a.ts", "b.ts"]);
+        let r = run_due(&mut q, &mut p);
+        assert_eq!(actions(&r), [("a.ts", "requeue", Some("cancelled")), ("b.ts", "requeue", Some("cancelled"))]);
+    }
+
+    #[test]
+    fn a_remote_route_keeps_events_queued_and_starts_no_batch() {
+        let (mut q, mut p) = timed(1, 1);
+        let refused = Rc::new(Cell::new(true));
+        let r = refused.clone();
+        q.set_route_check(Box::new(move || r.get().then(|| "remote".to_string())));
+        queue_files(&mut q, &["a.ts"]);
+        assert_eq!(q.due(), None);
+        assert_eq!(q.progress().pending_files, 1);
+        assert!(q.fire(&mut p, &mut |_, _| {}).is_none(), "a timer that fires anyway starts nothing");
+        refused.set(false);
+        queue_files(&mut q, &["b.ts"]);
+        let r = run_due(&mut q, &mut p);
+        assert_eq!(actions(&r), [("a.ts", "index", None), ("b.ts", "index", None)]);
+    }
+
+    #[test]
+    fn a_panic_fails_only_its_own_file() {
+        let (mut q, mut p) = timed(1, 1);
+        p.panic_on = Some("b.ts");
+        queue_files(&mut q, &["a.ts", "b.ts", "c.ts"]);
+        let r = run_due(&mut q, &mut p);
+        assert_eq!(actions(&r), [("a.ts", "index", None), ("b.ts", "requeue", Some("file-retry")), ("c.ts", "index", None)]);
+        assert!(logged(&q, "Failed to process") && logged(&q, "panic: injected panic in b.ts"));
+        p.panic_on = None;
+        let r = run_due(&mut q, &mut p);
+        assert_eq!(actions(&r), [("b.ts", "index", None)], "retried after its backoff");
     }
 }
