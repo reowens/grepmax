@@ -18,6 +18,7 @@ mod seed;
 mod store;
 mod verbs;
 mod walk;
+mod write;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -36,7 +37,8 @@ const USAGE: &str = "usage:
   gmaxd watch --root <dir>
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)
-  gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage";
+  gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage
+  gmaxd replay --store <dir> --states <jsonl> --models <models dir> --ort-lib <libonnxruntime.so> [--id-index 1]";
 
 struct Server {
     store: store::Store,
@@ -76,6 +78,7 @@ fn main() -> Result<()> {
         "watch" => walk::watch::cli::cli_watch(&args),
         "chunk" => chunk::run(&args),
         "embed" => embed::run(&args),
+        "replay" => write::replay::run(&args),
         _ => bail!("{USAGE}"),
     }
 }
