@@ -10,7 +10,7 @@
       "name": "grepmax",
       "source": "./plugins/grepmax",
       "description": "Semantic code search for Claude Code. Search code by meaning through the gmax MCP tool or CLI; indexes a project when you ask.",
-      "version": "0.26.125",
+      "version": "0.26.126",
       "author": {
         "name": "Robert Owens",
         "email": "robowens@me.com"
