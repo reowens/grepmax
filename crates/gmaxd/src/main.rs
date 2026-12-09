@@ -9,6 +9,7 @@ mod gate;
 mod paths;
 mod rank;
 mod search;
+mod seed;
 mod store;
 mod verbs;
 
@@ -258,13 +259,14 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
         }
         _ => None,
     };
-    if cmd.get("seeds").is_some_and(|s| s.is_object()) {
-        return err("seeds are not supported by gmaxd yet");
-    }
     if !eligible(&project_root) {
         return Ok(json!({"ok": false, "error": "project not watched", "hint": format!("run: gmax add {project_root}")}));
     }
     let diagnostics = cmd.get("diagnostics") == Some(&Value::Bool(true));
+    let seeds = match seed::build_seed_context(cmd.get("seeds").filter(|s| s.is_object())) {
+        Ok(s) => s,
+        Err(e) => return Ok(json!({"ok": false, "error": "search_failed", "hint": e})),
+    };
     let opts = search::SearchOptions {
         rerank: cmd.get("rerank") == Some(&Value::Bool(true)),
         explain: cmd.get("explain") == Some(&Value::Bool(true)),
@@ -272,6 +274,7 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
         max_per_file,
         history: cmd.get("history") == Some(&Value::Bool(true)),
         project_root: Some(project_root.clone()),
+        seeds,
         debug_stages: cmd.get("debugStages") == Some(&Value::Bool(true)),
     };
     let result = match search::search(

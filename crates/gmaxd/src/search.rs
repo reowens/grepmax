@@ -4,7 +4,7 @@
 //! and the display rows. Scores stay in f64 as JavaScript numbers do, and each
 //! sort keeps the tie order of the TypeScript: full-text hits and the fused
 //! list by score then id, the scored list by score only (a stable sort).
-//! Seeds and the PageRank tiebreaker are not ported; seeds are refused.
+//! Seeds lift fusion scores as `seed-weight.ts` does (see `seed.rs`).
 
 use crate::encode::{COLBERT_DIM, Encoder};
 use crate::rank::{self, Intent, Preference};
@@ -214,6 +214,7 @@ pub struct SearchOptions {
     pub max_per_file: Option<usize>,
     pub history: bool,
     pub project_root: Option<String>,
+    pub seeds: crate::seed::SeedContext,
     /// Gate-only: every vector and full-text hit with its stage score.
     pub debug_stages: bool,
 }
@@ -680,7 +681,8 @@ pub async fn search(
     let where_clause = rank::build_where_clause(path_prefix, filters);
     let pre_k = env_pos_int("GMAX_PRE_K", (final_limit * 5).max(500));
     let pagerank_enabled = std::env::var("GMAX_PAGERANK").as_deref() == Ok("1") && path_prefix.is_some();
-    let need_defined = pagerank_enabled || symbol_query.is_some();
+    let seeds = &opts.seeds;
+    let need_defined = pagerank_enabled || symbol_query.is_some() || !seeds.symbols.is_empty();
     let mut light: Vec<&str> = vec![
         "id",
         "_rowid",
@@ -767,19 +769,29 @@ pub async fn search(
     // Reciprocal rank fusion, vector first.
     let mut scores: HashMap<String, f64> = HashMap::new();
     let mut doc_map: HashMap<String, Cand> = HashMap::new();
+    // Best 1-indexed retriever rank per candidate, the seeding gate; only
+    // tracked while seeding is active.
+    let mut best_rank: HashMap<String, usize> = HashMap::new();
+    let mut note_rank = |key: &str, rank_i: usize| {
+        if seeds.active && best_rank.get(key).is_none_or(|&prev| rank_i + 1 < prev) {
+            best_rank.insert(key.to_string(), rank_i + 1);
+        }
+    };
     for (rank_i, doc) in vector_results.iter().enumerate() {
         let key = doc.key();
         doc_map.insert(key.clone(), doc.clone());
+        note_rank(&key, rank_i);
         *scores.entry(key).or_insert(0.0) += 1.0 / (RRF_K + rank_i as f64 + 1.0);
     }
     for (rank_i, doc) in fts_results.iter().enumerate() {
         let key = doc.key();
         doc_map.entry(key.clone()).or_insert_with(|| doc.clone());
+        note_rank(&key, rank_i);
         *scores.entry(key).or_insert(0.0) += 1.0 / (RRF_K + rank_i as f64 + 1.0);
     }
     let mut entries: Vec<(&String, &f64)> = scores.iter().collect();
     entries.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| by_key(a.0, b.0)));
-    let fused: Vec<Cand> = entries.iter().filter_map(|(k, _)| doc_map.get(*k).cloned()).collect();
+    let mut fused: Vec<Cand> = entries.iter().filter_map(|(k, _)| doc_map.get(*k).cloned()).collect();
     drop(doc_map);
     if let Some(d) = diag.as_mut() {
         d.capture("vector", &vector_results);
@@ -789,6 +801,38 @@ pub async fn search(
     let dense_head: Vec<Cand> = vector_results.iter().take(3).cloned().collect();
     drop(vector_results);
     drop(fts_results);
+
+    // Seeding: lift the fusion score of seed matches in the head of the pool,
+    // gated by each candidate's best retriever rank, then re-sort by score
+    // alone (a stable sort, no id tie-break, as Node's).
+    if seeds.active {
+        const SEED_WINDOW: usize = 200;
+        let params = crate::seed::seed_params_from_env();
+        let mut boosted = false;
+        for doc in fused.iter().take(SEED_WINDOW) {
+            let (def, refd) = crate::seed::matches_seed_symbol(
+                seeds,
+                doc.defined(),
+                doc.referenced_symbols.as_deref().unwrap_or(&[]),
+            );
+            let m = crate::seed::SeedMatch {
+                file: crate::seed::matches_seed_file(seeds, doc.path()),
+                symbol_def: def,
+                symbol_ref: refd && !def,
+            };
+            let key = doc.key();
+            let rank = best_rank.get(&key).map(|&r| r as f64).unwrap_or(f64::INFINITY);
+            let bonus = crate::seed::seed_boost(m, rank, &params);
+            if bonus > 0.0 {
+                *scores.entry(key).or_insert(0.0) += bonus;
+                boosted = true;
+            }
+        }
+        if boosted {
+            let score = |d: &Cand| scores.get(&d.key()).copied().unwrap_or(0.0);
+            fused.sort_by(|a, b| score(b).partial_cmp(&score(a)).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    }
 
     // Candidate-concentration gate: only ever turns rerank on.
     let env_conc = rank::env_float("GMAX_CONCENTRATION_THRESHOLD");
@@ -838,7 +882,7 @@ pub async fn search(
             "rerankTop": rerank_top,
             "fusedWeight": num(fused_weight),
             "pagerankEnabled": pagerank_enabled,
-            "seedsActive": false,
+            "seedsActive": seeds.active,
             "symbolQuery": symbol_query,
             "testArtifactRequested": pref.tests,
             "documentationRequested": pref.documentation,
@@ -953,7 +997,7 @@ pub async fn search(
     let def_boost = if env_def.is_finite() && env_def >= 1.0 { env_def } else { 5.0 };
 
     let mut passage: HashMap<String, f64> = HashMap::new();
-    if symbol_query.is_none() && !requested_rerank && !pref.tests && !pref.history {
+    if symbol_query.is_none() && !requested_rerank && !seeds.active && !pref.tests && !pref.history {
         if pref.documentation {
             let admitted: HashSet<Option<String>> = display.iter().map(|d| d.id.clone()).collect();
             for doc in fused.iter().take(10) {
