@@ -1,0 +1,486 @@
+//! What lmdb-js stores for MetaCache: ordered-binary keys (ordered-binary
+//! 1.6.3), LZ4 value compression (lmdb-js 3.5.12) and msgpackr 1.12.1 values
+//! with its record extension and no shared structures.
+
+use anyhow::{Result, anyhow, bail};
+
+/// lmdb-js's `DEFAULT_MAX_KEY_SIZE` (open.js): a longer key is refused.
+pub const MAX_KEY_SIZE: usize = 1978;
+/// lmdb-js's default compression `threshold`: a value this long or longer is
+/// LZ4-compressed before it is stored.
+pub const COMPRESSION_THRESHOLD: usize = 1000;
+
+/// A field value as msgpackr round-trips it. JS has one number type, so every
+/// msgpack integer and float decodes to `Number`; encoding picks the wire form
+/// from the value as msgpackr does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsValue {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    Str(String),
+}
+
+/// A decoded MetaCache value: an object (a record or a map, fields in wire
+/// order) or a scalar such as the `true` refresh marker.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decoded {
+    Object(Vec<(String, JsValue)>),
+    Scalar(JsValue),
+}
+
+/// A key as ordered-binary decodes it: a string, or an array of strings
+/// joined by 0 bytes. Other key types come back as `Other` with the bytes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Key {
+    Str(String),
+    Parts(Vec<String>),
+    Other(Vec<u8>),
+}
+
+/// ordered-binary `writeKey` for a string: a 27 prefix when the first UTF-16
+/// unit is below 28 (or the string is empty); under 64 UTF-16 units each
+/// character 0..=4 is escaped as `4, c`, at 64 or more the UTF-8 is written
+/// as is (its `utf8Write` path).
+pub fn write_key_string(s: &str, out: &mut Vec<u8>) {
+    let units = s.encode_utf16().count();
+    match s.encode_utf16().next() {
+        Some(c) if c >= 28 => {}
+        _ => out.push(27),
+    }
+    if units < 0x40 {
+        for b in s.bytes() {
+            if b <= 4 {
+                out.push(4);
+            }
+            out.push(b);
+        }
+    } else {
+        out.extend_from_slice(s.as_bytes());
+    }
+}
+
+/// The key bytes for a file path, refused as lmdb-js refuses them (empty or
+/// longer than `MAX_KEY_SIZE`).
+pub fn encode_key(path: &str) -> Result<Vec<u8>> {
+    encode_key_parts(&[path])
+}
+
+/// An array key: each part written in turn, separated by a 0 byte.
+pub fn encode_key_parts(parts: &[&str]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        if i > 0 {
+            out.push(0);
+        }
+        write_key_string(p, &mut out);
+    }
+    if out.is_empty() {
+        bail!("Invalid key or zero length key is not allowed in LMDB");
+    }
+    if out.len() > MAX_KEY_SIZE {
+        bail!("Key size is larger than the maximum key size ({MAX_KEY_SIZE})");
+    }
+    Ok(out)
+}
+
+pub fn decode_key(bytes: &[u8]) -> Key {
+    let mut parts = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            4 => i += 2,
+            0 => {
+                parts.push(&bytes[start..i]);
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    parts.push(&bytes[start.min(bytes.len())..]);
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        match decode_key_string(part) {
+            Some(s) => out.push(s),
+            None => return Key::Other(bytes.to_vec()),
+        }
+    }
+    if out.len() == 1 { Key::Str(out.pop().unwrap()) } else { Key::Parts(out) }
+}
+
+fn decode_key_string(part: &[u8]) -> Option<String> {
+    let body = match part.first() {
+        Some(27) => &part[1..],
+        Some(&c) if c >= 28 => part,
+        _ => return None,
+    };
+    let mut out = Vec::with_capacity(body.len());
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] == 4 && i + 1 < body.len() {
+            out.push(body[i + 1]);
+            i += 2;
+        } else {
+            out.push(body[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// lmdb-js `compression: true` on read: a value starting 254 (24-bit length)
+/// or 255 (48-bit length) is LZ4 block data against the dictionary, trimmed
+/// to a multiple of 8 bytes.
+pub fn decompress(stored: &[u8], dict: &[u8]) -> Result<Option<Vec<u8>>> {
+    let (len, header) = match stored.first() {
+        Some(254) if stored.len() >= 4 => {
+            ((stored[1] as usize) << 16 | (stored[2] as usize) << 8 | stored[3] as usize, 4)
+        }
+        Some(255) if stored.len() >= 8 => (stored[2..8].iter().fold(0usize, |n, &b| n << 8 | b as usize), 8),
+        _ => return Ok(None),
+    };
+    let dict = &dict[..dict.len() & !7];
+    let out =
+        lz4_flex::block::decompress_with_dict(&stored[header..], len, dict).map_err(|e| anyhow!("lz4: {e}"))?;
+    Ok(Some(out))
+}
+
+/// msgpackr's encoder for a flat object with `useRecords` on and no shared
+/// structures: each `pack` starts its record ids at 0x40, so every value
+/// carries its own definition, `d4 72 40`, the field names as an array, then
+/// the values in that order.
+pub fn encode_record(fields: &[(String, JsValue)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(96);
+    out.extend_from_slice(&[0xd4, 0x72, 0x40]);
+    write_array_header(fields.len(), &mut out);
+    for (name, _) in fields {
+        write_str(name, &mut out);
+    }
+    for (_, value) in fields {
+        write_value(value, &mut out);
+    }
+    out
+}
+
+pub fn encode_scalar(value: &JsValue) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_value(value, &mut out);
+    out
+}
+
+fn write_array_header(n: usize, out: &mut Vec<u8>) {
+    if n < 0x10 {
+        out.push(0x90 | n as u8);
+    } else if n < 0x10000 {
+        out.push(0xdc);
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+    } else {
+        out.push(0xdd);
+        out.extend_from_slice(&(n as u32).to_be_bytes());
+    }
+}
+
+fn write_str(s: &str, out: &mut Vec<u8>) {
+    let n = s.len();
+    if n < 0x20 {
+        out.push(0xa0 | n as u8);
+    } else if n < 0x100 {
+        out.extend_from_slice(&[0xd9, n as u8]);
+    } else if n < 0x10000 {
+        out.push(0xda);
+        out.extend_from_slice(&(n as u16).to_be_bytes());
+    } else {
+        out.push(0xdb);
+        out.extend_from_slice(&(n as u32).to_be_bytes());
+    }
+    out.extend_from_slice(s.as_bytes());
+}
+
+/// msgpackr's number rule (`pack`, `type === 'number'`): an integer in
+/// [0, 2^32) is a fixint below 0x40 (0x40..=0x7f name records) or uint8, 16
+/// or 32; an integer in [-2^31, 0) is a negative fixint or int8, 16 or 32;
+/// anything else is float64. -0 passes `value >>> 0 === value` and is 0.
+fn write_number(v: f64, out: &mut Vec<u8>) {
+    if v.fract() == 0.0 && (0.0..4294967296.0).contains(&v) {
+        let u = v as u32;
+        if u < 0x40 {
+            out.push(u as u8);
+        } else if u < 0x100 {
+            out.extend_from_slice(&[0xcc, u as u8]);
+        } else if u < 0x10000 {
+            out.push(0xcd);
+            out.extend_from_slice(&(u as u16).to_be_bytes());
+        } else {
+            out.push(0xce);
+            out.extend_from_slice(&u.to_be_bytes());
+        }
+    } else if v.fract() == 0.0 && (-2147483648.0..0.0).contains(&v) {
+        let i = v as i32;
+        if i >= -0x20 {
+            out.push(i as i8 as u8);
+        } else if i >= -0x80 {
+            out.extend_from_slice(&[0xd0, i as i8 as u8]);
+        } else if i >= -0x8000 {
+            out.push(0xd1);
+            out.extend_from_slice(&(i as i16).to_be_bytes());
+        } else {
+            out.push(0xd2);
+            out.extend_from_slice(&i.to_be_bytes());
+        }
+    } else {
+        out.push(0xcb);
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+}
+
+fn write_value(v: &JsValue, out: &mut Vec<u8>) {
+    match v {
+        // msgpackr follows the convention of fixext1 type 0, data 0.
+        JsValue::Undefined => out.extend_from_slice(&[0xd4, 0, 0]),
+        JsValue::Null => out.push(0xc0),
+        JsValue::Bool(false) => out.push(0xc2),
+        JsValue::Bool(true) => out.push(0xc3),
+        JsValue::Number(n) => write_number(*n, out),
+        JsValue::Str(s) => write_str(s, out),
+    }
+}
+
+/// msgpackr's decoder for what MetaCache stores: a flat object (a record
+/// introduced by `d4 72 <id>` or a plain map) of scalars, or a scalar. Bytes
+/// 0x40..=0x7f naming a record defined earlier in the same value are that
+/// record; otherwise they are fixints, as in msgpackr. Nested arrays and
+/// objects are refused: MetaCache never writes them.
+pub fn decode_value(bytes: &[u8]) -> Result<Decoded> {
+    let mut d = Decoder { buf: bytes, pos: 0, structures: vec![None; 64] };
+    let v = d.read_top()?;
+    if d.pos != bytes.len() {
+        bail!("{} trailing bytes", bytes.len() - d.pos);
+    }
+    Ok(v)
+}
+
+struct Decoder<'a> {
+    buf: &'a [u8],
+    pos: usize,
+    structures: Vec<Option<Vec<String>>>,
+}
+
+impl Decoder<'_> {
+    fn take(&mut self, n: usize) -> Result<&[u8]> {
+        let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len());
+        let end = end.ok_or_else(|| anyhow!("truncated at {}", self.pos))?;
+        let s = &self.buf[self.pos..end];
+        self.pos = end;
+        Ok(s)
+    }
+
+    fn be(&mut self, n: usize) -> Result<u64> {
+        Ok(self.take(n)?.iter().fold(0u64, |a, &b| a << 8 | b as u64))
+    }
+
+    fn string(&mut self, n: usize) -> Result<String> {
+        Ok(String::from_utf8(self.take(n)?.to_vec())?)
+    }
+
+    fn read_top(&mut self) -> Result<Decoded> {
+        let b = *self.buf.get(self.pos).ok_or_else(|| anyhow!("empty value"))?;
+        match b {
+            0x80..=0x8f | 0xde | 0xdf | 0xd4 => {
+                if b == 0xd4 && self.buf.get(self.pos + 1) != Some(&0x72) {
+                    return Ok(Decoded::Scalar(self.scalar()?));
+                }
+                Ok(Decoded::Object(self.object()?))
+            }
+            0x40..=0x7f if self.structures[(b & 0x3f) as usize].is_some() => Ok(Decoded::Object(self.object()?)),
+            _ => Ok(Decoded::Scalar(self.scalar()?)),
+        }
+    }
+
+    fn object(&mut self) -> Result<Vec<(String, JsValue)>> {
+        let b = self.take(1)?[0];
+        let n = match b {
+            0x80..=0x8f => (b & 0x0f) as usize,
+            0xde => self.be(2)? as usize,
+            0xdf => self.be(4)? as usize,
+            0xd4 => {
+                let ext = self.take(2)?;
+                let (ty, id) = (ext[0], ext[1]);
+                if ty != 0x72 || !(0x40..=0x7f).contains(&id) {
+                    bail!("unsupported fixext1 type {ty:#x} data {id:#x}");
+                }
+                let names = self.names()?;
+                self.structures[(id & 0x3f) as usize] = Some(names);
+                return self.record((id & 0x3f) as usize);
+            }
+            0x40..=0x7f => return self.record((b & 0x3f) as usize),
+            other => bail!("not an object: {other:#x}"),
+        };
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let k = match self.scalar()? {
+                JsValue::Str(s) => s,
+                other => bail!("non-string map key {other:?}"),
+            };
+            out.push((k, self.scalar()?));
+        }
+        Ok(out)
+    }
+
+    fn names(&mut self) -> Result<Vec<String>> {
+        let b = self.take(1)?[0];
+        let n = match b {
+            0x90..=0x9f => (b & 0x0f) as usize,
+            0xdc => self.be(2)? as usize,
+            0xdd => self.be(4)? as usize,
+            other => bail!("record definition is not an array: {other:#x}"),
+        };
+        (0..n)
+            .map(|_| match self.scalar()? {
+                JsValue::Str(s) => Ok(s),
+                other => Err(anyhow!("non-string record field {other:?}")),
+            })
+            .collect()
+    }
+
+    fn record(&mut self, slot: usize) -> Result<Vec<(String, JsValue)>> {
+        let fields = self.structures[slot].clone().ok_or_else(|| anyhow!("record id {slot} not defined"))?;
+        let mut out = Vec::with_capacity(fields.len());
+        for f in fields {
+            let v = self.scalar()?;
+            out.push((f, v));
+        }
+        Ok(out)
+    }
+
+    fn scalar(&mut self) -> Result<JsValue> {
+        let at = self.pos;
+        let b = self.take(1)?[0];
+        Ok(match b {
+            0x00..=0x3f => JsValue::Number(b as f64),
+            0x40..=0x7f => {
+                if self.structures[(b & 0x3f) as usize].is_some() {
+                    bail!("nested record at {at}");
+                }
+                JsValue::Number(b as f64)
+            }
+            0xa0..=0xbf => JsValue::Str(self.string((b & 0x1f) as usize)?),
+            0xc0 => JsValue::Null,
+            0xc2 => JsValue::Bool(false),
+            0xc3 => JsValue::Bool(true),
+            0xca => JsValue::Number(f32::from_bits(self.be(4)? as u32) as f64),
+            0xcb => JsValue::Number(f64::from_bits(self.be(8)?)),
+            0xcc => JsValue::Number(self.be(1)? as f64),
+            0xcd => JsValue::Number(self.be(2)? as f64),
+            0xce => JsValue::Number(self.be(4)? as f64),
+            0xcf => JsValue::Number(self.be(8)? as f64),
+            0xd0 => JsValue::Number(self.be(1)? as u8 as i8 as f64),
+            0xd1 => JsValue::Number(self.be(2)? as u16 as i16 as f64),
+            0xd2 => JsValue::Number(self.be(4)? as u32 as i32 as f64),
+            0xd3 => JsValue::Number(self.be(8)? as i64 as f64),
+            0xd4 => {
+                let ext = self.take(2)?;
+                if ext != [0, 0] {
+                    bail!("unsupported fixext1 type {:#x} data {:#x} at {at}", ext[0], ext[1]);
+                }
+                JsValue::Undefined
+            }
+            0xd9 => {
+                let n = self.be(1)? as usize;
+                JsValue::Str(self.string(n)?)
+            }
+            0xda => {
+                let n = self.be(2)? as usize;
+                JsValue::Str(self.string(n)?)
+            }
+            0xdb => {
+                let n = self.be(4)? as usize;
+                JsValue::Str(self.string(n)?)
+            }
+            0xe0..=0xff => JsValue::Number(b as i8 as f64),
+            other => bail!("unsupported msgpack byte {other:#x} at {at}"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn num(n: f64) -> Vec<u8> {
+        let mut out = Vec::new();
+        write_number(n, &mut out);
+        out
+    }
+
+    #[test]
+    fn numbers_follow_msgpackr() {
+        assert_eq!(num(0.0), [0x00]);
+        assert_eq!(num(-0.0), [0x00]);
+        assert_eq!(num(63.0), [0x3f]);
+        assert_eq!(num(64.0), [0xcc, 0x40]);
+        assert_eq!(num(255.0), [0xcc, 0xff]);
+        assert_eq!(num(256.0), [0xcd, 0x01, 0x00]);
+        assert_eq!(num(65536.0), [0xce, 0, 1, 0, 0]);
+        assert_eq!(num(4294967295.0), [0xce, 0xff, 0xff, 0xff, 0xff]);
+        assert_eq!(num(4294967296.0)[0], 0xcb);
+        assert_eq!(num(-1.0), [0xff]);
+        assert_eq!(num(-32.0), [0xe0]);
+        assert_eq!(num(-33.0), [0xd0, 0xdf]);
+        assert_eq!(num(-129.0), [0xd1, 0xff, 0x7f]);
+        assert_eq!(num(-2147483648.0), [0xd2, 0x80, 0, 0, 0]);
+        assert_eq!(num(-2147483649.0)[0], 0xcb);
+        assert_eq!(num(1.5), [0xcb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(num(f64::NAN)[0], 0xcb);
+    }
+
+    #[test]
+    fn a_record_round_trips() {
+        let fields = vec![
+            ("hash".to_string(), JsValue::Str("abc".into())),
+            ("mtimeMs".to_string(), JsValue::Number(1733712345678.25)),
+            ("size".to_string(), JsValue::Number(64.0)),
+            ("hashVersion".to_string(), JsValue::Number(1.0)),
+            ("hasVectors".to_string(), JsValue::Bool(true)),
+            ("generation".to_string(), JsValue::Undefined),
+        ];
+        let bytes = encode_record(&fields);
+        assert_eq!(&bytes[..4], &[0xd4, 0x72, 0x40, 0x96]);
+        assert_eq!(&bytes[bytes.len() - 3..], &[0xd4, 0, 0]);
+        assert_eq!(decode_value(&bytes).unwrap(), Decoded::Object(fields));
+    }
+
+    #[test]
+    fn strings_take_the_header_of_their_utf8_length() {
+        let mut out = Vec::new();
+        write_str(&"é".repeat(16), &mut out);
+        assert_eq!(&out[..2], &[0xd9, 32]);
+        out.clear();
+        write_str(&"a".repeat(256), &mut out);
+        assert_eq!(&out[..3], &[0xda, 1, 0]);
+    }
+
+    #[test]
+    fn keys_follow_ordered_binary() {
+        assert_eq!(encode_key("/a/b.ts").unwrap(), b"/a/b.ts");
+        assert_eq!(encode_key("\x01x").unwrap(), b"\x1b\x04\x01x");
+        let long = format!("\x01{}", "a".repeat(70));
+        let mut want = vec![27u8, 1];
+        want.extend_from_slice("a".repeat(70).as_bytes());
+        assert_eq!(encode_key(&long).unwrap(), want);
+        assert_eq!(encode_key_parts(&["marker-v1", "/repo"]).unwrap(), b"marker-v1\0/repo");
+        assert!(encode_key("").is_err());
+        assert!(encode_key(&"a".repeat(MAX_KEY_SIZE + 1)).is_err());
+        assert_eq!(decode_key(b"/a/b.ts"), Key::Str("/a/b.ts".into()));
+        assert_eq!(decode_key(b"marker-v1\0/repo"), Key::Parts(vec!["marker-v1".into(), "/repo".into()]));
+    }
+
+    #[test]
+    fn the_refresh_marker_is_true() {
+        assert_eq!(encode_scalar(&JsValue::Bool(true)), [0xc3]);
+        assert_eq!(decode_value(&[0xc3]).unwrap(), Decoded::Scalar(JsValue::Bool(true)));
+        assert_eq!(decode_value(&[0x41]).unwrap(), Decoded::Scalar(JsValue::Number(65.0)));
+        assert!(decode_value(&[0xc3, 0xc3]).is_err());
+    }
+}

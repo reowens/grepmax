@@ -1,0 +1,18 @@
+[package]
+name = "lmdb-js-sys"
+version = "3.5.12"
+edition = "2024"
+publish = false
+build = "build.rs"
+links = "lmdbjs"
+
+# The LMDB C library vendored in the `lmdb` npm package 3.5.12 (lmdb-js), the
+# one gmax's MetaCache writes through. lmdb-js writes LMDB data format 2, which
+# neither stock LMDB 0.9 (format 1) nor mdb.master3 (format 3) opens, so this
+# crate compiles lmdb-js's own copy with the defines of its binding.gyp.
+
+[lib]
+path = "src/lib.rs"
+
+[build-dependencies]
+cc = "1"
