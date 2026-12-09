@@ -41,7 +41,8 @@ pub struct Preference {
     pub history: bool,
 }
 
-const B: &str = r"(?-u:\b)";
+/// An ASCII word boundary; fancy-regex refuses `(?-u:\b)`.
+const B: &str = r"(?:(?<![0-9A-Za-z_])(?=[0-9A-Za-z_])|(?<=[0-9A-Za-z_])(?![0-9A-Za-z_]))";
 const W: &str = "[0-9A-Za-z_]";
 
 fn re(pattern: &str) -> Regex {
