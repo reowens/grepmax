@@ -95,6 +95,7 @@ export async function runEdits({ command, args, out, work }) {
   const now = () => Math.round(performance.now() - t0);
   const child = spawn(command, [...args, "--root", root], { env, stdio: ["ignore", "pipe", "pipe"] });
   const batches = [];
+  const unreadable = [];
   const stderr = fs.createWriteStream(path.join(run, "watcher.err"));
   child.stderr.pipe(stderr);
   let buffered = "";
@@ -104,7 +105,12 @@ export async function runEdits({ command, args, out, work }) {
     while ((nl = buffered.indexOf("\n")) >= 0) {
       const line = buffered.slice(0, nl);
       buffered = buffered.slice(nl + 1);
-      if (line.trim()) batches.push({ t: now(), line, batch: JSON.parse(line) });
+      if (!line.trim()) continue;
+      try {
+        batches.push({ t: now(), line, batch: JSON.parse(line) });
+      } catch (err) {
+        unreadable.push({ t: now(), line, error: String(err) });
+      }
     }
   });
   let exit = null;
@@ -139,7 +145,7 @@ export async function runEdits({ command, args, out, work }) {
     await Promise.race([exited, sleep(20_000)]);
     if (!exit) child.kill("SIGKILL");
     await exited;
-    const recording = { command: [command, ...args], root, fixture: FIXTURE, delay, steps, stopAt, exit, batches };
+    const recording = { command: [command, ...args], root, fixture: FIXTURE, delay, steps, stopAt, exit, batches, unreadable };
     fs.writeFileSync(out, `${JSON.stringify(recording, null, 1)}\n`);
   }
   return out;
