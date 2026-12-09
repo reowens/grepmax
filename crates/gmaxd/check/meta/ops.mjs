@@ -102,5 +102,12 @@ ops.push({
   ],
   deletes: ["/check/sizes/f0.ts", "/check/batch/1.ts"],
 });
+// Prefix deletes over keys Node reads back as something else: the long key
+// with a byte 1 reads as an array, where getKeysWithPrefix stops; the long
+// key with a byte 4 reads back without it, so its delete misses.
+ops.push({ op: "deletePrefix", prefix: "/check/keys/" });
+ops.push({ op: "put", path: "/check/k4/" + "z".repeat(70) + "\x04b.ts", entry: fresh(H(64, "4"), 1.5, 4, true, gen) });
+ops.push({ op: "put", path: "/check/k4/plain.ts", entry: fresh(H(64, "4"), 1.5, 4, true, gen) });
+ops.push({ op: "deletePrefix", prefix: "/check/k4/" });
 writeFileSync(out, ops.map((o) => JSON.stringify(o)).join("\n") + "\n");
 console.log(JSON.stringify({ ops: ops.length, stored: stored.length }));
