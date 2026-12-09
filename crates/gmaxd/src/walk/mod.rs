@@ -10,6 +10,7 @@ pub mod node_path;
 pub mod patterns;
 pub mod policy;
 pub mod walker;
+pub mod watch;
 
 use anyhow::{Result, anyhow};
 use std::io::Write;

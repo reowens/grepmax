@@ -1,0 +1,8 @@
+//! The watcher (`watcher.ts`, `watcher-core.ts`, `watcher-ignore.ts`,
+//! `watcher-errors.ts`, `watcher-recovery.ts`) and the queue in front of the
+//! batch processor (`batch-processor.ts`).
+
+pub mod errors;
+pub mod ignore;
+pub mod picomatch;
+pub mod recovery;
