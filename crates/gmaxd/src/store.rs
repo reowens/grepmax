@@ -1,5 +1,8 @@
 //! The store, opened read-only with the `lancedb` crate. Nothing here writes:
 //! the table is opened, pinned to its current version and only queried.
+//! Under `serve --watch` the watcher's commits make new versions, and the
+//! store is opened again on the same Lance session ([`Store::reopen`]), so
+//! the caches stay warm.
 
 use anyhow::{Context, Result, anyhow};
 use arrow_array::RecordBatch;
@@ -17,6 +20,7 @@ const INDEX_CACHE_MB: usize = 1024;
 const METADATA_CACHE_MB: usize = 256;
 
 pub struct Store {
+    session: Arc<lance::session::Session>,
     pub table: Table,
     pub version: u64,
     pub rows: usize,
@@ -55,7 +59,16 @@ impl Store {
             mb(env_mb("GMAX_LANCE_METADATA_CACHE_MB", METADATA_CACHE_MB)),
             Default::default(),
         ));
-        let db = lancedb::connect(dir).session(session).execute().await.context("connect")?;
+        Self::open_on(dir, session).await
+    }
+
+    /// Opens the store again at its newest version, on this store's session.
+    pub async fn reopen(&self, dir: &str) -> Result<Self> {
+        Self::open_on(dir, self.session.clone()).await
+    }
+
+    async fn open_on(dir: &str, session: Arc<lance::session::Session>) -> Result<Self> {
+        let db = lancedb::connect(dir).session(session.clone()).execute().await.context("connect")?;
         let table = db.open_table(TABLE_NAME).execute().await.context("open table")?;
         let version = table.version().await?;
         table.checkout(version).await?;
@@ -68,6 +81,7 @@ impl Store {
         let fts = listed.iter().any(|i| i.name == "content_idx" || i.columns.iter().any(|c| c == "content"));
         let rows = table.count_rows(None).await?;
         Ok(Self {
+            session,
             table,
             version,
             rows,

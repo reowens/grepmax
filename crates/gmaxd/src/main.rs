@@ -18,6 +18,7 @@ mod paths;
 mod rank;
 mod search;
 mod seed;
+mod serve_watch;
 mod store;
 mod verbs;
 mod walk;
@@ -34,6 +35,7 @@ use tokio::net::{UnixListener, UnixStream};
 const USAGE: &str = "usage:
   gmaxd serve --store <dir with chunks.lance> --socket <path> --project-root <root>...
               --models <models dir> --ort-lib <libonnxruntime.so>
+              [--watch 1 --root <dir> --meta <meta.lmdb> [--generation-mark <mark>]]
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
              --baseline-off <json> --baseline-on <json> --out <dir>
   gmaxd walk --root <dir>
@@ -47,7 +49,9 @@ const USAGE: &str = "usage:
   gmaxd meta dump|reencode|copy|apply|watch|reconcile ...";
 
 struct Server {
-    store: store::Store,
+    /// The store searches read; `serve --watch` replaces it after each
+    /// committed write, and each request reads 1 snapshot.
+    store: std::sync::RwLock<Arc<store::Store>>,
     encoder: encode::Encoder,
     roots: Vec<String>,
     started: Instant,
@@ -94,20 +98,44 @@ fn main() -> Result<()> {
     }
 }
 
+impl Server {
+    fn store(&self) -> Arc<store::Store> {
+        self.store.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 async fn serve(args: &[(String, String)]) -> Result<()> {
     let store_dir = one(args, "store")?;
     let socket = PathBuf::from(one(args, "socket")?);
-    let roots: Vec<String> = args.iter().filter(|(k, _)| k == "project-root").map(|(_, v)| v.clone()).collect();
+    let mut roots: Vec<String> = args.iter().filter(|(k, _)| k == "project-root").map(|(_, v)| v.clone()).collect();
+    let watch = args.iter().any(|(k, v)| k == "watch" && v != "0");
+    let started = Instant::now();
+    let embedder = Arc::new(embed::Embedder::new(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?))?);
+    let watcher = if watch {
+        let root = paths::resolve(&std::env::current_dir()?.to_string_lossy(), &one(args, "root")?);
+        if !roots.contains(&root) {
+            roots.push(root.clone());
+        }
+        walk::watch::cli::install_stop_handler();
+        Some(serve_watch::spawn(serve_watch::WatchOptions {
+            root,
+            store_dir: walk::node_path::resolve(&store_dir),
+            meta_path: one(args, "meta")?,
+            generation_mark: args.iter().find(|(k, _)| k == "generation-mark").map(|(_, v)| v.clone()),
+            embedder: embedder.clone(),
+        })?)
+    } else {
+        None
+    };
     if roots.is_empty() {
         bail!("at least one --project-root is required");
     }
-    let started = Instant::now();
     let store = store::Store::open(&store_dir).await?;
     eprintln!(
         "[gmaxd] store version {} rows {} fts {} doc_status {} indices {:?}",
         store.version, store.rows, store.fts_available, store.has_doc_status, store.indices
     );
-    let encoder = encode::Encoder::new(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?))?;
+    let encoder = encode::Encoder::on(embedder);
     if socket.exists() {
         if UnixStream::connect(&socket).await.is_ok() {
             bail!("socket {} is in use", socket.display());
@@ -116,11 +144,28 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     let listener = UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
     eprintln!("[gmaxd] listening on {} after {} ms", socket.display(), started.elapsed().as_millis());
-    let server = Arc::new(Server { store, encoder, roots, started });
+    let server = Arc::new(Server { store: std::sync::RwLock::new(Arc::new(store)), encoder, roots, started });
+    if let Some(w) = &watcher {
+        let (server, handle, dir) = (server.clone(), tokio::runtime::Handle::current(), store_dir.clone());
+        w.start(Box::new(move || {
+            let current = server.store();
+            match handle.block_on(current.reopen(&dir)) {
+                Ok(next) => *server.store.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next),
+                Err(e) => eprintln!("[gmaxd] store reopen after a commit failed: {e:#}"),
+            }
+        }))?;
+    }
     let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
     loop {
         tokio::select! {
             _ = stop_rx.recv() => break,
+            _ = tick.tick(), if watcher.is_some() => {
+                let stopped = walk::watch::cli::STOP.load(std::sync::atomic::Ordering::SeqCst);
+                if stopped || watcher.as_ref().is_some_and(|w| w.thread.is_finished()) {
+                    break;
+                }
+            }
             accepted = listener.accept() => {
                 let (conn, _) = accepted?;
                 let server = server.clone();
@@ -133,9 +178,20 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             }
         }
     }
+    drop(listener);
     let _ = std::fs::remove_file(&socket);
+    let watched = match watcher {
+        Some(w) => {
+            walk::watch::cli::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+            match tokio::task::spawn_blocking(move || w.thread.join()).await? {
+                Ok(result) => result,
+                Err(_) => Err(anyhow!("the watcher thread panicked")),
+            }
+        }
+        None => Ok(()),
+    };
     eprintln!("[gmaxd] {}", process_usage());
-    Ok(())
+    watched
 }
 
 /// Peak resident memory and CPU time of this process, from /proc.
@@ -222,7 +278,8 @@ async fn handle_command(server: &Server, cmd: &Map<String, Value>) -> Value {
             Err(e) => json!({"ok": false, "error": e.to_string()}),
         },
         Some(other) => {
-            let ctx = verbs::Ctx { store: &server.store, roots: &server.roots };
+            let store = server.store();
+            let ctx = verbs::Ctx { store: &store, roots: &server.roots };
             match verbs::dispatch(&ctx, other, cmd).await {
                 Some(v) => v,
                 None => json!({"ok": false, "error": format!("unknown command: {other}")}),
@@ -309,8 +366,9 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
         seeds,
         debug_stages: cmd.get("debugStages") == Some(&Value::Bool(true)),
     };
+    let store = server.store();
     let result = match search::search(
-        &server.store,
+        &store,
         &server.encoder,
         &query,
         Some(limit as usize),
@@ -367,7 +425,7 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
     if let Some(paths) = skeleton_paths {
         let mut found = Map::new();
         for p in paths {
-            if let Some(sk) = verbs::rows::stored_skeleton(&server.store, &p).await {
+            if let Some(sk) = verbs::rows::stored_skeleton(&store, &p).await {
                 found.insert(p, Value::String(sk));
             }
         }
@@ -376,7 +434,7 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
     // A 1-hop graph around the raw query over the whole project; left out
     // when it cannot be built, as Node's best-effort graph is.
     let graph = if cmd.get("includeGraph") == Some(&Value::Bool(true)) {
-        verbs::graph::builder::Builder::new(&server.store, Some(&project_root), &[])
+        verbs::graph::builder::Builder::new(&store, Some(&project_root), &[])
             .build_graph_multi_hop(&query, 1, None)
             .await
             .ok()
