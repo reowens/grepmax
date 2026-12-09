@@ -33,6 +33,7 @@ const USAGE: &str = "usage:
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
              --baseline-off <json> --baseline-on <json> --out <dir>
   gmaxd walk --root <dir>
+  gmaxd watch --root <dir>
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)
   gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage";
@@ -72,6 +73,7 @@ fn main() -> Result<()> {
         "serve" => rt.block_on(serve(&args)),
         "gate" => rt.block_on(gate::run(&args)),
         "walk" => walk::cli_walk(&args),
+        "watch" => walk::watch::cli::cli_watch(&args),
         "chunk" => chunk::run(&args),
         "embed" => embed::run(&args),
         _ => bail!("{USAGE}"),

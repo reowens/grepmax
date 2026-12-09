@@ -1,0 +1,310 @@
+//! `gmaxd watch --root <dir>`: the watcher of `watcher.ts` (`startWatcher`)
+//! driving the queue with the dry processor. It subscribes, runs the
+//! catch-up walk (`reconcileProject`), and prints 1 JSON line per finished
+//! batch to stdout:
+//! `{"batch":n,"lane":"live"|"background","files":[{"path","action","reason"}]}`
+//! with `files` sorted by path. Logs go to stderr. SIGTERM or SIGINT stops
+//! it after the current batch.
+//!
+//! Differs from Node: the catch-up walk runs on this thread, pausing every
+//! 64 files to take deliveries and run a due batch; Node's walk interleaves
+//! with its event loop at every await. The markdown status refresh at the
+//! start of a catch-up has no store to read here and is left out.
+
+use super::super::node_path::{join, relative};
+use super::super::policy::ProjectFilePolicy;
+use super::super::walker::{WalkState, is_path_protected, walk};
+use super::dry::DryProcessor;
+use super::errors::{FSEVENTS_GAP_SCAN_INTERVAL_MS, WatchError};
+use super::native::{Delivery, ParcelKind};
+use super::queue::{BatchReport, EventOptions, FileEvent, FileProcessor, Notice, Queue, WorkKind};
+use super::recovery::{ScanOutcome, now_ms};
+use super::subscription::{Signal, UpdateState, WatcherSubscription};
+use anyhow::{Result, anyhow};
+use serde_json::json;
+use std::collections::HashSet;
+use std::io::Write;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop(_: libc::c_int) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+const WALK_PUMP_EVERY: usize = 64;
+
+struct Owner {
+    root: String,
+    tag: String,
+    policy: Rc<ProjectFilePolicy>,
+    sub: WatcherSubscription,
+    rx: Receiver<Delivery>,
+    reconcile_requested: bool,
+    reconcile_retry_at: Option<Instant>,
+    incomplete_retries: u32,
+    gap_scan_at: Option<Instant>,
+    last_reconcile_start: Option<Instant>,
+    gap_generation: u64,
+    batches: u64,
+}
+
+impl Owner {
+    fn apply(&mut self, signals: Vec<Signal>, queue: &mut Queue, proc: &DryProcessor) {
+        for signal in signals {
+            match signal {
+                Signal::Events(events) => {
+                    for e in events {
+                        let event = if e.kind == ParcelKind::Delete { FileEvent::Unlink } else { FileEvent::Change };
+                        queue.handle_file_event(event, &e.path, EventOptions::default(), &|p| proc.meta_has(p));
+                    }
+                }
+                Signal::Error(err) => {
+                    eprintln!("[{}] Watcher error: {err}", self.tag);
+                    self.gap_generation += 1;
+                }
+                Signal::Gap(_) => self.request_gap_scan(),
+                Signal::Terminal(_) | Signal::ResubscribeDue => self.reconcile_requested = true,
+                Signal::Retry { error, vanished, delay_ms } => eprintln!(
+                    "[{}] Subscribe failed on vanished path {}, retrying in {}s ({error})",
+                    self.tag,
+                    if vanished.is_empty() { "(not reported)" } else { &vanished },
+                    delay_ms / 1000
+                ),
+            }
+        }
+        self.notices(queue);
+    }
+
+    fn notices(&mut self, queue: &mut Queue) {
+        for notice in std::mem::take(&mut queue.notices) {
+            match notice {
+                Notice::Log(line) => eprintln!("{line}"),
+                Notice::PolicyChange => self.reconcile_requested = true,
+                Notice::TerminalFailure(p) => eprintln!("[{}] terminal failure {p}", self.tag),
+                _ => {}
+            }
+        }
+    }
+
+    /// `requestGapScan`: at most 1 gap catch-up every 30 s.
+    fn request_gap_scan(&mut self) {
+        if self.gap_scan_at.is_some() {
+            return;
+        }
+        let interval = Duration::from_millis(FSEVENTS_GAP_SCAN_INTERVAL_MS);
+        let remaining = self.last_reconcile_start.map(|t| interval.saturating_sub(t.elapsed()));
+        if self.reconcile_requested || remaining.is_some_and(|r| !r.is_zero()) {
+            self.gap_scan_at = Some(Instant::now() + remaining.unwrap_or_default().max(interval));
+            return;
+        }
+        self.reconcile_requested = true;
+    }
+
+    /// Take every delivery waiting, then the subscription's due timers.
+    fn pump(&mut self, queue: &mut Queue, proc: &DryProcessor) {
+        while let Ok(delivery) = self.rx.try_recv() {
+            self.deliver(delivery, queue, proc);
+        }
+        self.timers(queue, proc);
+    }
+
+    fn deliver(&mut self, delivery: Delivery, queue: &mut Queue, proc: &DryProcessor) {
+        let mut signals = Vec::new();
+        self.sub.on_delivery(delivery, &self.policy, Instant::now(), &mut signals);
+        self.apply(signals, queue, proc);
+    }
+
+    fn timers(&mut self, queue: &mut Queue, proc: &DryProcessor) {
+        let mut signals = Vec::new();
+        if let Err(e) = self.sub.poll_timers(Instant::now(), &mut signals) {
+            eprintln!("[{}] Subscribe failed: {e}", self.tag);
+        }
+        self.apply(signals, queue, proc);
+        let now = Instant::now();
+        if self.gap_scan_at.is_some_and(|t| t <= now) {
+            self.gap_scan_at = None;
+            self.reconcile_requested = true;
+        }
+    }
+
+    fn print(&mut self, report: BatchReport) {
+        self.batches += 1;
+        let mut files: Vec<(String, &'static str, Option<String>)> =
+            report.results.into_iter().map(|r| (relative(&self.root, &r.path), r.action, r.reason)).collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let line = json!({
+            "batch": self.batches,
+            "lane": if report.kind == WorkKind::Live { "live" } else { "background" },
+            "files": files.iter().map(|(path, action, reason)| json!({"path": path, "action": action, "reason": reason})).collect::<Vec<_>>(),
+        });
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+
+    /// One pass of `reconcile`'s loop: re-subscribe if policy asks, walk,
+    /// queue every file as catch-up and every unseen known path as cleanup.
+    /// Returns false when it must wait for the subscription.
+    fn reconcile(&mut self, queue: &mut Queue, proc: &mut DryProcessor) -> bool {
+        self.policy.invalidate_ignore_cache();
+        let mut signals = Vec::new();
+        let update = self.sub.update(Instant::now(), &mut signals);
+        self.apply(signals, queue, proc);
+        match update {
+            Ok(UpdateState::Waiting) => return false,
+            Ok(UpdateState::Done) => {}
+            Err(e) => {
+                eprintln!("[{}] Reconciliation failed: {e}", self.tag);
+                self.sub.recovery.attempt_failed(false, false);
+                self.reconcile_requested = false;
+                return true;
+            }
+        }
+        self.reconcile_requested = false;
+        self.last_reconcile_start = Some(Instant::now());
+        let observed_gap_generation = self.gap_generation;
+        let scan = self.sub.recovery.begin_scan();
+        let known = proc.known_paths();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut state = WalkState::default();
+        let root = self.root.clone();
+        let policy = self.policy.clone();
+        let mut walked = 0usize;
+        walk(&root, &policy, &mut state, &mut |rel| {
+            let absolute = join(&root, &rel);
+            let options = EventOptions {
+                force_reprocess: proc.needs_reprocess(&absolute),
+                work_kind: Some(WorkKind::Catchup),
+                ..Default::default()
+            };
+            queue.handle_file_event(FileEvent::Change, &absolute, options, &|p| proc.meta_has(p));
+            seen.insert(absolute);
+            walked += 1;
+            if walked.is_multiple_of(WALK_PUMP_EVERY) {
+                self.pump(queue, proc);
+                self.fire_if_due(queue, proc);
+            }
+            !STOP.load(Ordering::SeqCst)
+        });
+        for known_path in known {
+            if !seen.contains(&known_path) && !is_path_protected(&known_path, &state) {
+                let options = EventOptions { force_delete: true, work_kind: Some(WorkKind::Cleanup), ..Default::default() };
+                queue.handle_file_event(FileEvent::Unlink, &known_path, options, &|p| proc.meta_has(p));
+            }
+        }
+        self.notices(queue);
+        let outcome = if STOP.load(Ordering::SeqCst) {
+            ScanOutcome::Aborted
+        } else if !state.root_complete || !state.errors.is_empty() {
+            eprintln!("[{}] Reconciliation incomplete at {} path(s)", self.tag, state.errors.len());
+            if self.incomplete_retries < 3 {
+                self.incomplete_retries += 1;
+                self.reconcile_retry_at = Some(Instant::now() + Duration::from_millis(1000 << (self.incomplete_retries - 1)));
+            }
+            ScanOutcome::Incomplete
+        } else {
+            self.incomplete_retries = 0;
+            if observed_gap_generation != self.gap_generation {
+                eprintln!("[{}] events were missed during the catch-up", self.tag);
+            }
+            ScanOutcome::Complete
+        };
+        self.sub.recovery.finish_scan(scan, outcome);
+        eprintln!(
+            "[{}] catch-up {:?}: {} files walked, {} folders watched",
+            self.tag,
+            outcome,
+            seen.len(),
+            self.sub.watched_count()
+        );
+        true
+    }
+
+    fn fire_if_due(&mut self, queue: &mut Queue, proc: &mut DryProcessor) {
+        if queue.due().is_some_and(|due| due <= now_ms()) {
+            let report = queue.fire(proc, &mut |q, p| self.pump(q, p));
+            if let Some(report) = report {
+                self.print(report);
+            }
+            self.notices(queue);
+        }
+    }
+
+    fn next_deadline(&self, queue: &Queue) -> Option<Instant> {
+        let queue_due = queue.due().map(|due| Instant::now() + Duration::from_millis(due.saturating_sub(now_ms())));
+        [queue_due, self.sub.next_deadline(), self.reconcile_retry_at, self.gap_scan_at].into_iter().flatten().min()
+    }
+}
+
+pub fn cli_watch(args: &[(String, String)]) -> Result<()> {
+    let root = args.iter().find(|(k, _)| k == "root").map(|(_, v)| v.clone()).ok_or_else(|| anyhow!("--root is required"))?;
+    let root = crate::paths::resolve(&std::env::current_dir()?.to_string_lossy(), &root);
+    unsafe {
+        libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_stop as *const () as libc::sighandler_t);
+    }
+    let policy = Rc::new(ProjectFilePolicy::new(&root));
+    let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), 1);
+    let mut proc = DryProcessor::new(policy.clone());
+    let (tx, rx) = channel();
+    let mut owner = Owner {
+        tag: format!("watch:{}", root.rsplit('/').next().unwrap_or_default()),
+        root: root.clone(),
+        policy,
+        sub: WatcherSubscription::new(&root, tx),
+        rx,
+        reconcile_requested: false,
+        reconcile_retry_at: None,
+        incomplete_retries: 0,
+        gap_scan_at: None,
+        last_reconcile_start: None,
+        gap_generation: 0,
+        batches: 0,
+    };
+    // startWatcher: `await subscription.update(); reconcile();`
+    let mut signals = Vec::new();
+    match owner.sub.update(Instant::now(), &mut signals) {
+        Ok(_) => {}
+        Err(WatchError { message, .. }) => return Err(anyhow!("subscribe failed: {message}")),
+    }
+    owner.apply(signals, &mut queue, &proc);
+    eprintln!("[{}] subscribed, {} folders watched", owner.tag, owner.sub.watched_count());
+    owner.reconcile_requested = true;
+
+    while !STOP.load(Ordering::SeqCst) {
+        if owner.reconcile_retry_at.is_some_and(|t| t <= Instant::now()) {
+            owner.reconcile_retry_at = None;
+            owner.reconcile_requested = true;
+        }
+        if owner.reconcile_requested && !owner.sub.busy() {
+            owner.reconcile(&mut queue, &mut proc);
+        }
+        owner.fire_if_due(&mut queue, &mut proc);
+        if STOP.load(Ordering::SeqCst) {
+            break;
+        }
+        let wait = owner
+            .next_deadline(&queue)
+            .map(|t| t.saturating_duration_since(Instant::now()))
+            .unwrap_or(Duration::from_millis(250))
+            .min(Duration::from_millis(250));
+        match owner.rx.recv_timeout(wait) {
+            Ok(delivery) => {
+                owner.deliver(delivery, &mut queue, &proc);
+                owner.pump(&mut queue, &proc);
+            }
+            Err(RecvTimeoutError::Timeout) => owner.timers(&mut queue, &proc),
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    queue.close();
+    owner.sub.retire();
+    owner.sub.detach();
+    eprintln!("[{}] stopped after {} batches", owner.tag, owner.batches);
+    Ok(())
+}
