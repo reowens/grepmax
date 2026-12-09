@@ -32,6 +32,29 @@ sha1_smol = "1"
 tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 
+# R6-2b chunking: tree-sitter and every grammar gmax loads, each crate pinned
+# to the release its WASM file comes from (src/lib/core/languages.ts).
+regex = "1"
+sha2 = "0.11"
+tree-sitter = "=0.27.2"
+tree-sitter-bash = "=0.25.1"
+tree-sitter-c = "=0.24.2"
+tree-sitter-c-sharp = "=0.24.0"
+tree-sitter-cpp = "=0.23.4"
+tree-sitter-go = "=0.25.0"
+tree-sitter-java = "=0.23.5"
+tree-sitter-json = "=0.24.8"
+# Kotlin 0.3.8 compiled from its published crate (grammars/kotlin explains why).
+tree-sitter-kotlin = { package = "tree-sitter-kotlin-0-3-8", path = "grammars/kotlin" }
+tree-sitter-lua = "=0.5.0"
+tree-sitter-php = "=0.25.2"
+tree-sitter-python = "=0.25.0"
+tree-sitter-ruby = "=0.23.1"
+tree-sitter-rust = "=0.24.2"
+tree-sitter-scala = "=0.26.14"
+tree-sitter-swift = "=0.7.4"
+tree-sitter-typescript = "=0.23.2"
+
 [profile.release]
 debug = 0
 incremental = false

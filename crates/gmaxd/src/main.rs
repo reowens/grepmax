@@ -5,6 +5,7 @@
 //! with a baseline from `src/eval-search-baseline.ts`.
 
 mod answer;
+mod chunk;
 mod encode;
 mod gate;
 mod pagerank;
@@ -27,7 +28,8 @@ const USAGE: &str = "usage:
   gmaxd serve --store <dir with chunks.lance> --socket <path> --project-root <root>...
               --models <models dir> --ort-lib <libonnxruntime.so>
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
-             --baseline-off <json> --baseline-on <json> --out <dir>";
+             --baseline-off <json> --baseline-on <json> --out <dir>
+  gmaxd chunk --file <path> [--file <path>...]";
 
 struct Server {
     store: store::Store,
@@ -60,6 +62,7 @@ fn main() -> Result<()> {
     match sub.as_str() {
         "serve" => rt.block_on(serve(&args)),
         "gate" => rt.block_on(gate::run(&args)),
+        "chunk" => chunk::run(&args),
         _ => bail!("{USAGE}"),
     }
 }
