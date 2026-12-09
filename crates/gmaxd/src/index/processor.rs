@@ -1,0 +1,288 @@
+//! The real [`FileProcessor`]: `processOne` in `batch-processor.ts`
+//! (`ProjectBatchProcessor.processBatch`) with the worker in process. It
+//! classifies, takes the cache and mtime fast paths, reads the file's stored
+//! rows, runs the worker with their reuse keys, keeps the stored rows it can
+//! and classifies again before the result may be written. `write` makes 1
+//! `writeRows` call for every file the queue commits together, then the meta
+//! puts and deletes, as `writeSettled` and the end of `processBatch` do.
+//!
+//! The processor holds a shared store lease from `new` until it is dropped,
+//! as `VectorDB.getLease` holds one for the life of the process.
+//!
+//! Left to the queue (R6-2d3b): the watchdog and pause aborts and refusing
+//! the remote-embedding route. Node's remote path (`backgroundEmbeddingClient`)
+//! is not ported. A worker failure is a retry, as Node's is while its pool is
+//! healthy; there is no pool to fall unhealthy.
+
+use super::coherence::{CURRENT_META_HASH_VERSION, is_file_cached, is_meta_entry_cache_current, is_off_generation};
+use super::meta_port::{DocStatusRefresh, MetaEntry, MetaStore};
+use super::worker::{Worker, WorkerError, snapshot_mtime_ms};
+use crate::lease::{Options, StoreLease};
+use crate::walk::content::{SnapshotError, mtime_ms, read_file_snapshot};
+use crate::walk::node_path::basename;
+use crate::walk::policy::{FileStatus, ProjectFilePolicy};
+use crate::walk::watch::queue::{FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
+use crate::write::rows::{RowWrite, apply_reused_embeddings, keep_stored_rows, write_rows};
+use crate::write::table::WriteTable;
+use anyhow::Result;
+use regex::Regex;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+/// A file's result as the queue carries it: the meta entry to put and, for
+/// a full rewrite, the rows to write, taken by the `write` that commits it.
+#[derive(Debug)]
+pub struct Pending {
+    pub entry: MetaEntry,
+    pub rows: RefCell<Option<RowWrite>>,
+}
+
+pub type PendingMeta = Rc<Pending>;
+
+fn pending(entry: MetaEntry, rows: Option<RowWrite>) -> PendingMeta {
+    Rc::new(Pending { entry, rows: RefCell::new(rows) })
+}
+
+/// `isLanceCorruptionError`.
+static LANCE_CORRUPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Not found:.*\.lance(?:[^a-z]|$)").unwrap());
+
+pub struct IndexProcessor<W: Worker> {
+    policy: Rc<ProjectFilePolicy>,
+    worker: W,
+    meta: Box<dyn MetaStore>,
+    db: WriteTable,
+    rt: tokio::runtime::Runtime,
+    lease: StoreLease,
+    /// `migrationTarget()`.
+    generation_target: Option<String>,
+    /// `embeddingGenerationMark(pool.generation)`.
+    generation_mark: Option<String>,
+}
+
+impl<W: Worker> IndexProcessor<W> {
+    pub fn new(
+        policy: Rc<ProjectFilePolicy>,
+        store_dir: &str,
+        worker: W,
+        meta: Box<dyn MetaStore>,
+        generation_target: Option<String>,
+        generation_mark: Option<String>,
+    ) -> Result<Self> {
+        std::fs::create_dir_all(store_dir)?;
+        let mut lease = StoreLease::acquire_shared(Options::new(store_dir).role("gmaxd"))?;
+        let opened = (|| {
+            let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+            let db = rt.block_on(WriteTable::connect(store_dir))?;
+            Ok::<_, anyhow::Error>((rt, db))
+        })();
+        let (rt, db) = match opened {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = lease.release();
+                return Err(e);
+            }
+        };
+        Ok(IndexProcessor { policy, worker, meta, db, rt, lease, generation_target, generation_mark })
+    }
+
+    pub fn meta(&self) -> &dyn MetaStore {
+        self.meta.as_ref()
+    }
+
+    pub fn table(&self) -> &WriteTable {
+        &self.db
+    }
+
+    pub fn block_on<F: std::future::Future>(&self, f: F) -> F::Output {
+        self.rt.block_on(f)
+    }
+
+    /// Releases the store lease now rather than at drop.
+    pub fn close(mut self) -> Result<()> {
+        self.lease.release()
+    }
+
+    fn root(&self) -> &str {
+        &self.policy.project_root
+    }
+
+    /// `processOne`'s catch for an error before the worker's result.
+    fn failed(&self, abs_path: &str, error: &str, not_found: bool) -> FileOutcome<PendingMeta> {
+        if not_found {
+            return FileOutcome::PureDelete;
+        }
+        eprintln!("[gmaxd] Failed to process {abs_path}: {error}");
+        FileOutcome::Retry
+    }
+
+    fn snapshot_failed(&self, abs_path: &str, e: SnapshotError) -> FileOutcome<PendingMeta> {
+        let not_found = matches!(&e, SnapshotError::Io(io) if io.kind() == std::io::ErrorKind::NotFound);
+        self.failed(abs_path, &e.to_string(), not_found)
+    }
+}
+
+impl<W: Worker> Drop for IndexProcessor<W> {
+    fn drop(&mut self) {
+        if !self.lease.released() {
+            let _ = self.lease.release();
+        }
+    }
+}
+
+impl<W: Worker> FileProcessor for IndexProcessor<W> {
+    type Meta = PendingMeta;
+
+    fn meta_has(&self, path: &str) -> bool {
+        self.meta.get(path).is_some()
+    }
+
+    fn process_one(&mut self, abs_path: &str, event: FileEvent, force: bool, disk_critical: bool) -> FileOutcome<PendingMeta> {
+        let stats = match self.policy.classify_file(abs_path) {
+            FileStatus::Error { error, .. } => {
+                eprintln!("[gmaxd] Policy could not classify {abs_path}: {error}");
+                return FileOutcome::Retry;
+            }
+            FileStatus::Excluded(_) | FileStatus::Missing => {
+                return if event == FileEvent::Unlink || self.meta.get(abs_path).is_some() {
+                    FileOutcome::PureDelete
+                } else {
+                    FileOutcome::Unchanged
+                };
+            }
+            FileStatus::Indexable(stats) => stats,
+        };
+        if disk_critical {
+            return FileOutcome::Defer { reason: "disk-pressure", stop: false, backend_unavailable: false };
+        }
+        let target = self.generation_target.as_deref();
+        let cached = self.meta.get(abs_path);
+        let force_reprocess = force || is_off_generation(cached.as_ref(), target);
+        let cache_current = is_meta_entry_cache_current(cached.as_ref(), target);
+        let (stat_mtime, stat_size) = (mtime_ms(&stats), stats.len());
+        if !force_reprocess && cache_current && is_file_cached(cached.as_ref(), stat_mtime, stat_size) {
+            return FileOutcome::Unchanged;
+        }
+
+        // Only the mtime changed: verify in process.
+        if !force_reprocess
+            && let Some(c) = cached.as_ref().filter(|c| {
+                c.doc_status_refresh != Some(DocStatusRefresh::Pending) && !c.hash.is_empty() && c.size == stat_size
+            })
+        {
+            let snapshot = match read_file_snapshot(abs_path, Some(self.root())) {
+                Ok(s) => s,
+                Err(e) => return self.snapshot_failed(abs_path, e),
+            };
+            let snap_mtime = snapshot_mtime_ms(snapshot.mtime);
+            if snapshot.size != stat_size || snap_mtime != stat_mtime {
+                return self.failed(abs_path, "File changed after policy classification", false);
+            }
+            if crate::chunk::sha256_hex(&snapshot.buffer) == c.hash {
+                let entry = MetaEntry { mtime_ms: snap_mtime, ..c.clone() };
+                return FileOutcome::Updated { meta: pending(entry, None), replace: false, reindexed: false };
+            }
+        }
+
+        // A forced reprocess is a repair; it must not trust what is stored.
+        let stored = match cached.as_ref() {
+            Some(c) if !force_reprocess && c.has_vectors != Some(false) && !c.hash.is_empty() => {
+                match self.rt.block_on(self.db.get_stored_rows(abs_path)) {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        eprintln!("[gmaxd] stored row lookup failed for {abs_path}: {e:#}");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        let started = std::time::Instant::now();
+        let keys: Option<HashSet<String>> =
+            stored.as_ref().filter(|s| !s.embeddings.is_empty()).map(|s| s.embeddings.keys().cloned().collect());
+        let mut result = match self.worker.process_file(abs_path, &self.policy.project_root, keys.as_ref()) {
+            Ok(r) => r,
+            Err(WorkerError::NotFound(m)) => return self.failed(abs_path, &m, true),
+            Err(WorkerError::Failed(m)) => return self.failed(abs_path, &m, false),
+        };
+        if let Err(e) = apply_reused_embeddings(&mut result.records, &result.reused, stored.as_ref().map(|s| &s.embeddings)) {
+            return self.failed(abs_path, &format!("{e:#}"), false);
+        }
+        let vectors = result.records.len();
+        let reused: Vec<usize> = result.reused.iter().map(|(i, _)| *i).collect();
+        let rows = keep_stored_rows(std::mem::take(&mut result.records), &reused, stored.as_ref().map(|s| s.rows.as_slice()));
+        eprintln!(
+            "[gmaxd] Embedded {}: {vectors} chunks, {} reused, {} kept ({} moved), {} written ({:.1}s)",
+            basename(abs_path),
+            reused.len(),
+            rows.kept_ids.len() + rows.patches.len(),
+            rows.patches.len(),
+            rows.records.len(),
+            started.elapsed().as_secs_f64()
+        );
+
+        // Never commit a result that no longer describes the path.
+        match self.policy.classify_file(abs_path) {
+            FileStatus::Error { .. } => return FileOutcome::Retry,
+            FileStatus::Excluded(_) | FileStatus::Missing => return FileOutcome::PureDelete,
+            FileStatus::Indexable(current) => {
+                if mtime_ms(&current) != result.mtime_ms || current.len() != result.size {
+                    return FileOutcome::Retry;
+                }
+            }
+        }
+        let entry = MetaEntry {
+            hash: result.hash.clone(),
+            mtime_ms: result.mtime_ms,
+            size: result.size,
+            hash_version: Some(CURRENT_META_HASH_VERSION),
+            has_vectors: Some(vectors > 0),
+            doc_status_refresh: None,
+            generation: self.generation_mark.clone(),
+        };
+        if !force_reprocess
+            && cache_current
+            && cached.as_ref().is_some_and(|c| c.hash == result.hash && c.has_vectors == Some(vectors > 0))
+        {
+            return FileOutcome::Updated { meta: pending(entry, None), replace: false, reindexed: false };
+        }
+        if result.should_delete {
+            return FileOutcome::Updated { meta: pending(entry, None), replace: true, reindexed: true };
+        }
+        FileOutcome::Updated { meta: pending(entry, Some(rows)), replace: true, reindexed: true }
+    }
+
+    fn recheck(&mut self, path: &str) -> Recheck {
+        match self.policy.classify_file(path) {
+            FileStatus::Indexable(_) => Recheck::Present,
+            FileStatus::Excluded(_) | FileStatus::Missing => Recheck::Gone,
+            FileStatus::Error { .. } => Recheck::Error,
+        }
+    }
+
+    fn write(&mut self, deletes: &[String], meta: &[(String, PendingMeta, bool)], meta_deletes: &[String]) -> Result<(), WriteError> {
+        let mut rows = RowWrite::default();
+        for (_, m, _) in meta {
+            if let Some(r) = m.rows.borrow_mut().take() {
+                rows.records.extend(r.records);
+                rows.kept_ids.extend(r.kept_ids);
+                rows.patches.extend(r.patches);
+            }
+        }
+        if let Err(e) = self.rt.block_on(write_rows(&self.db, rows, deletes)) {
+            let msg = format!("{e:#}");
+            return Err(if LANCE_CORRUPTION.is_match(&msg) { WriteError::Corruption(msg) } else { WriteError::Other(msg) });
+        }
+        for (path, m, replaced) in meta {
+            self.meta.put(path, m.entry.clone(), *replaced);
+        }
+        for path in meta_deletes {
+            self.meta.delete(path);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

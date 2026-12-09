@@ -1,0 +1,191 @@
+//! The processor against a temporary store and an in-memory MetaCache, with a
+//! stand-in worker: real reads and chunking, and an embedding made from each
+//! row's text so no model is loaded. These are the processor's only checks;
+//! no Node comparison covers it yet.
+
+use super::*;
+use crate::embed::reuse_key;
+use crate::index::meta_port::MemoryMeta;
+use crate::index::worker::{FileResult, read_and_chunk};
+use crate::write::rows::{Embedding, prepare_records};
+use std::cell::Cell;
+
+#[derive(Default)]
+struct StubWorker {
+    embedded: Cell<usize>,
+}
+
+fn fake_embedding(text: &str) -> Embedding {
+    let digest = crate::chunk::sha256_hex(text.as_bytes());
+    let seed = digest.as_bytes();
+    let vector = (0..crate::embed::VECTOR_DIM).map(|i| seed[i % seed.len()] as f32 / 255.0).collect();
+    Embedding {
+        vector,
+        colbert: seed[..8].to_vec(),
+        colbert_scale: 0.5,
+        pooled_colbert_48d: Some((0..48).map(|i| seed[i % seed.len()] as f32).collect()),
+        doc_token_ids: Some(vec![101, 2, 102]),
+    }
+}
+
+impl Worker for StubWorker {
+    fn process_file(&self, abs_path: &str, root: &str, keys: Option<&HashSet<String>>) -> Result<FileResult, WorkerError> {
+        let (hash, mtime_ms, size, rows) = read_and_chunk(abs_path, root)?;
+        let Some(rows) = rows else {
+            return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: vec![], reused: vec![] });
+        };
+        let mut reused = Vec::new();
+        let texts: Vec<String> = rows.iter().map(|r| r.content.clone()).collect();
+        let mut records = prepare_records(abs_path, &hash, rows);
+        for (i, (r, text)) in records.iter_mut().zip(texts).enumerate() {
+            let key = reuse_key(&text);
+            if keys.is_some_and(|k| k.contains(&key)) {
+                reused.push((i, key));
+            } else {
+                r.embedding = fake_embedding(&text);
+                self.embedded.set(self.embedded.get() + 1);
+            }
+        }
+        Ok(FileResult { hash, mtime_ms, size, should_delete: false, records, reused })
+    }
+}
+
+fn setup(name: &str) -> (String, String, IndexProcessor<StubWorker>) {
+    let dir = std::env::temp_dir().join(format!("gmaxd-index-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let store = dir.join("store").to_string_lossy().into_owned();
+    let policy = Rc::new(ProjectFilePolicy::new(&root));
+    let p = IndexProcessor::new(policy, &store, StubWorker::default(), Box::new(MemoryMeta::new()), None, Some("g/chunker-7".into()))
+        .unwrap();
+    (root, store, p)
+}
+
+/// Each stored row of the path as (id, start_line, content).
+fn stored(p: &IndexProcessor<StubWorker>, path: &str) -> Vec<(String, i64, String)> {
+    let rows = p.block_on(p.table().get_stored_rows(path)).unwrap();
+    let mut out: Vec<(String, i64, String)> = rows
+        .rows
+        .iter()
+        .map(|r| (r.id.clone(), r.position.start_line, r.key.clone()))
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+fn commit(p: &mut IndexProcessor<StubWorker>, path: &str, outcome: FileOutcome<PendingMeta>) {
+    match outcome {
+        FileOutcome::Updated { meta, replace, .. } => {
+            let deletes = if replace { vec![path.to_string()] } else { vec![] };
+            p.write(&deletes, &[(path.to_string(), meta, replace)], &[]).unwrap();
+        }
+        FileOutcome::PureDelete => p.write(&[path.to_string()], &[], &[path.to_string()]).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+const FIRST: &str = "export function alpha(a: number): number {\n  return a + 1;\n}\n\nexport function beta(b: string): string {\n  return b.trim();\n}\n";
+
+#[test]
+fn indexes_reuses_and_deletes() {
+    let (root, _store, mut p) = setup("cycle");
+    let file = format!("{root}/a.ts");
+    std::fs::write(&file, FIRST).unwrap();
+
+    let first = p.process_one(&file, FileEvent::Change, false, false);
+    assert!(matches!(first, FileOutcome::Updated { replace: true, reindexed: true, .. }), "{first:?}");
+    commit(&mut p, &file, first);
+    let before = stored(&p, &file);
+    assert!(!before.is_empty());
+    let entry = p.meta().get(&file).unwrap();
+    assert_eq!((entry.has_vectors, entry.hash_version, entry.generation.as_deref()), (Some(true), Some(1), Some("g/chunker-7")));
+    let embedded = p.worker.embedded.get();
+
+    // Unchanged on disk: nothing to do.
+    assert!(matches!(p.process_one(&file, FileEvent::Change, false, false), FileOutcome::Unchanged));
+
+    // An mtime touch with equal content takes the fast path.
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+    drop(f);
+    match p.process_one(&file, FileEvent::Change, false, false) {
+        FileOutcome::Updated { meta, replace: false, reindexed: false } => {
+            assert!(meta.rows.borrow().is_none());
+            p.write(&[], &[(file.clone(), meta, false)], &[]).unwrap();
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(p.worker.embedded.get(), embedded);
+
+    // An edit below both functions: their embeddings are reused and the rows
+    // that did not move stay. (Without an id index a moved row cannot be
+    // patched and is written anew, as in Node.)
+    std::fs::write(&file, format!("{FIRST}\nexport function gamma(): number {{\n  return 3;\n}}\n")).unwrap();
+    let edited = p.process_one(&file, FileEvent::Change, false, false);
+    let FileOutcome::Updated { meta, replace: true, reindexed: true } = &edited else { panic!("{edited:?}") };
+    {
+        let rows = meta.rows.borrow();
+        let rows = rows.as_ref().unwrap();
+        assert!(!rows.kept_ids.is_empty(), "{rows:?}");
+    }
+    commit(&mut p, &file, edited);
+    let after = stored(&p, &file);
+    let before_ids: HashSet<&String> = before.iter().map(|r| &r.0).collect();
+    assert!(after.iter().any(|r| before_ids.contains(&r.0)), "a stored row stays");
+    assert!(p.worker.embedded.get() > embedded);
+
+    // The file goes.
+    std::fs::remove_file(&file).unwrap();
+    let gone = p.process_one(&file, FileEvent::Unlink, false, false);
+    assert!(matches!(gone, FileOutcome::PureDelete));
+    commit(&mut p, &file, gone);
+    assert!(stored(&p, &file).is_empty());
+    assert!(p.meta().get(&file).is_none());
+    p.close().unwrap();
+}
+
+#[test]
+fn a_generated_file_has_no_rows_and_a_forced_file_is_rewritten() {
+    let (root, _store, mut p) = setup("generated");
+    let generated = format!("{root}/g.ts");
+    std::fs::write(&generated, "// @generated by a tool\nexport {};\n").unwrap();
+    match p.process_one(&generated, FileEvent::Change, false, false) {
+        FileOutcome::Updated { meta, replace: true, reindexed: true } => {
+            assert_eq!(meta.entry.has_vectors, Some(false));
+            assert!(meta.rows.borrow().is_none());
+        }
+        other => panic!("{other:?}"),
+    }
+    let file = format!("{root}/a.ts");
+    std::fs::write(&file, FIRST).unwrap();
+    let first = p.process_one(&file, FileEvent::Change, false, false);
+    commit(&mut p, &file, first);
+    let before = stored(&p, &file);
+    // force: no stored rows are read, so every row is written anew.
+    let forced = p.process_one(&file, FileEvent::Change, true, false);
+    commit(&mut p, &file, forced);
+    let after = stored(&p, &file);
+    assert_eq!(before.len(), after.len());
+    assert!(after.iter().all(|r| !before.iter().any(|b| b.0 == r.0)));
+}
+
+#[test]
+fn moved_rows_are_patched_in_place_with_an_id_index() {
+    let (root, _store, mut p) = setup("patch");
+    let file = format!("{root}/a.ts");
+    std::fs::write(&file, FIRST).unwrap();
+    let first = p.process_one(&file, FileEvent::Change, false, false);
+    commit(&mut p, &file, first);
+    p.block_on(p.table().ensure_scalar_index("id", "id_idx")).unwrap();
+    let before = stored(&p, &file);
+    std::fs::write(&file, format!("export const gamma = 3;\n\n{FIRST}")).unwrap();
+    let edited = p.process_one(&file, FileEvent::Change, false, false);
+    let FileOutcome::Updated { meta, .. } = &edited else { panic!("{edited:?}") };
+    assert!(!meta.rows.borrow().as_ref().unwrap().patches.is_empty());
+    commit(&mut p, &file, edited);
+    let after = stored(&p, &file);
+    let moved: Vec<_> = before.iter().filter_map(|b| after.iter().find(|a| a.0 == b.0).map(|a| (b.1, a.1))).collect();
+    assert!(!moved.is_empty() && moved.iter().all(|(old, new)| new > old), "{moved:?}");
+}
