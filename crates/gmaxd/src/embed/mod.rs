@@ -16,7 +16,7 @@ use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use tokenizers::Tokenizer;
 
 pub const COLBERT_MODEL: &str = "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8";
@@ -90,6 +90,16 @@ fn session(env: &ort::environment::Environment, model: &Path) -> Result<Session>
         .map_err(|e| anyhow!("{e}"))
 }
 
+/// A session's lock. A panic while it was held (in this crate's code around
+/// the run; ONNX Runtime's state is not left half-written by a Rust panic)
+/// poisons it; the poison is cleared so the next file or query can use it.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|poisoned| {
+        m.clear_poison();
+        poisoned.into_inner()
+    })
+}
+
 fn i64_tensor(v: &[i64]) -> Result<Tensor<i64>> {
     Tensor::from_array(([1usize, v.len()], v.to_vec().into_boxed_slice())).map_err(|e| anyhow!("{e}"))
 }
@@ -148,7 +158,7 @@ impl Embedder {
     /// `GraniteModel.inferBatch` for 1 text, then `meanPool` at 384 dimensions.
     pub fn dense(&self, text: &str) -> Result<Vec<f32>> {
         let (ids, mask) = self.dense_ids(text)?;
-        let mut session = self.dense.lock().map_err(|_| anyhow!("dense session poisoned"))?;
+        let mut session = lock(&self.dense);
         let names: Vec<String> = session.inputs().iter().map(|i| i.name().to_string()).collect();
         let mut inputs: Vec<(String, Tensor<i64>)> = Vec::new();
         for name in &names {
@@ -192,20 +202,36 @@ impl Embedder {
         Ok(sum)
     }
 
+    /// The ColBERT tokenizer and its `[CLS]` and `[SEP]` ids, for the query
+    /// encoder built on this embedder.
+    pub(crate) fn colbert_tokenizer(&self) -> &Tokenizer {
+        &self.colbert_tok
+    }
+
+    pub(crate) fn colbert_cls_sep(&self) -> (i64, i64) {
+        (self.cls, self.sep)
+    }
+
+    /// The ColBERT model on 1 row of ids, every position attended: the
+    /// output's sequence length, width and values.
+    pub(crate) fn run_colbert(&self, ids: &[i64]) -> Result<(usize, usize, Vec<f32>)> {
+        let mask = vec![1i64; ids.len()];
+        let mut session = lock(&self.colbert);
+        let first_output = session.outputs()[0].name().to_string();
+        let out = session.run(vec![
+            ("input_ids".to_string(), i64_tensor(ids)?),
+            ("attention_mask".to_string(), i64_tensor(&mask)?),
+        ])?;
+        let (shape, data) = out.get(&first_output).context("no ColBERT output")?.try_extract_tensor::<f32>()?;
+        Ok((shape[1] as usize, shape[2] as usize, data.to_vec()))
+    }
+
     /// `ColbertModel.inferBatch` for 1 text: each token row divided by its L2
     /// norm (f64, stored as f32), int8 at 127 / max, the max as scale, and the
     /// mean of the normalized rows (an f32 sum), L2 normalized.
     pub fn colbert(&self, text: &str) -> Result<(Vec<i8>, f64, Vec<f32>, Vec<i64>)> {
         let ids = self.colbert_doc_ids(text)?;
-        let mask = vec![1i64; ids.len()];
-        let mut session = self.colbert.lock().map_err(|_| anyhow!("colbert session poisoned"))?;
-        let first_output = session.outputs()[0].name().to_string();
-        let out = session.run(vec![
-            ("input_ids".to_string(), i64_tensor(&ids)?),
-            ("attention_mask".to_string(), i64_tensor(&mask)?),
-        ])?;
-        let (shape, data) = out.get(&first_output).context("no ColBERT output")?.try_extract_tensor::<f32>()?;
-        let dim = shape[2] as usize;
+        let (_, dim, data) = self.run_colbert(&ids)?;
         let len = ids.len();
         let mut normalized = vec![0f32; len * dim];
         let mut max_val = 0f64;
@@ -301,13 +327,14 @@ pub fn embedding_json(e: &DocEmbedding) -> Value {
     })
 }
 
-/// `gmaxd embed --models <dir> --ort-lib <lib> (--texts <json array> | --file <path>...)`:
+/// `gmaxd embed --models <dir> --ort-lib <lib> (--texts <json array> | --file <path>...) [--queries <json array>]`:
 /// with `--texts`, 1 JSON line of embedding columns per text; with `--file`,
-/// `processFile` whole: 1 JSON line per file with every row and its columns.
+/// `processFile` whole: 1 JSON line per file with every row and its columns;
+/// then with `--queries`, 1 line per query from the query encoder built on
+/// the same models.
 pub fn run(args: &[(String, String)]) -> Result<()> {
     use std::io::Write;
-    const USAGE: &str =
-        "usage: gmaxd embed --models <dir> --ort-lib <lib> (--texts <json array of strings> | --file <path>...)";
+    const USAGE: &str = "usage: gmaxd embed --models <dir> --ort-lib <lib> (--texts <json array of strings> | --file <path>...) [--queries <json array of strings>]";
     let get = |k: &str| {
         args.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).ok_or_else(|| anyhow!("--{k} is required\n{USAGE}"))
     };
@@ -316,14 +343,13 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
     if texts.is_none() == files.is_empty() {
         anyhow::bail!("{USAGE}");
     }
-    let embedder = Embedder::new(Path::new(&get("models")?), Path::new(&get("ort-lib")?))?;
+    let embedder = std::sync::Arc::new(Embedder::new(Path::new(&get("models")?), Path::new(&get("ort-lib")?))?);
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     if let Some(texts) = texts {
         let texts: Vec<String> = serde_json::from_str(&std::fs::read_to_string(texts)?)?;
         for text in &texts {
             writeln!(out, "{}", embedding_json(&embedder.embed(text)?))?;
         }
-        return Ok(());
     }
     for path in files {
         let bytes = std::fs::read(path).map_err(|e| anyhow!("read {path}: {e}"))?;
@@ -347,12 +373,36 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
             .collect();
         writeln!(out, "{}", json!({"path": path, "hash": f.hash, "rows": rows}))?;
     }
+    if let Some(queries) = args.iter().find(|(k, _)| k == "queries").map(|(_, v)| v) {
+        let encoder = crate::encode::Encoder::on(embedder.clone());
+        let queries: Vec<String> = serde_json::from_str(&std::fs::read_to_string(queries)?)?;
+        for query in &queries {
+            let q = encoder.encode_query(query)?;
+            writeln!(out, "{}", json!({"query": query, "dense": q.dense, "colbert": q.colbert}))?;
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::js_round;
+    use super::{js_round, lock};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_poisoned_session_lock_is_usable_again() {
+        let m = Arc::new(Mutex::new(1));
+        let held = m.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = held.lock().unwrap();
+            panic!("injected panic while the lock is held");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        *lock(&m) += 1;
+        assert!(!m.is_poisoned());
+        assert_eq!(*m.lock().unwrap(), 2);
+    }
 
     #[test]
     fn js_round_halves_up() {

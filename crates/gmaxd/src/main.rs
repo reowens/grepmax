@@ -41,7 +41,7 @@ const USAGE: &str = "usage:
   gmaxd watch --root <dir>
   gmaxd index --root <dir> --store <dir> --models <models dir> --ort-lib <libonnxruntime.so> [--reset 1]
   gmaxd chunk --file <path> [--file <path>...]
-  gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)
+  gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...) [--queries <json array>]
   gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage
   gmaxd replay --store <dir> --states <jsonl> --models <models dir> --ort-lib <libonnxruntime.so> [--id-index 1]
   gmaxd meta dump|reencode|copy|apply|watch|reconcile ...";
