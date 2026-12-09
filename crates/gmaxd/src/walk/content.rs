@@ -44,6 +44,16 @@ impl std::fmt::Display for SnapshotError {
 
 /// `readFileSnapshot(filePath, { projectRoot })`.
 pub fn read_file_snapshot(file_path: &str, project_root: Option<&str>) -> Result<Snapshot, SnapshotError> {
+    read_file_snapshot_delayed(file_path, project_root, None)
+}
+
+/// `readFileSnapshot` with a pause between the first stat and the read, so a
+/// test can change the file while it is being read.
+pub fn read_file_snapshot_delayed(
+    file_path: &str,
+    project_root: Option<&str>,
+    delay: Option<std::time::Duration>,
+) -> Result<Snapshot, SnapshotError> {
     use crate::paths::{ContainOptions, resolve_contained_path};
     let verify = ContainOptions { allow_root: None, verify_existing_target: true };
     let resolved = match project_root {
@@ -63,6 +73,9 @@ pub fn read_file_snapshot(file_path: &str, project_root: Option<&str>) -> Result
         return Err(SnapshotError::Other("File exceeds maximum allowed size".into()));
     }
     let size = before.len() as usize;
+    if let Some(delay) = delay {
+        std::thread::sleep(delay);
+    }
     let mut buffer = vec![0u8; size];
     let mut offset = 0;
     while offset < size {
