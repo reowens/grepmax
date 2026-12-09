@@ -9,6 +9,7 @@ mod chunk;
 mod embed;
 mod encode;
 mod gate;
+mod maint;
 mod pagerank;
 mod paths;
 mod rank;
@@ -33,7 +34,8 @@ const USAGE: &str = "usage:
              --baseline-off <json> --baseline-on <json> --out <dir>
   gmaxd walk --root <dir>
   gmaxd chunk --file <path> [--file <path>...]
-  gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)";
+  gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)
+  gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage";
 
 struct Server {
     store: store::Store,
@@ -61,6 +63,9 @@ fn one(args: &[(String, String)], key: &str) -> Result<String> {
 fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(sub) = argv.first() else { bail!("{USAGE}") };
+    if sub == "maint" {
+        return maint::main(&argv[1..]);
+    }
     let args = args_map(&argv[1..])?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     match sub.as_str() {

@@ -2087,8 +2087,10 @@ dependencies = [
  "futures",
  "indexmap 2.14.2",
  "lance",
+ "lance-index",
  "lance-io",
  "lancedb",
+ "libc",
  "ort",
  "regex",
  "serde",
@@ -2114,6 +2116,7 @@ dependencies = [
  "tree-sitter-scala",
  "tree-sitter-swift",
  "tree-sitter-typescript",
+ "uuid",
 ]
 
 [[package]]

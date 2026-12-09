@@ -23,6 +23,9 @@ indexmap = "2"
 lancedb = { version = "=0.42.1", default-features = false }
 lance = { version = "=15.0.0", default-features = false }
 lance-io = { version = "=15.0.0", default-features = false }
+# Store maintenance (src/maint): the inverted index parameters and index files.
+lance-index = { version = "=15.0.0", default-features = false }
+libc = "0.2"
 # ONNX Runtime is loaded at run time (load-dynamic) from onnxruntime-node's
 # 1.30.0 library, the one gmax's worker uses.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-30"] }
@@ -30,6 +33,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha1_smol = "1"
 tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
+uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 
 # R6-2b chunking: tree-sitter and every grammar gmax loads, each crate pinned
