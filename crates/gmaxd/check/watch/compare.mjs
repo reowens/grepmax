@@ -9,8 +9,9 @@
 // by lane, and compares each file's ordered (action, reason) list there. Files
 // may split across batches differently inside 1 step window, where both sides
 // had the same time to batch them: that prints as a boundary note. A file whose
-// list differs, or that lands in another step or lane, prints as a difference,
-// and the diff exits 1.
+// list differs, a file in another step or lane, the same batches in another
+// order, or a stdout line that is not a batch prints as a difference, and the
+// diff exits 1.
 import * as fs from "node:fs";
 import { runEdits } from "./edits.mjs";
 
@@ -59,16 +60,29 @@ export function diff(a, b) {
           lines.push(`DIFF ${name} ${lane} ${p}: ${xa} | ${xb}`);
         }
       }
-      if (same && shape(ba) !== shape(bb))
-        lines.push(`boundary ${name} ${lane}: ${shape(ba)} | ${shape(bb)}`);
+      const sa = ba.map((x) => shape([x]));
+      const sb = bb.map((x) => shape([x]));
+      if (same && sa.join(" ") !== sb.join(" ")) {
+        // The same batches in another order is a queue-order difference;
+        // only a different split counts as a boundary.
+        if ([...sa].sort().join(" ") === [...sb].sort().join(" ")) {
+          differences++;
+          lines.push(`DIFF ${name} ${lane} batch order: ${shape(ba)} | ${shape(bb)}`);
+        } else lines.push(`boundary ${name} ${lane}: ${shape(ba)} | ${shape(bb)}`);
+      }
     }
   }
   if (wa.order.join() !== wb.order.join()) {
     differences++;
     lines.push(`DIFF steps: ${wa.order.join(",")} | ${wb.order.join(",")}`);
   }
-  for (const [label, rec] of [["a", a], ["b", b]])
+  for (const [label, rec] of [["a", a], ["b", b]]) {
+    for (const u of rec.unreadable ?? []) {
+      differences++;
+      lines.push(`DIFF ${label} printed a line that is not a batch at ${u.t} ms: ${u.line}`);
+    }
     if (rec.exit?.code !== 0) lines.push(`note: ${label} exited ${JSON.stringify(rec.exit)}`);
+  }
   return { differences, lines };
 }
 
