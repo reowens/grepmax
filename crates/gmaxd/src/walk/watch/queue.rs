@@ -1,0 +1,1028 @@
+//! The queue in front of the batch processor, ported from
+//! `src/lib/index/batch-processor.ts` (`ProjectBatchProcessor`): which events
+//! enter, the per-path save quiet window and its maximum wait, the batch
+//! floor, the live and background fairness rule, per-path retry backoff
+//! (`computePathRetry` from `watcher-batch.ts`), the pure-delete rechecks and
+//! the requeue reasons. What happens to one file is a [`FileProcessor`]'s
+//! business, so the same queue drives the dry processor here and the real one
+//! later.
+//!
+//! Node runs a batch as a promise while events keep arriving; here a batch
+//! runs to its end inside [`Queue::run_batch`], which calls `drain` after each
+//! file and before the end-of-batch rechecks, the points where Node's event
+//! loop would have delivered them. Files run 1 at a time. The watchdog, the
+//! pause grace and the remote-embedding gate are not part of this queue.
+
+use super::super::node_path::{basename, dirname};
+use super::super::patterns::is_indexable_file;
+use super::super::policy::ProjectFilePolicy;
+use indexmap::{IndexMap, IndexSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+pub const DEBOUNCE_MS: u64 = 2000;
+pub const MAX_RETRIES: u32 = 5;
+pub const MAX_BATCH_SIZE: usize = 50;
+pub const BACKGROUND_COMMIT_FILES: usize = 10;
+pub const BACKGROUND_COMMIT_MS: u64 = 30_000;
+pub const MAX_CONSECUTIVE_LIVE_BATCHES: u32 = 3;
+pub const SAVE_QUIET_MS: u64 = 2000;
+pub const SAVE_MAX_WAIT_MS: u64 = 10_000;
+const RECENT_BATCH_WINDOW: usize = 5;
+const FILES_PER_BATCH_SLOT: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileEvent {
+    Change,
+    Unlink,
+}
+
+impl FileEvent {
+    pub fn name(self) -> &'static str {
+        match self {
+            FileEvent::Change => "change",
+            FileEvent::Unlink => "unlink",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum WorkKind {
+    Live,
+    Catchup,
+    Cleanup,
+}
+
+impl WorkKind {
+    fn priority(self) -> u8 {
+        match self {
+            WorkKind::Live => 0,
+            WorkKind::Catchup => 1,
+            WorkKind::Cleanup => 2,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            WorkKind::Live => "live",
+            WorkKind::Catchup => "catchup",
+            WorkKind::Cleanup => "cleanup",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Save {
+    first_pending_at: u64,
+    last_event_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingWork {
+    pub kind: WorkKind,
+    pub queued_at: u64,
+    save: Option<Save>,
+    bypass_quiet: bool,
+}
+
+impl PendingWork {
+    fn new(kind: WorkKind, queued_at: u64, bypass_quiet: bool) -> Self {
+        PendingWork { kind, queued_at, save: None, bypass_quiet }
+    }
+}
+
+/// `computePathRetry`: whether a failed path gets another try, and when.
+pub fn compute_path_retry(previous_failures: u32, max_failures: u32, base_delay_ms: u64) -> (bool, u32, u64) {
+    let failures = previous_failures + 1;
+    let backoff = base_delay_ms.saturating_mul(1u64 << failures.min(32)).min(30_000);
+    (failures < max_failures, failures, backoff)
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct EventOptions {
+    pub force_reprocess: bool,
+    pub force_delete: bool,
+    pub work_kind: Option<WorkKind>,
+}
+
+/// What a policy reclassification says about a path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Recheck {
+    /// `missing` or `excluded`.
+    Gone,
+    Present,
+    Error,
+}
+
+/// One file's result, in the accumulators `processOne` fills.
+#[derive(Debug)]
+pub enum FileOutcome<M> {
+    /// `retryFailures.add`: policy error, a file that changed under the read,
+    /// or a failure while the pool is healthy.
+    Retry,
+    /// `fileDeferrals.set(reason)`; `stop` also stops dispatch, and
+    /// `backend_unavailable` starts the backend backoff.
+    Defer { reason: &'static str, stop: bool, backend_unavailable: bool },
+    /// Rows and meta entry go (`deletes`, `metaDeletes`, `reindexed++`).
+    PureDelete,
+    /// Nothing to write.
+    Unchanged,
+    /// A new meta entry; `replace` also deletes the path's old rows.
+    Updated { meta: M, replace: bool, reindexed: bool },
+}
+
+#[derive(Debug, Clone)]
+pub enum WriteError {
+    DiskPressure,
+    Corruption(String),
+    Other(String),
+}
+
+pub trait FileProcessor {
+    type Meta: Clone;
+    /// `metaCache.get(path)` is set.
+    fn meta_has(&self, path: &str) -> bool;
+    /// `vectorDb.checkDiskPressure() === "critical"`.
+    fn disk_pressure_critical(&self) -> bool {
+        false
+    }
+    fn process_one(&mut self, path: &str, event: FileEvent, force_reprocess: bool, disk_critical: bool) -> FileOutcome<Self::Meta>;
+    fn recheck(&mut self, path: &str) -> Recheck;
+    /// `writeRows` with these deletes, then the meta puts and deletes.
+    fn write(
+        &mut self,
+        deletes: &[String],
+        meta: &[(String, Self::Meta, bool)],
+        meta_deletes: &[String],
+    ) -> Result<(), WriteError>;
+}
+
+/// What the owner hears from the queue (Node's callbacks and log lines).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Notice {
+    Log(String),
+    PolicyChange,
+    TerminalFailure(String),
+    PathSuccess(String),
+    Reindex(usize, u64),
+    BatchSettled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandleResult {
+    Dropped,
+    PolicyChange,
+    Queued,
+}
+
+/// One batch as it ran.
+#[derive(Debug, Clone)]
+pub struct BatchReport {
+    pub kind: WorkKind,
+    pub fair_background: bool,
+    pub files: Vec<(String, FileEvent)>,
+    pub concurrency: usize,
+    pub settled: usize,
+    pub reindexed: usize,
+    pub requeued: usize,
+    pub reasons: Vec<(String, usize)>,
+    pub remaining: usize,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueueState {
+    pub live: usize,
+    pub catchup: usize,
+    pub cleanup: usize,
+    pub active_files: usize,
+    pub oldest_live_edit_age_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    pub pending_files: usize,
+    pub processing: bool,
+    pub failed_files: usize,
+    pub recent_files: usize,
+    pub recent_reindexed: usize,
+    pub queue: QueueState,
+}
+
+pub struct Queue {
+    pub policy: Rc<ProjectFilePolicy>,
+    clock: Rc<dyn Fn() -> u64>,
+    tag: String,
+    /// Insertion order is Node's `Map` order: a set on a present key keeps its place.
+    pending: IndexMap<String, FileEvent>,
+    pending_work: HashMap<String, PendingWork>,
+    active_work: HashMap<String, PendingWork>,
+    live_batches: u32,
+    next_background: WorkKind,
+    retry_count: HashMap<String, u32>,
+    retry_at: HashMap<String, u64>,
+    terminal_failures: HashSet<String>,
+    forced_reprocess: HashMap<String, u64>,
+    force_generation: u64,
+    /// The debounce timer's due time.
+    debounce_due: Option<u64>,
+    batch_not_before: u64,
+    active_batch: bool,
+    processing: bool,
+    closed: bool,
+    pause_reason: Option<&'static str>,
+    backend_failures: u32,
+    backend_retry_at: u64,
+    policy_changed_during_batch: bool,
+    recent_batches: VecDeque<(usize, usize)>,
+    concurrency: usize,
+    pub notices: Vec<Notice>,
+}
+
+impl Queue {
+    pub fn new(policy: Rc<ProjectFilePolicy>, clock: Rc<dyn Fn() -> u64>, concurrency: usize) -> Self {
+        let tag = format!("watch:{}", basename(&policy.project_root));
+        Queue {
+            policy,
+            clock,
+            tag,
+            pending: IndexMap::new(),
+            pending_work: HashMap::new(),
+            active_work: HashMap::new(),
+            live_batches: 0,
+            next_background: WorkKind::Catchup,
+            retry_count: HashMap::new(),
+            retry_at: HashMap::new(),
+            terminal_failures: HashSet::new(),
+            forced_reprocess: HashMap::new(),
+            force_generation: 0,
+            debounce_due: None,
+            batch_not_before: 0,
+            active_batch: false,
+            processing: false,
+            closed: false,
+            pause_reason: None,
+            backend_failures: 0,
+            backend_retry_at: 0,
+            policy_changed_during_batch: false,
+            recent_batches: VecDeque::new(),
+            concurrency: concurrency.max(1),
+            notices: Vec::new(),
+        }
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    fn log(&mut self, msg: String) {
+        self.notices.push(Notice::Log(format!("[{}] {msg}", self.tag)));
+    }
+
+    /// When the debounce timer fires, if one is set.
+    pub fn due(&self) -> Option<u64> {
+        self.debounce_due
+    }
+
+    pub fn close(&mut self) {
+        self.closed = true;
+        self.debounce_due = None;
+    }
+
+    /// `pause(0)`: stop starting batches; events keep queuing.
+    pub fn pause(&mut self) {
+        self.pause_reason = Some("watcher-paused");
+    }
+
+    pub fn resume(&mut self) {
+        if self.pause_reason.take().is_some() {
+            self.schedule_pending_batch(DEBOUNCE_MS);
+        }
+    }
+
+    /// `handleFileEvent`.
+    pub fn handle_file_event(
+        &mut self,
+        event: FileEvent,
+        abs_path: &str,
+        options: EventOptions,
+        meta_has: &dyn Fn(&str) -> bool,
+    ) -> HandleResult {
+        if self.closed {
+            return HandleResult::Dropped;
+        }
+        let Some(normalized) = self.policy.normalize_event_path(abs_path) else { return HandleResult::Dropped };
+        if self.policy.is_policy_file(&normalized) && !options.force_delete {
+            if self.policy.is_ignored_by_loaded_policy(&dirname(&normalized), true) {
+                return HandleResult::Dropped;
+            }
+            self.policy.invalidate_ignore_cache();
+            if self.processing {
+                self.policy_changed_during_batch = true;
+            }
+            self.notices.push(Notice::PolicyChange);
+            return HandleResult::PolicyChange;
+        }
+        if !is_indexable_file(&normalized, 1)
+            && !meta_has(&normalized)
+            && !(event == FileEvent::Unlink && options.force_delete)
+        {
+            return HandleResult::Dropped;
+        }
+        if !options.force_delete
+            && !options.force_reprocess
+            && !meta_has(&normalized)
+            && self.policy.is_ignored_by_loaded_policy(&normalized, false)
+        {
+            return HandleResult::Dropped;
+        }
+        if options.force_reprocess {
+            self.force_generation += 1;
+            self.forced_reprocess.insert(normalized.clone(), self.force_generation);
+        }
+        self.retry_at.remove(&normalized);
+        let work = PendingWork::new(options.work_kind.unwrap_or(WorkKind::Live), self.now(), options.force_reprocess);
+        self.enqueue_work(&normalized, event, work, true);
+        self.schedule_batch(DEBOUNCE_MS);
+        HandleResult::Queued
+    }
+
+    /// `enqueueWork`.
+    fn enqueue_work(&mut self, abs_path: &str, event: FileEvent, work: PendingWork, fresh_event: bool) {
+        let pending = self.pending_work.get(abs_path).cloned();
+        let previous = pending.clone().or_else(|| self.active_work.get(abs_path).cloned());
+        let (kind, priority_queued_at) = match &previous {
+            Some(p) if work.kind.priority() >= p.kind.priority() => (p.kind, p.queued_at),
+            _ => (work.kind, work.queued_at),
+        };
+        let mut save = pending.as_ref().and_then(|p| p.save).or(if fresh_event { None } else { work.save });
+        if fresh_event && event == FileEvent::Unlink {
+            save = None;
+        } else if fresh_event && work.kind == WorkKind::Live && !work.bypass_quiet {
+            save = Some(Save {
+                first_pending_at: pending.as_ref().and_then(|p| p.save).map(|s| s.first_pending_at).unwrap_or(work.queued_at),
+                last_event_at: work.queued_at,
+            });
+        }
+        self.pending.insert(abs_path.to_string(), event);
+        let queued_at = match &previous {
+            Some(p) if p.kind == work.kind => p.queued_at.min(work.queued_at),
+            _ => priority_queued_at,
+        };
+        let bypass_quiet = pending.as_ref().is_some_and(|p| p.bypass_quiet) || work.bypass_quiet;
+        self.pending_work.insert(abs_path.to_string(), PendingWork { kind, queued_at, save, bypass_quiet });
+    }
+
+    /// `eligibleAt`.
+    fn eligible_at(&self, abs_path: &str) -> u64 {
+        let work = self.pending_work.get(abs_path);
+        let quiet_at = match (self.pending.get(abs_path), work) {
+            (Some(FileEvent::Change), Some(w)) if !w.bypass_quiet => match w.save {
+                Some(s) => (s.last_event_at + SAVE_QUIET_MS).min(s.first_pending_at + SAVE_MAX_WAIT_MS),
+                None => 0,
+            },
+            _ => 0,
+        };
+        quiet_at.max(self.retry_at.get(abs_path).copied().unwrap_or(0))
+    }
+
+    fn has_ready_live_work(&self) -> bool {
+        let now = self.now();
+        self.pending_work.iter().any(|(file, work)| work.kind == WorkKind::Live && self.eligible_at(file) <= now)
+    }
+
+    pub fn progress(&self) -> Progress {
+        let (recent_files, recent_reindexed) =
+            self.recent_batches.iter().fold((0, 0), |(f, r), (bf, br)| (f + bf, r + br));
+        let mut queue = QueueState { active_files: self.active_work.len(), ..Default::default() };
+        let mut oldest: Option<u64> = None;
+        for file in self.pending.keys() {
+            let work = self.pending_work.get(file);
+            match work.map(|w| w.kind).unwrap_or(WorkKind::Live) {
+                WorkKind::Live => queue.live += 1,
+                WorkKind::Catchup => queue.catchup += 1,
+                WorkKind::Cleanup => queue.cleanup += 1,
+            }
+            if let Some(w) = work.filter(|w| w.kind == WorkKind::Live) {
+                oldest = Some(oldest.map_or(w.queued_at, |o| o.min(w.queued_at)));
+            }
+        }
+        for w in self.active_work.values().filter(|w| w.kind == WorkKind::Live) {
+            oldest = Some(oldest.map_or(w.queued_at, |o| o.min(w.queued_at)));
+        }
+        queue.oldest_live_edit_age_ms = oldest.map(|o| self.now().saturating_sub(o));
+        Progress {
+            pending_files: self.pending.len(),
+            processing: self.processing,
+            failed_files: self.terminal_failures.len(),
+            recent_files,
+            recent_reindexed,
+            queue,
+        }
+    }
+
+    /// `scheduleBatch`.
+    fn schedule_batch(&mut self, delay_ms: u64) {
+        if self.closed || self.pause_reason.is_some() {
+            return;
+        }
+        if !self.active_batch && self.debounce_due.is_none() {
+            self.batch_not_before = self.batch_not_before.max(self.now() + delay_ms);
+        }
+        self.schedule_pending_batch(0);
+    }
+
+    /// `schedulePendingBatch`.
+    fn schedule_pending_batch(&mut self, default_delay_ms: u64) {
+        if self.closed || self.pause_reason.is_some() {
+            return;
+        }
+        let now = self.now();
+        if default_delay_ms > 0 {
+            self.batch_not_before = self.batch_not_before.max(now + default_delay_ms);
+        }
+        if self.active_batch {
+            return;
+        }
+        let Some(next) = self.pending.keys().map(|p| self.eligible_at(p)).min() else {
+            self.debounce_due = None;
+            return;
+        };
+        self.debounce_due = Some(now.max(next).max(self.batch_not_before).max(self.backend_retry_at));
+    }
+
+    /// The timer fired: `startBatch` and its settle. Returns the batch that
+    /// ran, if one did.
+    pub fn fire<P: FileProcessor>(&mut self, proc: &mut P, drain: &mut dyn FnMut(&mut Queue, &P)) -> Option<BatchReport> {
+        self.debounce_due = None;
+        if self.active_batch || self.pause_reason.is_some() {
+            return None;
+        }
+        self.active_batch = true;
+        let report = self.process_batch(proc, drain);
+        self.active_batch = false;
+        self.schedule_pending_batch(0);
+        report
+    }
+
+    fn requeue_path(&mut self, abs_path: &str, event: FileEvent, failed: bool, batch_work: &HashMap<String, PendingWork>) {
+        let work = batch_work.get(abs_path).cloned().expect("a batch path has its work");
+        if let Some(current) = self.pending.get(abs_path).copied() {
+            self.enqueue_work(abs_path, current, work, false);
+            return;
+        }
+        if failed {
+            let (retry, failures, backoff) =
+                compute_path_retry(self.retry_count.get(abs_path).copied().unwrap_or(0), MAX_RETRIES, DEBOUNCE_MS);
+            if !retry {
+                self.log(format!("Dropped {} after {MAX_RETRIES} retries", basename(abs_path)));
+                self.retry_count.remove(abs_path);
+                self.retry_at.remove(abs_path);
+                self.terminal_failures.insert(abs_path.to_string());
+                self.notices.push(Notice::TerminalFailure(abs_path.to_string()));
+                return;
+            }
+            self.retry_count.insert(abs_path.to_string(), failures);
+            self.retry_at.insert(abs_path.to_string(), self.now() + backoff);
+        }
+        self.enqueue_work(abs_path, event, work, false);
+    }
+
+    fn mark_succeeded(&mut self, abs_path: &str, batch_force: &HashMap<String, u64>) {
+        if let Some(processed) = batch_force.get(abs_path)
+            && self.forced_reprocess.get(abs_path) == Some(processed)
+        {
+            self.forced_reprocess.remove(abs_path);
+        }
+        self.retry_count.remove(abs_path);
+        self.retry_at.remove(abs_path);
+        self.terminal_failures.remove(abs_path);
+        self.notices.push(Notice::PathSuccess(abs_path.to_string()));
+    }
+
+    /// `processBatch`.
+    fn process_batch<P: FileProcessor>(&mut self, proc: &mut P, drain: &mut dyn FnMut(&mut Queue, &P)) -> Option<BatchReport> {
+        if self.closed || self.pause_reason.is_some() || self.processing || self.pending.is_empty() {
+            return None;
+        }
+        let disk_critical = proc.disk_pressure_critical();
+        if disk_critical {
+            self.log("Disk critically low — applying deletions and deferring indexing".into());
+        }
+        let now = self.now();
+        let mut ready: HashMap<WorkKind, Vec<String>> = HashMap::new();
+        for abs_path in self.pending.keys() {
+            if self.eligible_at(abs_path) > now {
+                continue;
+            }
+            let kind = self.pending_work.get(abs_path).map(|w| w.kind).unwrap_or(WorkKind::Live);
+            let list = ready.entry(kind).or_default();
+            if list.len() < MAX_BATCH_SIZE {
+                list.push(abs_path.clone());
+            }
+        }
+        let count = |k: WorkKind| ready.get(&k).map_or(0, Vec::len);
+        let background = if count(self.next_background) > 0 {
+            self.next_background
+        } else if self.next_background == WorkKind::Catchup {
+            WorkKind::Cleanup
+        } else {
+            WorkKind::Catchup
+        };
+        let fair_background =
+            count(WorkKind::Live) > 0 && count(background) > 0 && self.live_batches >= MAX_CONSECUTIVE_LIVE_BATCHES;
+        let kind = if count(WorkKind::Live) > 0 && !fair_background { WorkKind::Live } else { background };
+        let limit = if fair_background { 1 } else { MAX_BATCH_SIZE };
+        let mut batch: IndexMap<String, FileEvent> = IndexMap::new();
+        let mut batch_work: HashMap<String, PendingWork> = HashMap::new();
+        let mut batch_force: HashMap<String, u64> = HashMap::new();
+        for abs_path in ready.get(&kind).map(|v| v.as_slice()).unwrap_or(&[]).iter().take(limit) {
+            batch.insert(abs_path.clone(), self.pending[abs_path]);
+            batch_work.insert(
+                abs_path.clone(),
+                self.pending_work.get(abs_path).cloned().unwrap_or_else(|| PendingWork::new(kind, now, false)),
+            );
+            if let Some(g) = self.forced_reprocess.get(abs_path) {
+                batch_force.insert(abs_path.clone(), *g);
+            }
+        }
+        if batch.is_empty() {
+            self.schedule_pending_batch(0);
+            return None;
+        }
+        self.processing = true;
+        self.active_work = batch_work.clone();
+        if kind == WorkKind::Live {
+            self.live_batches += 1;
+        } else {
+            self.live_batches = 0;
+            self.next_background = if kind == WorkKind::Catchup { WorkKind::Cleanup } else { WorkKind::Catchup };
+        }
+        for key in batch.keys() {
+            self.pending.shift_remove(key);
+            self.pending_work.remove(key);
+            self.retry_at.remove(key);
+        }
+        let files: Vec<(String, FileEvent)> = batch.iter().map(|(p, e)| (p.clone(), *e)).collect();
+        let names: Vec<&str> = batch.keys().map(|p| basename(p)).collect();
+        self.log(format!("Processing {} changed files: {}", batch.len(), names.join(", ")));
+        let concurrency = if kind == WorkKind::Live { self.concurrency } else { self.concurrency.min(1) }
+            .min(batch.len().div_ceil(FILES_PER_BATCH_SLOT).max(1));
+
+        let start = self.now();
+        let mut st = BatchRun::<P::Meta>::new(start);
+        let result = self.run_files(proc, drain, &mut batch, &batch_work, &batch_force, kind, fair_background, disk_critical, &mut st);
+        let mut backoff_override: u64 = 0;
+        match result {
+            Ok(()) => {
+                if disk_critical && !self.pending.is_empty() {
+                    backoff_override = 60_000;
+                }
+            }
+            Err(err) => backoff_override = self.batch_failed(err, &batch, &batch_work),
+        }
+
+        self.processing = false;
+        if self.policy_changed_during_batch {
+            self.policy_changed_during_batch = false;
+            for abs_path in batch.keys() {
+                if !self.pending.contains_key(abs_path) {
+                    self.retry_count.remove(abs_path);
+                    self.retry_at.remove(abs_path);
+                    let work = batch_work[abs_path].clone();
+                    self.enqueue_work(abs_path, FileEvent::Change, work, false);
+                }
+            }
+        }
+        self.active_work = HashMap::new();
+        if !self.closed && !self.pending.is_empty() {
+            if backoff_override > 0 {
+                self.batch_not_before = self.batch_not_before.max(self.now() + backoff_override);
+            }
+            self.schedule_pending_batch(if backoff_override > 0 { 0 } else { DEBOUNCE_MS });
+        }
+        if !self.closed {
+            self.notices.push(Notice::BatchSettled);
+        }
+        Some(BatchReport {
+            kind,
+            fair_background,
+            files,
+            concurrency,
+            settled: st.settled,
+            reindexed: st.reindexed + st.committed_reindexed,
+            requeued: st.requeued,
+            reasons: st.requeue_reasons.into_iter().collect(),
+            remaining: self.pending.len(),
+            summary: st.summary,
+        })
+    }
+
+    /// The `try` block of `processBatch`: dispatch, rechecks, requeues and the write.
+    #[allow(clippy::too_many_arguments)]
+    fn run_files<P: FileProcessor>(
+        &mut self,
+        proc: &mut P,
+        drain: &mut dyn FnMut(&mut Queue, &P),
+        batch: &mut IndexMap<String, FileEvent>,
+        batch_work: &HashMap<String, PendingWork>,
+        batch_force: &HashMap<String, u64>,
+        kind: WorkKind,
+        fair_background: bool,
+        disk_critical: bool,
+        st: &mut BatchRun<P::Meta>,
+    ) -> Result<(), WriteError> {
+        let total = batch.len();
+        let mut dispatch_yield: Option<String> = None;
+        let mut stop_dispatch: Option<&'static str> = None;
+        let mut write_error: Option<WriteError> = None;
+        let mut backend_unavailable = false;
+        let snapshot: Vec<(String, FileEvent)> = batch.iter().map(|(p, e)| (p.clone(), *e)).collect();
+        for (abs_path, event) in snapshot {
+            if self.pause_reason.is_some() || stop_dispatch.is_some() {
+                dispatch_yield = Some(self.pause_reason.or(stop_dispatch).unwrap_or_default().to_string());
+                break;
+            }
+            if kind != WorkKind::Live && st.settled > 0 && !fair_background && self.has_ready_live_work() {
+                dispatch_yield = Some("live-edit-yield".into());
+                break;
+            }
+            let force = batch_force.contains_key(&abs_path);
+            match proc.process_one(&abs_path, event, force, disk_critical) {
+                FileOutcome::Retry => {
+                    st.retry_failures.insert(abs_path.clone());
+                }
+                FileOutcome::Defer { reason, stop, backend_unavailable: unavailable } => {
+                    st.file_deferrals.insert(abs_path.clone(), reason.to_string());
+                    if stop {
+                        stop_dispatch = Some(reason);
+                    }
+                    backend_unavailable |= unavailable;
+                }
+                FileOutcome::PureDelete => {
+                    st.deletes.push(abs_path.clone());
+                    st.meta_deletes.push(abs_path.clone());
+                    st.reindexed += 1;
+                    st.completed.insert(abs_path.clone());
+                }
+                FileOutcome::Unchanged => {
+                    st.completed.insert(abs_path.clone());
+                }
+                FileOutcome::Updated { meta, replace, reindexed } => {
+                    if replace {
+                        st.deletes.push(abs_path.clone());
+                    }
+                    st.meta_updates.insert(abs_path.clone(), meta);
+                    if reindexed {
+                        st.reindexed += 1;
+                    }
+                    st.completed.insert(abs_path.clone());
+                }
+            }
+            st.settled += 1;
+            // maybeCommitSettled: background batches commit what has settled.
+            let now = self.now();
+            if kind != WorkKind::Live
+                && !disk_critical
+                && !st.meta_updates.is_empty()
+                && !(st.meta_updates.len() < BACKGROUND_COMMIT_FILES && now - st.last_commit_at < BACKGROUND_COMMIT_MS)
+                && write_error.is_none()
+            {
+                let pure: HashSet<&String> = st.meta_deletes.iter().collect();
+                let mut commit_deletes = Vec::new();
+                let mut i = st.deletes.len();
+                while i > 0 {
+                    i -= 1;
+                    if !pure.contains(&st.deletes[i]) {
+                        commit_deletes.push(st.deletes.remove(i));
+                    }
+                }
+                let meta: Vec<(String, P::Meta)> = st.meta_updates.drain(..).collect();
+                let taken_reindexed = st.reindexed;
+                let elapsed = now - st.last_commit_at;
+                st.committed_reindexed += st.reindexed;
+                st.reindexed = 0;
+                st.last_commit_at = now;
+                let replaced: HashSet<&String> = commit_deletes.iter().collect();
+                let puts: Vec<(String, P::Meta, bool)> =
+                    meta.iter().map(|(p, m)| (p.clone(), m.clone(), replaced.contains(p))).collect();
+                match proc.write(&commit_deletes, &puts, &[]) {
+                    Ok(()) => {
+                        for (p, _) in &meta {
+                            st.completed.shift_remove(p);
+                            batch.shift_remove(p);
+                            self.mark_succeeded(p, batch_force);
+                        }
+                        if taken_reindexed > 0 {
+                            self.notices.push(Notice::Reindex(taken_reindexed, elapsed));
+                        }
+                    }
+                    Err(e) => {
+                        stop_dispatch = Some("write-failure");
+                        write_error = Some(e);
+                    }
+                }
+            }
+            if total > 10 && (st.settled.is_multiple_of(10) || st.settled == total) {
+                self.log(format!("Progress: {}/{} ({} reindexed)", st.settled, total, st.reindexed));
+            }
+            drain(self, proc);
+        }
+        if let Some(e) = write_error {
+            return Err(e);
+        }
+
+        if backend_unavailable {
+            self.backend_failures += 1;
+            let backoff = (5_000u64 << (self.backend_failures - 1).min(4)).min(60_000);
+            self.backend_retry_at = self.now() + backoff;
+            self.log(format!(
+                "Embedding backend unavailable — preserving file retry budgets; retry in {}s",
+                backoff / 1000
+            ));
+        } else {
+            self.backend_failures = 0;
+            self.backend_retry_at = 0;
+        }
+
+        drain(self, proc);
+        let pure_candidates: IndexSet<String> = st.meta_deletes.iter().cloned().collect();
+        let mut authoritative: IndexSet<String> = IndexSet::new();
+        for abs_path in &pure_candidates {
+            let current = proc.recheck(abs_path);
+            if current == Recheck::Gone {
+                authoritative.insert(abs_path.clone());
+                continue;
+            }
+            st.completed.shift_remove(abs_path);
+            st.file_deferrals.insert(abs_path.clone(), "delete-recheck".into());
+            batch.insert(abs_path.clone(), FileEvent::Change);
+            if current == Recheck::Error {
+                st.retry_failures.insert(abs_path.clone());
+            }
+        }
+
+        let entries: Vec<(String, FileEvent)> = batch.iter().map(|(p, e)| (p.clone(), *e)).collect();
+        for (abs_path, event) in &entries {
+            if st.completed.contains(abs_path) {
+                continue;
+            }
+            let failed = st.retry_failures.contains(abs_path);
+            let reason = st.file_deferrals.get(abs_path).cloned().unwrap_or_else(|| {
+                if failed { "file-retry".into() } else { dispatch_yield.clone().unwrap_or_else(|| "unfinished".into()) }
+            });
+            st.count_requeue(&reason);
+            self.requeue_path(abs_path, *event, failed, batch_work);
+        }
+
+        // The write's callback: pure deletes are classified once more.
+        for abs_path in authoritative.clone() {
+            let current = proc.recheck(&abs_path);
+            if current == Recheck::Gone {
+                continue;
+            }
+            authoritative.shift_remove(&abs_path);
+            st.completed.shift_remove(&abs_path);
+            batch.insert(abs_path.clone(), FileEvent::Change);
+            st.count_requeue("delete-recheck");
+            self.requeue_path(&abs_path, FileEvent::Change, current == Recheck::Error, batch_work);
+        }
+        let deletes: Vec<String> = st
+            .deletes
+            .iter()
+            .filter(|p| !pure_candidates.contains(*p) || authoritative.contains(*p))
+            .cloned()
+            .collect();
+        let replaced: HashSet<&String> = st.deletes.iter().collect();
+        let puts: Vec<(String, P::Meta, bool)> =
+            st.meta_updates.iter().map(|(p, m)| (p.clone(), m.clone(), replaced.contains(p))).collect();
+        let meta_deletes: Vec<String> = authoritative.iter().cloned().collect();
+        proc.write(&deletes, &puts, &meta_deletes)?;
+
+        let now = self.now();
+        let duration = now - st.start;
+        if st.reindexed > 0 {
+            self.notices.push(Notice::Reindex(st.reindexed, now - st.last_commit_at));
+        }
+        let total_reindexed = st.reindexed + st.committed_reindexed;
+        self.recent_batches.push_back((st.settled, total_reindexed));
+        if self.recent_batches.len() > RECENT_BATCH_WINDOW {
+            self.recent_batches.pop_front();
+        }
+        let remaining = self.pending.len();
+        let reasons: Vec<String> = st.requeue_reasons.iter().map(|(r, c)| format!("{r}={c}")).collect();
+        st.summary = format!(
+            "Batch complete: {} settled, {} reindexed, {} requeued ({:.1}s){}{}",
+            st.settled,
+            total_reindexed,
+            st.requeued,
+            duration as f64 / 1000.0,
+            if remaining > 0 { format!(" — {remaining} remaining") } else { String::new() },
+            if reasons.is_empty() { String::new() } else { format!(" — reasons: {}", reasons.join(", ")) }
+        );
+        let summary = st.summary.clone();
+        self.log(summary);
+        for abs_path in st.completed.clone() {
+            self.mark_succeeded(&abs_path, batch_force);
+        }
+        Ok(())
+    }
+
+    /// The `catch` block of `processBatch`; returns the backoff override.
+    fn batch_failed(
+        &mut self,
+        err: WriteError,
+        batch: &IndexMap<String, FileEvent>,
+        batch_work: &HashMap<String, PendingWork>,
+    ) -> u64 {
+        match err {
+            WriteError::DiskPressure => {
+                for (abs_path, event) in batch {
+                    if self.terminal_failures.contains(abs_path) || self.pending.contains_key(abs_path) {
+                        continue;
+                    }
+                    self.enqueue_work(abs_path, *event, batch_work[abs_path].clone(), false);
+                }
+                self.log("Disk pressure — requeued batch, will retry in 60s".into());
+                60_000
+            }
+            WriteError::Corruption(msg) => {
+                self.log(format!("DATA CORRUPTION: {msg}"));
+                for (abs_path, event) in batch {
+                    if self.terminal_failures.contains(abs_path) || self.pending.contains_key(abs_path) {
+                        continue;
+                    }
+                    self.enqueue_work(abs_path, *event, batch_work[abs_path].clone(), false);
+                }
+                30 * 60 * 1000
+            }
+            WriteError::Other(msg) => {
+                self.log(format!("Batch processing failed: {msg}"));
+                let mut dropped = Vec::new();
+                for (abs_path, event) in batch {
+                    if self.terminal_failures.contains(abs_path) || self.pending.contains_key(abs_path) {
+                        continue;
+                    }
+                    let (retry, failures, backoff) =
+                        compute_path_retry(self.retry_count.get(abs_path).copied().unwrap_or(0), MAX_RETRIES, DEBOUNCE_MS);
+                    if !retry {
+                        self.retry_count.remove(abs_path);
+                        self.retry_at.remove(abs_path);
+                        self.terminal_failures.insert(abs_path.clone());
+                        self.notices.push(Notice::TerminalFailure(abs_path.clone()));
+                        dropped.push(basename(abs_path).to_string());
+                        continue;
+                    }
+                    self.retry_count.insert(abs_path.clone(), failures);
+                    self.retry_at.insert(abs_path.clone(), self.now() + backoff);
+                    self.enqueue_work(abs_path, *event, batch_work[abs_path].clone(), false);
+                }
+                if !dropped.is_empty() {
+                    self.log(format!(
+                        "Dropped {} file(s) after {MAX_RETRIES} retries: {}",
+                        dropped.len(),
+                        dropped.join(", ")
+                    ));
+                }
+                0
+            }
+        }
+    }
+}
+
+/// The per-batch accumulators of `processBatch`.
+struct BatchRun<M> {
+    start: u64,
+    settled: usize,
+    reindexed: usize,
+    committed_reindexed: usize,
+    requeued: usize,
+    requeue_reasons: IndexMap<String, usize>,
+    last_commit_at: u64,
+    deletes: Vec<String>,
+    meta_deletes: Vec<String>,
+    meta_updates: IndexMap<String, M>,
+    completed: IndexSet<String>,
+    retry_failures: HashSet<String>,
+    file_deferrals: HashMap<String, String>,
+    summary: String,
+}
+
+impl<M> BatchRun<M> {
+    fn new(start: u64) -> Self {
+        BatchRun {
+            start,
+            settled: 0,
+            reindexed: 0,
+            committed_reindexed: 0,
+            requeued: 0,
+            requeue_reasons: IndexMap::new(),
+            last_commit_at: start,
+            deletes: Vec::new(),
+            meta_deletes: Vec::new(),
+            meta_updates: IndexMap::new(),
+            completed: IndexSet::new(),
+            retry_failures: HashSet::new(),
+            file_deferrals: HashMap::new(),
+            summary: String::new(),
+        }
+    }
+
+    fn count_requeue(&mut self, reason: &str) {
+        self.requeued += 1;
+        *self.requeue_reasons.entry(reason.to_string()).or_insert(0) += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    struct Stub {
+        meta: RefCell<HashMap<String, ()>>,
+    }
+
+    impl FileProcessor for Stub {
+        type Meta = ();
+        fn meta_has(&self, path: &str) -> bool {
+            self.meta.borrow().contains_key(path)
+        }
+        fn process_one(&mut self, _: &str, event: FileEvent, _: bool, _: bool) -> FileOutcome<()> {
+            if event == FileEvent::Unlink {
+                FileOutcome::PureDelete
+            } else {
+                FileOutcome::Updated { meta: (), replace: true, reindexed: true }
+            }
+        }
+        fn recheck(&mut self, _: &str) -> Recheck {
+            Recheck::Gone
+        }
+        fn write(&mut self, _: &[String], meta: &[(String, (), bool)], gone: &[String]) -> Result<(), WriteError> {
+            for (p, _, _) in meta {
+                self.meta.borrow_mut().insert(p.clone(), ());
+            }
+            for p in gone {
+                self.meta.borrow_mut().remove(p);
+            }
+            Ok(())
+        }
+    }
+
+    fn setup() -> (Rc<Cell<u64>>, Queue, Stub) {
+        let dir = std::env::temp_dir().join(format!("gmaxd-queue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Rc::new(Cell::new(1_000_000u64));
+        let c = clock.clone();
+        let policy = Rc::new(ProjectFilePolicy::new(&dir.to_string_lossy()));
+        (clock, Queue::new(policy, Rc::new(move || c.get()), 1), Stub { meta: RefCell::new(HashMap::new()) })
+    }
+
+    #[test]
+    fn retry_backoff_doubles_to_a_cap() {
+        assert_eq!(compute_path_retry(0, 10, 2_000), (true, 1, 4_000));
+        assert_eq!(compute_path_retry(4, 10, 2_000).2, 30_000);
+        assert_eq!(compute_path_retry(4, 5, 2_000), (false, 5, 30_000));
+    }
+
+    #[test]
+    fn a_burst_of_saves_waits_for_quiet_then_for_the_maximum() {
+        let (clock, mut q, _) = setup();
+        let file = format!("{}/a.ts", q.policy.project_root);
+        let none = |_: &str| false;
+        assert_eq!(q.handle_file_event(FileEvent::Change, &file, EventOptions::default(), &none), HandleResult::Queued);
+        assert_eq!(q.due(), Some(1_002_000));
+        for _ in 0..16 {
+            clock.set(clock.get() + 600);
+            q.handle_file_event(FileEvent::Change, &file, EventOptions::default(), &none);
+        }
+        // Saves every 600 ms never leave 2 s of quiet; the 10 s maximum wins.
+        assert_eq!(q.due(), Some(1_010_000));
+    }
+
+    #[test]
+    fn background_yields_one_file_after_three_live_batches() {
+        let (clock, mut q, mut stub) = setup();
+        let root = q.policy.project_root.clone();
+        let none = |_: &str| false;
+        let catchup = EventOptions { work_kind: Some(WorkKind::Catchup), force_reprocess: true, ..Default::default() };
+        for i in 0..3 {
+            q.handle_file_event(FileEvent::Change, &format!("{root}/c{i}.ts"), catchup, &none);
+        }
+        let mut kinds = Vec::new();
+        for i in 0..4 {
+            q.handle_file_event(FileEvent::Change, &format!("{root}/l{i}.ts"), EventOptions { force_reprocess: true, ..Default::default() }, &none);
+            clock.set(q.due().unwrap());
+            let mut drain = |_: &mut Queue, _: &Stub| {};
+            let r = q.fire(&mut stub, &mut drain).unwrap();
+            kinds.push((r.kind, r.files.len()));
+            if r.kind == WorkKind::Catchup {
+                clock.set(q.due().unwrap());
+                let r = q.fire(&mut stub, &mut drain).unwrap();
+                kinds.push((r.kind, r.files.len()));
+            }
+        }
+        assert_eq!(kinds[0], (WorkKind::Live, 1), "live first, though catch-up was queued first: {kinds:?}");
+        assert!(kinds.contains(&(WorkKind::Catchup, 1)), "after 3 live batches 1 catch-up file runs: {kinds:?}");
+    }
+}
