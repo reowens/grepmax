@@ -111,6 +111,22 @@ describe("daemon search while a project migrates", () => {
     );
   });
 
+  it("shows the migration's progress while its catch-up scan runs", () => {
+    expect(
+      formatIndexStateFooter(
+        {
+          indexing: true,
+          pendingFiles: 30,
+          catchupRunning: true,
+          migration: { filesDone: 70, filesLeft: 30 },
+        },
+        { agent: true },
+      ),
+    ).toBe(
+      "[index: migrating embeddings · 70 files done · 30 left · results may be incomplete — retry for full coverage]",
+    );
+  });
+
   it("still refuses a model change that cannot migrate in place", async () => {
     registry.projects.set(
       "/repo",
