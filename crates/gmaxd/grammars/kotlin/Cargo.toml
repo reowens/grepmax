@@ -1,0 +1,20 @@
+[package]
+name = "tree-sitter-kotlin-0-3-8"
+version = "0.3.8"
+edition = "2024"
+publish = false
+build = "build.rs"
+
+# tree-sitter-kotlin 0.3.8 (the release gmax's WASM comes from) requires
+# tree-sitter < 0.23, which cannot link beside tree-sitter 0.27. This crate
+# compiles that published crate's own parser.c and scanner.c, unchanged, and
+# exposes them through tree-sitter-language like the newer grammar crates.
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"
