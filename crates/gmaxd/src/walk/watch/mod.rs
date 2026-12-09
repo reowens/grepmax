@@ -5,6 +5,8 @@
 pub mod dry;
 pub mod errors;
 pub mod ignore;
+pub mod native;
 pub mod picomatch;
 pub mod queue;
 pub mod recovery;
+pub mod subscription;

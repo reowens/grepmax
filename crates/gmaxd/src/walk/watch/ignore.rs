@@ -24,7 +24,7 @@ pub enum NativeIgnore {
 }
 
 impl NativeIgnore {
-    fn from_string(s: String) -> Self {
+    pub fn from_string(s: String) -> Self {
         if s.contains('*') { NativeIgnore::Glob(s) } else { NativeIgnore::Literal(s) }
     }
 
