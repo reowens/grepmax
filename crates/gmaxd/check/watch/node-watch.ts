@@ -5,8 +5,9 @@
 //   {"batch":n,"lane":"live"|"background","files":[{"path","action","reason"}]}
 // Per file: "requeue" when the batch requeued it (reason = its requeue reason),
 // else "delete" when the batch deleted its meta entry, else "index" when it
-// wrote one (a new read, or a touched mtime on equal content), else "skip".
-// reason is null for everything but "requeue".
+// wrote one the processor counts as reindexed, else "skip" (nothing written,
+// or only a new mtime on equal content). reason is null but for "requeue".
+// The batch's "N reindexed, M requeued — reasons:" line must agree.
 //
 // usage: HOME=<scratch> GMAX_HOME=<scratch> tsx node-watch.ts --root <dir>
 // GMAX_DRY_DELAY=<path>:<ms> holds the read of 1 file (absolute, or relative
@@ -59,7 +60,7 @@ const metaCache = {
   get: (p: string) => meta.get(p),
   put: (p: string, entry: any) => {
     meta.set(p, entry);
-    current?.puts.add(p);
+    current?.puts.set(p, entry.hash);
   },
   delete: (p: string) => {
     meta.delete(p);
@@ -112,7 +113,10 @@ type Recording = {
   n: number;
   lane: "live" | "background";
   files: string[];
-  puts: Set<string>;
+  // The hash each file's meta entry had at hand-out, and the one written.
+  prior: Map<string, string | undefined>;
+  puts: Map<string, string>;
+  forced: Set<string>;
   deletes: Set<string>;
   requeues: Map<string, string>;
   reasonSeen: string | null;
@@ -134,18 +138,22 @@ function fail(msg: string): never {
 function finish(rec: Recording): void {
   current = null;
   if (!rec.complete) fail(`batch ${rec.n} ended with no "Batch complete" line`);
-  const m = /(\d+) requeued .*?(?: — reasons: (.*))?$/.exec(rec.complete);
+  const m = /(\d+) reindexed, (\d+) requeued .*?(?: — reasons: (.*))?$/.exec(rec.complete);
   if (!m) fail(`unreadable summary: ${rec.complete}`);
   const logged = new Map<string, number>();
-  for (const part of (m[2] ?? "").split(", ").filter(Boolean)) {
+  for (const part of (m[3] ?? "").split(", ").filter(Boolean)) {
     const [reason, count] = part.split("=");
     logged.set(reason, Number(count));
   }
   const mine = new Map<string, number>();
   for (const reason of rec.requeues.values()) mine.set(reason, (mine.get(reason) ?? 0) + 1);
   const key = (x: Map<string, number>) => JSON.stringify([...x].sort());
-  if (Number(m[1]) !== rec.requeues.size || key(logged) !== key(mine))
+  if (Number(m[2]) !== rec.requeues.size || key(logged) !== key(mine))
     fail(`batch ${rec.n} requeues ${key(mine)} differ from the log's ${rec.complete}`);
+  // processOne counts every delete and every replaced entry as reindexed, and
+  // an entry rewritten with an equal hash (not forced) as not.
+  const reindexed = (abs: string) =>
+    rec.puts.has(abs) && (rec.forced.has(abs) || rec.prior.get(abs) === undefined || rec.prior.get(abs) !== rec.puts.get(abs));
   const files = rec.files
     .map((abs) => {
       const reason = rec.requeues.get(abs);
@@ -154,12 +162,15 @@ function finish(rec: Recording): void {
           ? { action: "requeue", reason }
           : rec.deletes.has(abs)
             ? { action: "delete", reason: null }
-            : rec.puts.has(abs)
+            : reindexed(abs)
               ? { action: "index", reason: null }
               : { action: "skip", reason: null };
       return { path: path.relative(root, abs), ...outcome };
     })
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const counted =
+    files.filter((f) => f.action === "index" || f.action === "delete" || f.reason === "delete-recheck").length;
+  if (counted !== Number(m[1])) fail(`batch ${rec.n} has ${counted} reindexed files, the log says ${rec.complete}`);
   process.stdout.write(`${JSON.stringify({ batch: rec.n, lane: rec.lane, files })}\n`);
   if (stopping) process.exit(0);
 }
@@ -218,7 +229,9 @@ async function main() {
       n: ++batches,
       lane: kinds.has("live") ? "live" : "background",
       files: [...work.keys()],
-      puts: new Set(),
+      prior: new Map([...work.keys()].map((f) => [f, meta.get(f)?.hash])),
+      puts: new Map(),
+      forced: new Set([...work.keys()].filter((f) => this.forcedReprocess.has(f))),
       deletes: new Set(),
       requeues: new Map(),
       reasonSeen: null,
