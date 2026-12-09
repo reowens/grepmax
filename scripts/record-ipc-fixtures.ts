@@ -5,6 +5,9 @@
 //
 //   node --import tsx scripts/record-ipc-fixtures.ts            # rewrite the fixtures
 //   node --import tsx scripts/record-ipc-fixtures.ts --out DIR  # write elsewhere
+//   ... --stop-after STEP --keep   # stop after STEP and keep the store there
+//   ... --against SOCKET --only RE  # replay the steps named by RE against
+//                                   # another daemon already serving that store
 //
 // Never touches the live ~/.gmax: the daemon runs with HOME and GMAX_HOME in a
 // temp directory, gets a copy of the ONNX models and grammars, embeds on CPU,
@@ -370,6 +373,18 @@ async function main(): Promise<void> {
   const rawIdx = args.indexOf("--raw");
   const rawDir = rawIdx >= 0 ? path.resolve(args[rawIdx + 1]) : null;
   const keep = args.includes("--keep");
+  const stopIdx = args.indexOf("--stop-after");
+  const stopAfter = stopIdx >= 0 ? args[stopIdx + 1] : null;
+  const againstIdx = args.indexOf("--against");
+  if (againstIdx >= 0) {
+    const onlyIdx = args.indexOf("--only");
+    await replayAgainst(
+      args[againstIdx + 1],
+      new RegExp(onlyIdx >= 0 ? args[onlyIdx + 1] : "."),
+      outDir,
+    );
+    return;
+  }
 
   const realModels = path.join(os.homedir(), ".gmax", "models");
   const realGrammars = path.join(os.homedir(), ".gmax", "grammars");
@@ -501,6 +516,7 @@ async function main(): Promise<void> {
         continue;
       }
       await run(step);
+      if (step.name === stopAfter) break;
     }
 
     phase("commands recorded; shutting down");
@@ -572,6 +588,59 @@ async function main(): Promise<void> {
     if (!keep) fs.rmSync(tmp, { recursive: true, force: true });
     else console.log(`kept ${tmp}`);
   }
+}
+
+/**
+ * Replays the steps whose names match `only` against a daemon some other
+ * process already serves on `socketPath` (the Rust daemon, over a copy of a
+ * store kept with `--stop-after STEP --keep`), and writes them normalized the
+ * same way. The fixture repositories are rewritten at the fixed root, since
+ * some verbs read source files.
+ */
+async function replayAgainst(
+  socketPath: string,
+  only: RegExp,
+  outDir: string,
+): Promise<void> {
+  const tmp = path.join("/tmp", "gmax-ipc-contract");
+  const repo = path.join(tmp, "repo");
+  const scratch = path.join(tmp, "scratch");
+  const gmaxHome = path.join(tmp, "data");
+  writeTree(repo, REPO_FILES);
+  writeTree(scratch, SCRATCH_FILES);
+  const n: Normalizer = {
+    replacements: [
+      [repo, "<repo>"],
+      [scratch, "<scratch>"],
+      [gmaxHome, "<home>"],
+      [path.join(tmp, "home"), "<user-home>"],
+      [tmp, "<tmp>"],
+      [GMAX_ROOT, "<gmax>"],
+    ],
+    uuids: new Map(),
+  };
+  fs.mkdirSync(path.join(outDir, "commands"), { recursive: true });
+  let count = 0;
+  for (const step of buildSteps(repo, scratch, gmaxHome)) {
+    if (step.name.startsWith("__") || !only.test(step.name)) continue;
+    const exchange = await send(socketPath, step.request);
+    n.uuids.clear();
+    const entry: RecordedStep = {
+      name: step.name,
+      ...(step.note ? { note: step.note } : {}),
+      request: normalizeValue(step.request, n),
+    };
+    if (exchange.lines.length === 1)
+      entry.response = normalizeValue(exchange.lines[0], n);
+    else entry.response = exchange.lines.map((l) => normalizeValue(l, n));
+    if (exchange.transportError) entry.transportError = exchange.transportError;
+    fs.writeFileSync(
+      path.join(outDir, "commands", `${step.name}.json`),
+      `${JSON.stringify(entry, null, 2)}\n`,
+    );
+    count++;
+  }
+  console.log(`replayed ${count} requests into ${outDir}`);
 }
 
 /**
