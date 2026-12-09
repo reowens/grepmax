@@ -4,6 +4,7 @@
 //! the same shape as Node's; shared helpers live here.
 
 pub mod builtins;
+pub mod graph;
 pub mod rows;
 pub mod surprises;
 pub mod vector;
@@ -96,7 +97,7 @@ pub async fn dispatch(ctx: &Ctx<'_>, name: &str, payload: &Row) -> Option<Value>
         "rows.skeleton" => rows::skeleton(ctx, payload).await,
         "vector.similar" => vector::similar(ctx, payload).await,
         "vector.surprises" => surprises::surprises(ctx, payload).await,
-        n if VERB_NAMES.contains(&n) => Err(VerbError::new(format!("{n} is not served by gmaxd yet"))),
+        n if n.starts_with("graph.") && VERB_NAMES.contains(&n) => graph::dispatch(ctx, n, payload).await,
         _ => return None,
     };
     Some(result.unwrap_or_else(|e| e.response()))
