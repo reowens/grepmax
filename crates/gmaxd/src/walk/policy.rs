@@ -1,0 +1,324 @@
+//! `src/lib/index/file-policy.ts`: `ProjectFilePolicy`, which decides whether
+//! a path is indexed (files) or entered (directories). Node's methods are
+//! async; these are synchronous and give the same answers. Node's
+//! `loadedScopes` fills when a scope's read promise settles; here a scope is
+//! loaded the moment it is read.
+
+use super::gitignore::Ignore;
+use super::node_path::{basename, dirname, is_path_within, join, relative, resolve};
+use super::patterns::{MAX_FILE_SIZE_BYTES, is_indexable_file, root_ignore_patterns};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs::Metadata;
+use std::io::ErrorKind;
+
+#[derive(Debug)]
+pub enum FileStatus {
+    Indexable(Metadata),
+    Excluded(&'static str),
+    Missing,
+    Error { error: String, protected_path: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirStatus {
+    Traverse,
+    Excluded(&'static str),
+    Missing,
+    Error { error: String, protected_path: String },
+}
+
+pub const DEFAULT_IGNORE_POLICY: &str = "default ignore policy";
+pub const PROJECT_IGNORE_POLICY: &str = "project ignore policy";
+
+struct Scope {
+    dir: String,
+    filter: Option<Ignore>,
+    rules: String,
+}
+
+/// `IgnorePolicyReadError`: a policy file under `protected_path` could not be read.
+#[derive(Debug, Clone)]
+pub struct IgnorePolicyReadError {
+    pub protected_path: String,
+    pub cause: String,
+}
+
+enum Classified {
+    Present { meta: Metadata, resolved: String },
+    Excluded(&'static str),
+    Missing,
+    Error { error: String, protected_path: String },
+}
+
+pub struct ProjectFilePolicy {
+    pub project_root: String,
+    canonical_root: RefCell<Option<String>>,
+    root_filter: Ignore,
+    ignore_files: Vec<String>,
+    scopes: RefCell<HashMap<String, std::rc::Rc<Scope>>>,
+}
+
+fn realpath(p: &str) -> std::io::Result<String> {
+    std::fs::canonicalize(p).map(|c| c.to_string_lossy().into_owned())
+}
+
+fn io_message(e: &std::io::Error) -> String {
+    e.to_string()
+}
+
+impl ProjectFilePolicy {
+    pub fn new(project_root: &str) -> Self {
+        Self::with_options(project_root, &[], None)
+    }
+
+    pub fn with_options(project_root: &str, additional_patterns: &[&str], ignore_files: Option<Vec<String>>) -> Self {
+        let project_root = resolve(project_root);
+        let canonical_root = realpath(&project_root).ok();
+        let mut root_filter = Ignore::new();
+        let mut patterns: Vec<&str> = root_ignore_patterns();
+        patterns.extend_from_slice(additional_patterns);
+        root_filter.add_list(&patterns);
+        ProjectFilePolicy {
+            project_root,
+            canonical_root: RefCell::new(canonical_root),
+            root_filter,
+            ignore_files: ignore_files.unwrap_or_else(|| vec![".gitignore".into(), ".gmaxignore".into()]),
+            scopes: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub fn is_policy_file(&self, abs_path: &str) -> bool {
+        let b = basename(abs_path);
+        self.ignore_files.iter().any(|f| f == b)
+    }
+
+    pub fn invalidate_ignore_cache(&self) {
+        self.scopes.borrow_mut().clear();
+    }
+
+    pub fn is_lexically_contained(&self, abs_path: &str) -> bool {
+        is_path_within(&self.project_root, &resolve(abs_path))
+    }
+
+    pub fn normalize_event_path(&self, abs_path: &str) -> Option<String> {
+        let resolved = resolve(abs_path);
+        if self.is_lexically_contained(&resolved) {
+            return Some(resolved);
+        }
+        let canonical = self.canonical_root.borrow().clone()?;
+        if !is_path_within(&canonical, &resolved) {
+            return None;
+        }
+        Some(join(&self.project_root, &relative(&canonical, &resolved)))
+    }
+
+    fn rel(&self, abs_path: &str) -> String {
+        relative(&self.project_root, abs_path)
+    }
+
+    /// `isIgnoredByLoadedPolicy`: defaults plus scopes already read; never
+    /// touches the filesystem.
+    pub fn is_ignored_by_loaded_policy(&self, abs_path: &str, is_directory: bool) -> bool {
+        let resolved = resolve(abs_path);
+        if !self.is_lexically_contained(&resolved) {
+            return true;
+        }
+        let root_relative = self.rel(&resolved);
+        if root_relative.is_empty() {
+            return false;
+        }
+        let suffix = if is_directory { "/" } else { "" };
+        if self.root_filter.ignores(&format!("{root_relative}{suffix}")) {
+            return true;
+        }
+        let scopes = self.scopes.borrow();
+        for dir in self.scope_directories(&dirname(&resolved)) {
+            let Some(scope) = scopes.get(&dir) else { continue };
+            let Some(filter) = &scope.filter else { continue };
+            let relative = relative(&scope.dir, &resolved);
+            if !relative.is_empty() && filter.ignores(&format!("{relative}{suffix}")) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `ignoreRules(dir)`: one directory's own policy files, joined by "\n".
+    pub fn ignore_rules(&self, dir: &str) -> Result<String, IgnorePolicyReadError> {
+        Ok(self.load_ignore_scope(&resolve(dir))?.rules.clone())
+    }
+
+    fn load_ignore_scope(&self, dir: &str) -> Result<std::rc::Rc<Scope>, IgnorePolicyReadError> {
+        if let Some(s) = self.scopes.borrow().get(dir) {
+            return Ok(s.clone());
+        }
+        let mut filter: Option<Ignore> = None;
+        let mut rules: Vec<String> = Vec::new();
+        for name in &self.ignore_files {
+            match std::fs::read(join(dir, name)) {
+                Ok(bytes) => {
+                    let content = String::from_utf8_lossy(&bytes).into_owned();
+                    filter.get_or_insert_with(Ignore::new).add(&content);
+                    rules.push(content);
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => {
+                    return Err(IgnorePolicyReadError { protected_path: dir.to_string(), cause: io_message(&e) });
+                }
+            }
+        }
+        let scope = std::rc::Rc::new(Scope { dir: dir.to_string(), filter, rules: rules.join("\n") });
+        self.scopes.borrow_mut().insert(dir.to_string(), scope.clone());
+        Ok(scope)
+    }
+
+    fn scope_directories(&self, through_dir: &str) -> Vec<String> {
+        let rel = relative(&self.project_root, through_dir);
+        if rel.is_empty() {
+            return vec![self.project_root.clone()];
+        }
+        let mut dirs = vec![self.project_root.clone()];
+        let mut current = self.project_root.clone();
+        for part in rel.split('/').filter(|p| !p.is_empty()) {
+            current = join(&current, part);
+            dirs.push(current.clone());
+        }
+        dirs
+    }
+
+    fn classify_path(&self, abs_path: &str) -> Classified {
+        let resolved = resolve(abs_path);
+        if !self.is_lexically_contained(&resolved) {
+            return Classified::Excluded("outside project root");
+        }
+        let fail = |e: std::io::Error, resolved: &str| {
+            if e.kind() == ErrorKind::NotFound {
+                Classified::Missing
+            } else {
+                Classified::Error { error: io_message(&e), protected_path: resolved.to_string() }
+            }
+        };
+        let stat = match std::fs::symlink_metadata(&resolved) {
+            Ok(s) => s,
+            Err(e) => return fail(e, &resolved),
+        };
+        let is_root = resolved == self.project_root;
+        if stat.file_type().is_symlink() && !is_root {
+            return Classified::Excluded("symbolic link");
+        }
+        let canonical = match realpath(&resolved) {
+            Ok(c) => c,
+            Err(e) => return fail(e, &resolved),
+        };
+        if self.canonical_root.borrow().is_none() {
+            match realpath(&self.project_root) {
+                Ok(c) => *self.canonical_root.borrow_mut() = Some(c),
+                Err(e) => return fail(e, &resolved),
+            }
+        }
+        let canonical_root = self.canonical_root.borrow().clone().unwrap_or_default();
+        let expected = join(&canonical_root, &relative(&self.project_root, &resolved));
+        if canonical != expected {
+            return Classified::Excluded("symlinked ancestor");
+        }
+        let meta = if is_root && stat.file_type().is_symlink() {
+            match std::fs::metadata(&resolved) {
+                Ok(m) => m,
+                Err(e) => return fail(e, &resolved),
+            }
+        } else {
+            stat
+        };
+        Classified::Present { meta, resolved }
+    }
+
+    fn ignored_by_policy(
+        &self,
+        abs_path: &str,
+        is_directory: bool,
+        load_through_dir: &str,
+        include_last_scope: bool,
+    ) -> Result<Option<&'static str>, IgnorePolicyReadError> {
+        let root_relative = self.rel(abs_path);
+        let root_test = if is_directory { format!("{root_relative}/") } else { root_relative.clone() };
+        if !root_relative.is_empty() && self.root_filter.ignores(&root_test) {
+            return Ok(Some(DEFAULT_IGNORE_POLICY));
+        }
+        let dirs = self.scope_directories(load_through_dir);
+        // Node loads every scope (Promise.all) before testing any of them,
+        // so a read error anywhere wins over an earlier scope's match.
+        let mut scopes = Vec::with_capacity(dirs.len());
+        let mut first_error = None;
+        for dir in &dirs {
+            match self.load_ignore_scope(dir) {
+                Ok(s) => scopes.push(s),
+                Err(e) => {
+                    if first_error.is_none() {
+                        first_error = Some(e);
+                    }
+                }
+            }
+        }
+        if let Some(e) = first_error {
+            return Err(e);
+        }
+        let n = if include_last_scope { scopes.len() } else { scopes.len().saturating_sub(1) };
+        for scope in &scopes[..n] {
+            let Some(filter) = &scope.filter else { continue };
+            let relative = relative(&scope.dir, abs_path);
+            if relative.is_empty() {
+                continue;
+            }
+            let test = if is_directory { format!("{relative}/") } else { relative };
+            if filter.ignores(&test) {
+                return Ok(Some(PROJECT_IGNORE_POLICY));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn classify_file(&self, abs_path: &str) -> FileStatus {
+        if self.is_policy_file(abs_path) {
+            return FileStatus::Excluded("ignore policy file");
+        }
+        let (meta, resolved) = match self.classify_path(abs_path) {
+            Classified::Present { meta, resolved } => (meta, resolved),
+            Classified::Excluded(r) => return FileStatus::Excluded(r),
+            Classified::Missing => return FileStatus::Missing,
+            Classified::Error { error, protected_path } => return FileStatus::Error { error, protected_path },
+        };
+        if !meta.is_file() {
+            return FileStatus::Excluded("not a regular file");
+        }
+        match self.ignored_by_policy(&resolved, false, &dirname(&resolved), true) {
+            Ok(Some(reason)) => return FileStatus::Excluded(reason),
+            Ok(None) => {}
+            Err(e) => return FileStatus::Error { error: e.cause, protected_path: e.protected_path },
+        }
+        if !is_indexable_file(&resolved, meta.len()) {
+            return FileStatus::Excluded("non-indexable file");
+        }
+        if meta.len() == 0 || meta.len() > MAX_FILE_SIZE_BYTES {
+            return FileStatus::Excluded("invalid file size");
+        }
+        FileStatus::Indexable(meta)
+    }
+
+    pub fn classify_directory(&self, abs_path: &str) -> DirStatus {
+        let (meta, resolved) = match self.classify_path(abs_path) {
+            Classified::Present { meta, resolved } => (meta, resolved),
+            Classified::Excluded(r) => return DirStatus::Excluded(r),
+            Classified::Missing => return DirStatus::Missing,
+            Classified::Error { error, protected_path } => return DirStatus::Error { error, protected_path },
+        };
+        if !meta.is_dir() {
+            return DirStatus::Excluded("not a directory");
+        }
+        match self.ignored_by_policy(&resolved, true, &resolved, false) {
+            Ok(Some(reason)) => DirStatus::Excluded(reason),
+            Ok(None) => DirStatus::Traverse,
+            Err(e) => DirStatus::Error { error: e.cause, protected_path: e.protected_path },
+        }
+    }
+}

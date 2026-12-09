@@ -16,6 +16,7 @@ mod search;
 mod seed;
 mod store;
 mod verbs;
+mod walk;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -30,6 +31,7 @@ const USAGE: &str = "usage:
               --models <models dir> --ort-lib <libonnxruntime.so>
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
              --baseline-off <json> --baseline-on <json> --out <dir>
+  gmaxd walk --root <dir>
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...)";
 
@@ -64,6 +66,7 @@ fn main() -> Result<()> {
     match sub.as_str() {
         "serve" => rt.block_on(serve(&args)),
         "gate" => rt.block_on(gate::run(&args)),
+        "walk" => walk::cli_walk(&args),
         "chunk" => chunk::run(&args),
         "embed" => embed::run(&args),
         _ => bail!("{USAGE}"),

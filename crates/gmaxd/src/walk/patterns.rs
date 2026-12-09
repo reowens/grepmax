@@ -1,0 +1,148 @@
+//! `src/lib/index/ignore-patterns.ts`, `INDEXABLE_EXTENSIONS` and
+//! `MAX_FILE_SIZE_BYTES` from `src/config.ts`, and `ROOT_IGNORE_PATTERNS`
+//! from `src/lib/index/file-policy.ts`.
+
+pub const MAX_FILE_SIZE_BYTES: u64 = 1024 * 1024 * 2;
+
+pub const GENERATED_SOURCE_PATTERNS: &[&str] = &[
+    "**/__generated__/**",
+    "**/Generated/**",
+    "*.graphql.swift",
+    "*.pb.go",
+    "*.pb.cc",
+    "*.pb.h",
+    "*_pb2.py",
+    "*_pb2.pyi",
+    "*_pb2_grpc.py",
+    "*.g.dart",
+    "*.freezed.dart",
+    "*.gr.dart",
+    "*.designer.cs",
+    "*.generated.ts",
+    "*.generated.tsx",
+    "**/gql/graphql.ts",
+    "**/gql/gql.ts",
+    "**/gql/fragment-masking.ts",
+];
+
+const DEFAULT_HEAD: &[&str] = &[
+    "*.lock",
+    "*.bin",
+    "*.ipynb",
+    "*.pyc",
+    "*.onnx",
+    "*.txt",
+    "*.log",
+    "*.csv",
+    "node_modules",
+    "dist",
+    "build",
+    ".build",
+    "DerivedData",
+    "out",
+    "target",
+    "__pycache__",
+    "coverage",
+    "venv",
+    ".venv",
+    "site-packages",
+    ".tox",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".gradle",
+    ".m2",
+    "vendor",
+    "lancedb",
+    ".claude",
+    ".gmax",
+    ".gmax.json",
+    "*.min.js",
+    "*.min.css",
+    "*.map",
+    "*.wasm",
+];
+
+const DEFAULT_TAIL: &[&str] = &[
+    "**/fixtures/**",
+    "**/benchmark/**",
+    "**/testdata/**",
+    "**/__fixtures__/**",
+    "**/__snapshots__/**",
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "bun.lockb",
+    "composer.lock",
+    "Cargo.lock",
+    "Gemfile.lock",
+    ".env",
+    ".env.*",
+    "*.key",
+    "*.pem",
+    "*.p12",
+    "*.pfx",
+    "*.p8",
+    "**/.ssh/**",
+    "id_rsa",
+    "id_ed25519",
+    "*.pub",
+    "**/.gnupg/**",
+    "*.gpg",
+    "**/.aws/**",
+    "**/.gcloud/**",
+    "**/.azure/**",
+    "secrets.*",
+    "credentials.*",
+    ".DS_Store",
+    "**/*.tmp.*",
+    "**/*.sb-*",
+    "**/.idea/**",
+    "**/.vscode/**",
+    "Thumbs.db",
+];
+
+/// `DEFAULT_IGNORE_PATTERNS`, in Node's order.
+pub fn default_ignore_patterns() -> Vec<&'static str> {
+    let mut v = Vec::new();
+    v.extend_from_slice(DEFAULT_HEAD);
+    v.extend_from_slice(GENERATED_SOURCE_PATTERNS);
+    v.extend_from_slice(DEFAULT_TAIL);
+    v
+}
+
+/// `ROOT_IGNORE_PATTERNS`: the defaults plus `.git` and `.gmax`.
+pub fn root_ignore_patterns() -> Vec<&'static str> {
+    let mut v = default_ignore_patterns();
+    v.push(".git");
+    v.push(".gmax");
+    v
+}
+
+pub const INDEXABLE_EXTENSIONS: &[&str] = &[
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".java", ".c", ".cpp", ".cc", ".cxx", ".h",
+    ".hpp", ".rb", ".php", ".cs", ".swift", ".kt", ".kts", ".scala", ".sc", ".lua", ".sh", ".sql", ".html", ".css",
+    ".dart", ".el", ".clj", ".ex", ".exs", ".m", ".mm", ".f90", ".f95", ".json", ".yaml", ".yml", ".toml", ".xml",
+    ".md", ".mdx", ".gitignore", ".dockerfile", "dockerfile", "makefile",
+];
+
+/// `isIndexableFile(filePath, size)` with the size known.
+pub fn is_indexable_file(file_path: &str, size: u64) -> bool {
+    let ext = super::node_path::extname(file_path).to_lowercase();
+    let base = super::node_path::basename(file_path).to_lowercase();
+    if !INDEXABLE_EXTENSIONS.contains(&ext.as_str()) && !INDEXABLE_EXTENSIONS.contains(&base.as_str()) {
+        return false;
+    }
+    size > 0 && size <= MAX_FILE_SIZE_BYTES
+}
+
+/// `isIndexableFile(filePath)` with no size: Node stats the path, and a
+/// failed stat answers false.
+pub fn is_indexable_path(file_path: &str) -> bool {
+    match std::fs::metadata(file_path) {
+        Ok(m) => is_indexable_file(file_path, m.len()),
+        Err(_) => false,
+    }
+}
