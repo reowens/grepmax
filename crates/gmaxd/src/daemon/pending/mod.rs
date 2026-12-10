@@ -16,9 +16,11 @@
 //! sync (`pauseMaintenanceLoop`), and a remote background-embedding route,
 //! which Node may run, is always skipped, as gmaxd embeds only locally. A
 //! pause clears no timer here; a timer that fires while paused does nothing,
-//! the same outcome, since a daemon never leaves a pause. Shutdown sets the
-//! stop flag of each run, as Node's shutdown aborts its controllers, and
-//! [`shutdown`] waits for the runs to end.
+//! the same outcome, since a daemon never leaves a pause. Each run takes its
+//! lock and admission through `ops::Request`, so a pause or shutdown while it
+//! waits for its project lock ends it `Aborted`, logged by its caller.
+//! Shutdown sets the stop flag of each run, as Node's shutdown aborts its
+//! controllers, and [`shutdown`] waits for the runs to end.
 
 use crate::daemon::commands::indexing::index::{Reindex, Synced, reindex_one};
 use crate::daemon::commands::indexing::{Ctx, ops};
@@ -103,8 +105,9 @@ struct Run {
 }
 
 impl Run {
-    fn enter() -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
+    /// Tracks `stop`, the run's request flag, so [`shutdown`] sets the same
+    /// flag its lock wait and its sync read.
+    fn enter(stop: Arc<AtomicBool>) -> Self {
         let mut runs = RUNS.lock().unwrap_or_else(|e| e.into_inner());
         runs.retain(|w| w.strong_count() > 0);
         runs.push(Arc::downgrade(&stop));
@@ -230,11 +233,14 @@ pub async fn index_pending_project(ctx: Ctx, root: String) -> Result<()> {
     if crate::walk::watch::control::background_embedding_refusal(&ctx.home).is_some() {
         return Ok(());
     }
-    let run = Run::enter();
+    // `shutdownAbortControllers`: a pause or shutdown that comes while it
+    // waits for its project lock ends it with KeyedMutex's `Aborted`.
+    let request = ops::request();
+    let run = Run::enter(request.stop().clone());
     let stop = run.stop.clone();
     stop_when_stopping(&stop);
-    let _lock = ops::project_lock(&root).await;
-    let _op = ops::admit_with_stop("index-pending", &stop).await.map_err(|refusal| anyhow!(refusal))?;
+    let _lock = request.project_lock(&root).await.map_err(|refusal| anyhow!(refusal))?;
+    let _op = request.admit("index-pending").await.map_err(|refusal| anyhow!(refusal))?;
     if stopping() || ctx.slot.get().is_none() {
         return Ok(());
     }
