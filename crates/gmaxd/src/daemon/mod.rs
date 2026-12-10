@@ -9,6 +9,7 @@
 //! there, before `verbs`, which answers last as Node's `default:` branch does.
 
 pub mod commands;
+pub mod projects;
 
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};

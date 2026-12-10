@@ -1,31 +1,35 @@
-//! `gmaxd serve --watch 1 --root <dir> --meta <meta.lmdb>`: the watcher and
-//! the real processor index `<dir>` into the served store while search runs
-//! on the socket, as the Node daemon's watcher does beside its search.
+//! A watched project's watcher thread: the watcher and the real processor
+//! index 1 root into the served store while search runs on the socket, as
+//! each of the Node daemon's per-project processors does beside its search.
+//! `crate::daemon::projects` starts 1 per watched project.
 //!
 //! The watcher runs on its own OS thread, since the queue, the file policy
 //! and the processor are single-threaded (`Rc`, `RefCell`, a runtime of their
-//! own). The processor holds a shared store lease from before the first
+//! own). Every project's processor writes through the daemon's 1 MetaCache
+//! handle (LMDB allows 1 environment per file per process), stops on its own
+//! flag and reports its health to the daemon. The processor holds a shared store lease from before the first
 //! search until the watcher stops, and creates the table first if the store
 //! has none (`ensureTable`), so the search side can open it. After each
 //! committed write the processor calls back, and the search store is opened
 //! again at the new version before the batch's line is printed, so a search
 //! sent after a batch line sees that batch.
 //!
-//! Differs from Node: 1 watched root per process (Node's daemon runs a
-//! processor per registered project); the MetaCache path is always given
-//! (Node's is `cache/meta.lmdb` under `GMAX_HOME`); the full-text index is
-//! not built or refreshed here, so a store that has none searches without
-//! full text, as Node's search does while that index is missing.
+//! Differs from Node: each processor opens its own table handle and store
+//! lease marker (Node's share 1 `VectorDB`); the full-text index is not
+//! built or refreshed here, so a store that has none searches without full
+//! text, as Node's search does while that index is missing.
 
+use crate::daemon::projects::health::ProjectHealth;
 use crate::embed::Embedder;
-use crate::index::cli::open_meta;
 use crate::index::processor::IndexProcessor;
 use crate::index::worker::EmbedWorker;
+use crate::meta::MetaCache;
 use crate::walk::policy::ProjectFilePolicy;
 use crate::walk::watch::cli;
 use anyhow::{Result, anyhow};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
@@ -33,10 +37,14 @@ use std::thread::JoinHandle;
 pub struct WatchOptions {
     pub root: String,
     pub store_dir: String,
-    pub meta_path: String,
+    /// The daemon's MetaCache, shared by every project.
+    pub meta: Arc<MetaCache>,
     /// `embeddingGenerationMark(pool.generation)` written on each entry.
     pub generation_mark: Option<String>,
     pub embedder: Arc<Embedder>,
+    /// Set to stop this project's watcher after its current batch.
+    pub stop: Arc<AtomicBool>,
+    pub health: Arc<ProjectHealth>,
 }
 
 /// Called after each committed write, on the watcher thread.
@@ -50,8 +58,14 @@ pub struct Watcher {
 impl Watcher {
     /// Hands the watcher its commit callback and lets it subscribe and
     /// catch up.
-    pub fn start(&self, on_commit: OnCommit) -> Result<()> {
-        self.go.send(on_commit).map_err(|_| anyhow!("the watcher thread ended before it started"))
+    pub fn start(self, on_commit: OnCommit) -> Result<JoinHandle<Result<()>>> {
+        match self.go.send(on_commit) {
+            Ok(()) => Ok(self.thread),
+            Err(_) => match self.thread.join() {
+                Ok(Err(e)) => Err(e),
+                _ => Err(anyhow!("the watcher thread ended before it started")),
+            },
+        }
     }
 }
 
@@ -61,7 +75,7 @@ pub fn spawn(options: WatchOptions) -> Result<Watcher> {
     let (ready_tx, ready_rx) = sync_channel::<Result<(), String>>(1);
     let (go_tx, go_rx) = sync_channel::<OnCommit>(1);
     let thread = std::thread::Builder::new()
-        .name("gmaxd-watch".into())
+        .name(format!("gmaxd-watch:{}", crate::walk::node_path::basename(&options.root)))
         .spawn(move || watch_thread(options, ready_tx, go_rx))?;
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(Watcher { thread, go: go_tx }),
@@ -77,10 +91,9 @@ pub fn spawn(options: WatchOptions) -> Result<Watcher> {
 }
 
 fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go: Receiver<OnCommit>) -> Result<()> {
-    let WatchOptions { root, store_dir, meta_path, generation_mark, embedder } = options;
+    let WatchOptions { root, store_dir, meta, generation_mark, embedder, stop, health } = options;
     let opened = (|| {
         let policy = Rc::new(ProjectFilePolicy::new(&root));
-        let meta = open_meta(&meta_path)?;
         let worker = EmbedWorker { embedder };
         let proc = IndexProcessor::new(policy.clone(), &store_dir, worker, Box::new(meta), None, generation_mark)?;
         proc.block_on(proc.table().ensure_table())?;
@@ -96,7 +109,7 @@ fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go
     let _ = ready.send(Ok(()));
     let Ok(on_commit) = go.recv() else { return proc.close() };
     proc.set_on_commit(on_commit);
-    let outcome = cli::run(&root, policy, &mut proc);
+    let outcome = cli::run(&root, policy, &mut proc, &stop, health.as_ref());
     let closed = proc.close();
     outcome.and(closed)
 }

@@ -7,7 +7,10 @@
 //! it after the current batch.
 //!
 //! [`run`] is the watcher loop for any [`WatchProcessor`]: `gmaxd watch`
-//! drives it with the dry processor, `gmaxd serve --watch` with the real one.
+//! drives it with the dry processor, `gmaxd serve --watch` with the real one,
+//! 1 thread per watched project. Each loop has its own stop flag, and a
+//! [`WatchObserver`] that takes its batch lines and its health (catch-up
+//! timing, watcher errors, the recovery snapshot and the queue's progress).
 //!
 //! Differs from Node: the catch-up walk runs on this thread, pausing every
 //! 64 files to take deliveries and run a due batch; Node's walk interleaves
@@ -19,11 +22,11 @@ use super::super::walker::{WalkState, is_path_protected, walk};
 use super::dry::DryProcessor;
 use super::errors::{FSEVENTS_GAP_SCAN_INTERVAL_MS, WatchError};
 use super::native::{Delivery, ParcelKind};
-use super::queue::{BatchReport, EventOptions, FileEvent, FileProcessor, Notice, Queue, WorkKind};
-use super::recovery::{ScanOutcome, now_ms};
+use super::queue::{BatchReport, EventOptions, FileEvent, FileProcessor, Notice, Progress, Queue, WorkKind};
+use super::recovery::{ScanOutcome, WatcherRecoveryState, WatcherScan, now_ms};
 use super::subscription::{Signal, UpdateState, WatcherSubscription};
 use anyhow::{Result, anyhow};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::Write;
 use std::rc::Rc;
@@ -31,15 +34,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-/// Set by SIGTERM or SIGINT (or a caller) to stop the loop after the
-/// current batch.
-pub static STOP: AtomicBool = AtomicBool::new(false);
+/// Set by SIGTERM or SIGINT. `gmaxd watch` stops on it; `gmaxd serve` sets
+/// every watched project's own stop flag when it is set.
+pub static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_stop(_: libc::c_int) {
-    STOP.store(true, Ordering::SeqCst);
+    SIGNALLED.store(true, Ordering::SeqCst);
 }
 
-/// SIGTERM and SIGINT set [`STOP`].
+/// SIGTERM and SIGINT set [`SIGNALLED`].
 pub fn install_stop_handler() {
     unsafe {
         libc::signal(libc::SIGTERM, on_stop as *const () as libc::sighandler_t);
@@ -71,9 +74,35 @@ impl WatchProcessor for DryProcessor {
     }
 }
 
+/// What a watcher loop reports as it runs, on its own thread.
+pub trait WatchObserver {
+    /// A finished batch's line; printed to stdout unless overridden.
+    fn batch(&self, line: Value) {
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+    /// A catch-up scan began (`catchupScan`).
+    fn catchup_started(&self) {}
+    /// A catch-up scan ended; `started_ms` and `ended_ms` are wall-clock ms.
+    fn catchup_finished(&self, _outcome: ScanOutcome, _started_ms: u64, _ended_ms: u64) {}
+    /// The subscription reported an error (`onError`).
+    fn watcher_error(&self) {}
+    /// The recovery evidence and the queue's progress, after each step.
+    fn publish(&self, _recovery: WatcherRecoveryState, _progress: Progress) {}
+}
+
+/// Prints batch lines and keeps no health: `gmaxd watch`.
+pub struct PrintBatches;
+
+impl WatchObserver for PrintBatches {}
+
 const WALK_PUMP_EVERY: usize = 64;
 
-struct Owner {
+struct Owner<'a> {
+    stop: &'a AtomicBool,
+    observer: &'a dyn WatchObserver,
     root: String,
     tag: String,
     policy: Rc<ProjectFilePolicy>,
@@ -88,7 +117,24 @@ struct Owner {
     batches: u64,
 }
 
-impl Owner {
+impl Owner<'_> {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn publish(&self, queue: &Queue) {
+        self.observer.publish(self.sub.recovery.snapshot(), queue.progress());
+    }
+
+    /// The scan ends aborted: nothing more is queued, as `reconcileProject`
+    /// returns `null` on `aborted()`.
+    fn abort_scan(&mut self, scan: WatcherScan, started_ms: u64) -> bool {
+        self.sub.recovery.finish_scan(scan, ScanOutcome::Aborted);
+        self.observer.catchup_finished(ScanOutcome::Aborted, started_ms, now_ms());
+        eprintln!("[{}] catch-up aborted", self.tag);
+        true
+    }
+
     fn apply<P: WatchProcessor>(&mut self, signals: Vec<Signal>, queue: &mut Queue, proc: &P) {
         for signal in signals {
             match signal {
@@ -100,6 +146,7 @@ impl Owner {
                 }
                 Signal::Error(err) => {
                     eprintln!("[{}] Watcher error: {err}", self.tag);
+                    self.observer.watcher_error();
                     self.gap_generation += 1;
                 }
                 Signal::Gap(_) => self.request_gap_scan(),
@@ -177,15 +224,16 @@ impl Owner {
             "lane": if report.kind == WorkKind::Live { "live" } else { "background" },
             "files": files.iter().map(|(path, action, reason)| json!({"path": path, "action": action, "reason": reason})).collect::<Vec<_>>(),
         });
-        let stdout = std::io::stdout();
-        let mut out = stdout.lock();
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+        self.observer.batch(line);
     }
 
     /// One pass of `reconcile`'s loop: re-subscribe if policy asks, walk,
     /// queue every file as catch-up and every unseen known path as cleanup.
-    /// Returns false when it must wait for the subscription.
+    /// A stop seen after the known paths are read, after the Markdown
+    /// refresh, before each walked file or before each known path ends the
+    /// scan as aborted with nothing more queued, as `reconcileProject` checks
+    /// `aborted()` at each of those points. Returns false when it must wait
+    /// for the subscription.
     fn reconcile<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &mut P) -> bool {
         self.policy.invalidate_ignore_cache();
         let mut signals = Vec::new();
@@ -205,18 +253,27 @@ impl Owner {
         self.last_reconcile_start = Some(Instant::now());
         let observed_gap_generation = self.gap_generation;
         let scan = self.sub.recovery.begin_scan();
+        let started_ms = now_ms();
+        self.observer.catchup_started();
+        self.publish(queue);
         let known = proc.known_paths();
+        if self.stopped() {
+            return self.abort_scan(scan, started_ms);
+        }
         let mut seen: HashSet<String> = HashSet::new();
         let mut state = WalkState::default();
-        proc.before_walk(&mut state, &|| STOP.load(Ordering::SeqCst));
-        if STOP.load(Ordering::SeqCst) {
-            self.sub.recovery.finish_scan(scan, ScanOutcome::Aborted);
-            return true;
+        let stop = self.stop;
+        proc.before_walk(&mut state, &|| stop.load(Ordering::SeqCst));
+        if self.stopped() {
+            return self.abort_scan(scan, started_ms);
         }
         let root = self.root.clone();
         let policy = self.policy.clone();
         let mut walked = 0usize;
         walk(&root, &policy, &mut state, &mut |rel| {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
             let absolute = join(&root, &rel);
             let options = EventOptions {
                 force_reprocess: proc.needs_reprocess(&absolute),
@@ -229,19 +286,25 @@ impl Owner {
             if walked.is_multiple_of(WALK_PUMP_EVERY) {
                 self.pump(queue, proc);
                 self.fire_if_due(queue, proc);
+                self.publish(queue);
             }
-            !STOP.load(Ordering::SeqCst)
+            true
         });
+        if self.stopped() {
+            return self.abort_scan(scan, started_ms);
+        }
         for known_path in known {
+            if self.stopped() {
+                self.notices(queue);
+                return self.abort_scan(scan, started_ms);
+            }
             if !seen.contains(&known_path) && !is_path_protected(&known_path, &state) {
                 let options = EventOptions { force_delete: true, work_kind: Some(WorkKind::Cleanup), ..Default::default() };
                 queue.handle_file_event(FileEvent::Unlink, &known_path, options, &|p| proc.meta_has(p));
             }
         }
         self.notices(queue);
-        let outcome = if STOP.load(Ordering::SeqCst) {
-            ScanOutcome::Aborted
-        } else if !state.root_complete || !state.errors.is_empty() {
+        let outcome = if !state.root_complete || !state.errors.is_empty() {
             eprintln!("[{}] Reconciliation incomplete at {} path(s)", self.tag, state.errors.len());
             if self.incomplete_retries < 3 {
                 self.incomplete_retries += 1;
@@ -256,6 +319,8 @@ impl Owner {
             ScanOutcome::Complete
         };
         self.sub.recovery.finish_scan(scan, outcome);
+        self.observer.catchup_finished(outcome, started_ms, now_ms());
+        self.publish(queue);
         eprintln!(
             "[{}] catch-up {:?}: {} files walked, {} folders watched",
             self.tag,
@@ -288,16 +353,25 @@ pub fn cli_watch(args: &[(String, String)]) -> Result<()> {
     install_stop_handler();
     let policy = Rc::new(ProjectFilePolicy::new(&root));
     let mut proc = DryProcessor::new(policy.clone());
-    run(&root, policy, &mut proc)
+    run(&root, policy, &mut proc, &SIGNALLED, &PrintBatches)
 }
 
 /// `startWatcher` for `root` with `proc`: subscribe, catch up, then batch
-/// every change until [`STOP`] is set, printing 1 line per finished batch.
-pub fn run<P: WatchProcessor>(root: &str, policy: Rc<ProjectFilePolicy>, proc: &mut P) -> Result<()> {
+/// every change until `stop` is set, handing `observer` 1 line per finished
+/// batch.
+pub fn run<P: WatchProcessor>(
+    root: &str,
+    policy: Rc<ProjectFilePolicy>,
+    proc: &mut P,
+    stop: &AtomicBool,
+    observer: &dyn WatchObserver,
+) -> Result<()> {
     let root = root.to_string();
     let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), 1);
     let (tx, rx) = channel();
     let mut owner = Owner {
+        stop,
+        observer,
         tag: format!("watch:{}", root.rsplit('/').next().unwrap_or_default()),
         root: root.clone(),
         policy,
@@ -321,7 +395,7 @@ pub fn run<P: WatchProcessor>(root: &str, policy: Rc<ProjectFilePolicy>, proc: &
     eprintln!("[{}] subscribed, {} folders watched", owner.tag, owner.sub.watched_count());
     owner.reconcile_requested = true;
 
-    while !STOP.load(Ordering::SeqCst) {
+    while !owner.stopped() {
         if owner.reconcile_retry_at.is_some_and(|t| t <= Instant::now()) {
             owner.reconcile_retry_at = None;
             owner.reconcile_requested = true;
@@ -330,7 +404,8 @@ pub fn run<P: WatchProcessor>(root: &str, policy: Rc<ProjectFilePolicy>, proc: &
             owner.reconcile(&mut queue, proc);
         }
         owner.fire_if_due(&mut queue, proc);
-        if STOP.load(Ordering::SeqCst) {
+        owner.publish(&queue);
+        if owner.stopped() {
             break;
         }
         let wait = owner
