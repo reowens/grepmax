@@ -159,10 +159,12 @@ pub fn status(server: &crate::Server) -> Value {
 }
 
 /// `pause`: `pauseWork(reason)` answers at once with the service status;
-/// the transition runs behind it. Every watcher stops (`quiesceAll`), the
-/// compaction receipt goes with the old store handle, and the
-/// `paused-transition` snapshot is taken when the watchers are gone; paused
-/// reads wait for it. gmaxd keeps its models and store session.
+/// the transition runs behind it. The operations running are stopped and
+/// drained (`abortAndDrain`) while every watcher stops (`quiesceAll`), then
+/// the LLM server stops; the compaction receipt goes with the old store
+/// handle, and the `paused-transition` snapshot is taken at the end; paused
+/// reads wait for it, at most 2 s each. gmaxd keeps its models and store
+/// session.
 pub fn pause(server: &crate::Server, cmd: &Map<String, Value>) -> Value {
     let reason = match cmd.get("reason") {
         None | Some(Value::Null) => "read-only service requested".to_string(),
@@ -175,9 +177,11 @@ pub fn pause(server: &crate::Server, cmd: &Map<String, Value>) -> Value {
         let (projects, service, slot) = (server.projects.clone(), server.service.clone(), server.store.clone());
         tokio::spawn(async move {
             let p = projects.clone();
-            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || p.stop_all()).await {
+            let (stopped, ()) = tokio::join!(tokio::task::spawn_blocking(move || p.stop_all()), ops::drain_pause());
+            if let Ok(Err(e)) = stopped {
                 eprintln!("[daemon] Paused reader transition failed; status remains available: {e:#}");
             }
+            crate::daemon::commands::llm::shutdown().await;
             let now = crate::maint::host::now_ms();
             let snapshot = host::resource_snapshot(
                 host::Counters {
