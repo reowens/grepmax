@@ -102,6 +102,11 @@ pub trait WatchProcessor: FileProcessor {
     /// The processor's `onReindex`: `files` were reindexed in `ms` since the
     /// last commit.
     fn reindexed(&self, _files: usize, _ms: u64) {}
+    /// Files a live batch and a background batch run at once before the
+    /// batch's size cap.
+    fn batch_concurrency(&self) -> (usize, usize) {
+        (1, 1)
+    }
 }
 
 impl WatchProcessor for DryProcessor {
@@ -623,7 +628,9 @@ pub fn run_held<P: WatchProcessor>(
     hold: Option<&WriteHold>,
 ) -> Result<()> {
     let root = root.to_string();
-    let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), 1);
+    let (live, background) = proc.batch_concurrency();
+    let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), live);
+    queue.set_background_allowance(background);
     if let Some(hold) = hold {
         hold.attach(queue.control());
     }

@@ -25,7 +25,7 @@ use super::coherence::{
 };
 use super::sync::distinct_paths_for_prefix;
 use super::meta_port::{DocStatusRefresh, MetaEntry, MetaStore};
-use super::worker::{Worker, WorkerError, snapshot_mtime_ms};
+use super::worker::{FileResult, Worker, WorkerError, snapshot_mtime_ms};
 use crate::generation::project::{CachedTarget, ProjectGeneration};
 use crate::generation::registry::{get_project_raw, iso_now, register_project};
 use crate::lease::{Options, StoreLease};
@@ -36,8 +36,8 @@ use crate::walk::policy::{FileStatus, ProjectFilePolicy};
 use crate::walk::walker::WalkState;
 use crate::walk::watch::cli::{Visit, WatchProcessor};
 use crate::walk::watch::control::BatchControl;
-use crate::walk::watch::queue::{FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
-use crate::write::rows::{RowWrite, apply_reused_embeddings, keep_stored_rows, write_rows};
+use crate::walk::watch::queue::{Begun, FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
+use crate::write::rows::{RowWrite, StoredFileRows, apply_reused_embeddings, keep_stored_rows, write_rows};
 use crate::write::table::{WriteTable, path_starts_with};
 use anyhow::Result;
 use regex::Regex;
@@ -45,7 +45,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// A file's result as the queue carries it: the meta entry to put and, for
 /// a full rewrite, the rows to write, taken by the `write` that commits it.
@@ -61,12 +61,26 @@ fn pending(entry: MetaEntry, rows: Option<RowWrite>) -> PendingMeta {
     Rc::new(Pending { entry, rows: RefCell::new(rows) })
 }
 
+/// What `processOne` carries past `pool.processFile`.
+struct Prepared {
+    cached: Option<MetaEntry>,
+    stored: Option<StoredFileRows>,
+    /// `reusableKeys`.
+    keys: Option<HashSet<String>>,
+    force_reprocess: bool,
+    cache_current: bool,
+    /// `fileStart`.
+    started: std::time::Instant,
+}
+
 /// `isLanceCorruptionError`.
 static LANCE_CORRUPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)Not found:.*\.lance(?:[^a-z]|$)").unwrap());
 
 pub struct IndexProcessor<W: Worker> {
     policy: Rc<ProjectFilePolicy>,
     worker: W,
+    /// The worker as batches run it on other threads, when it can be.
+    shared: Option<Arc<dyn Worker + Send + Sync>>,
     meta: Box<dyn MetaStore>,
     db: WriteTable,
     rt: tokio::runtime::Runtime,
@@ -116,6 +130,7 @@ impl<W: Worker> IndexProcessor<W> {
         let target = generation.map(|g| CachedTarget::new(g, &policy.project_root));
         Ok(IndexProcessor {
             policy,
+            shared: worker.shared(),
             worker,
             meta,
             db,
@@ -204,28 +219,48 @@ impl<W: Worker> IndexProcessor<W> {
         disk_critical: bool,
         control: Option<&BatchControl>,
     ) -> FileOutcome<PendingMeta> {
+        let prepared = match self.prepare(abs_path, event, force, disk_critical, control) {
+            Ok(p) => p,
+            Err(outcome) => return outcome,
+        };
+        let stop = || control.is_some_and(|c| c.aborted().is_some());
+        let result = self.worker.process_file_until(abs_path, &self.policy.project_root, prepared.keys.as_ref(), &stop);
+        self.complete(abs_path, prepared, result, control)
+    }
+
+    /// `processOne` up to `pool.processFile`: the classify, the cache and
+    /// mtime fast paths and the stored rows. `Err` is the file's outcome
+    /// when it never reaches the worker.
+    fn prepare(
+        &mut self,
+        abs_path: &str,
+        event: FileEvent,
+        force: bool,
+        disk_critical: bool,
+        control: Option<&BatchControl>,
+    ) -> Result<Prepared, FileOutcome<PendingMeta>> {
         let stats = match self.policy.classify_file(abs_path) {
             FileStatus::Error { error, .. } => {
                 eprintln!("[gmaxd] Policy could not classify {abs_path}: {error}");
-                return FileOutcome::Retry;
+                return Err(FileOutcome::Retry);
             }
             FileStatus::Excluded(_) | FileStatus::Missing => {
-                return if event == FileEvent::Unlink || self.meta.get(abs_path).is_some() {
+                return Err(if event == FileEvent::Unlink || self.meta.get(abs_path).is_some() {
                     FileOutcome::PureDelete
                 } else {
                     FileOutcome::Unchanged
-                };
+                });
             }
             FileStatus::Indexable(stats) => stats,
         };
         if disk_critical {
-            return FileOutcome::Defer { reason: "disk-pressure", stop: false, backend_unavailable: false };
+            return Err(FileOutcome::Defer { reason: "disk-pressure", stop: false, backend_unavailable: false });
         }
         // Node reads the target at the start of each batch, and a registry
         // it cannot read fails the batch, which retries.
         let target = match self.migration_target() {
             Ok(t) => t,
-            Err(e) => return self.failed(abs_path, &format!("{e:#}"), false, control),
+            Err(e) => return Err(self.failed(abs_path, &format!("{e:#}"), false, control)),
         };
         let target = target.as_deref();
         let cached = self.meta.get(abs_path);
@@ -233,7 +268,7 @@ impl<W: Worker> IndexProcessor<W> {
         let cache_current = is_meta_entry_cache_current(cached.as_ref(), target);
         let (stat_mtime, stat_size) = (mtime_ms(&stats), stats.len());
         if !force_reprocess && cache_current && is_file_cached(cached.as_ref(), stat_mtime, stat_size) {
-            return FileOutcome::Unchanged;
+            return Err(FileOutcome::Unchanged);
         }
 
         // Only the mtime changed: verify in process.
@@ -244,15 +279,15 @@ impl<W: Worker> IndexProcessor<W> {
         {
             let snapshot = match read_file_snapshot(abs_path, Some(self.root())) {
                 Ok(s) => s,
-                Err(e) => return self.snapshot_failed(abs_path, e, control),
+                Err(e) => return Err(self.snapshot_failed(abs_path, e, control)),
             };
             let snap_mtime = snapshot_mtime_ms(snapshot.mtime);
             if snapshot.size != stat_size || snap_mtime != stat_mtime {
-                return self.failed(abs_path, "File changed after policy classification", false, control);
+                return Err(self.failed(abs_path, "File changed after policy classification", false, control));
             }
             if crate::chunk::sha256_hex(&snapshot.buffer) == c.hash {
                 let entry = MetaEntry { mtime_ms: snap_mtime, ..c.clone() };
-                return FileOutcome::Updated { meta: pending(entry, None), replace: false, reindexed: false };
+                return Err(FileOutcome::Updated { meta: pending(entry, None), replace: false, reindexed: false });
             }
         }
 
@@ -269,11 +304,22 @@ impl<W: Worker> IndexProcessor<W> {
             }
             _ => None,
         };
-        let started = std::time::Instant::now();
-        let keys: Option<HashSet<String>> =
-            stored.as_ref().filter(|s| !s.embeddings.is_empty()).map(|s| s.embeddings.keys().cloned().collect());
-        let stop = || control.is_some_and(|c| c.aborted().is_some());
-        let mut result = match self.worker.process_file_until(abs_path, &self.policy.project_root, keys.as_ref(), &stop) {
+        let keys = stored.as_ref().filter(|s| !s.embeddings.is_empty()).map(|s| s.embeddings.keys().cloned().collect());
+        Ok(Prepared { cached, stored, keys, force_reprocess, cache_current, started: std::time::Instant::now() })
+    }
+
+    /// `processOne` from the worker's answer on: the reused embeddings, the
+    /// kept rows, the log line and the classify before the result may be
+    /// written.
+    fn complete(
+        &mut self,
+        abs_path: &str,
+        prepared: Prepared,
+        result: Result<FileResult, WorkerError>,
+        control: Option<&BatchControl>,
+    ) -> FileOutcome<PendingMeta> {
+        let Prepared { cached, stored, force_reprocess, cache_current, started, .. } = prepared;
+        let mut result = match result {
             Ok(r) => r,
             Err(WorkerError::NotFound(m)) => return self.failed(abs_path, &m, true, control),
             Err(WorkerError::Failed(m)) => return self.failed(abs_path, &m, false, control),
@@ -335,7 +381,7 @@ impl<W: Worker> Drop for IndexProcessor<W> {
     }
 }
 
-impl<W: Worker> FileProcessor for IndexProcessor<W> {
+impl<W: Worker + 'static> FileProcessor for IndexProcessor<W> {
     type Meta = PendingMeta;
 
     fn meta_has(&self, path: &str) -> bool {
@@ -355,6 +401,24 @@ impl<W: Worker> FileProcessor for IndexProcessor<W> {
         control: &BatchControl,
     ) -> FileOutcome<PendingMeta> {
         self.process(abs_path, event, force, disk_critical, Some(control))
+    }
+
+    /// The worker step goes to another thread when the worker can be shared;
+    /// the rest of the file's step stays on the batch's.
+    fn begin(&mut self, abs_path: &str, event: FileEvent, force: bool, disk_critical: bool, control: &BatchControl) -> Begun<Self> {
+        let Some(worker) = self.shared.clone() else {
+            return Begun::Done(self.process(abs_path, event, force, disk_critical, Some(control)));
+        };
+        let prepared = match self.prepare(abs_path, event, force, disk_critical, Some(control)) {
+            Ok(p) => p,
+            Err(outcome) => return Begun::Done(outcome),
+        };
+        let (path, root) = (abs_path.to_string(), self.policy.project_root.clone());
+        Begun::Work(Box::new(move |control: &BatchControl| {
+            let stop = || control.aborted().is_some();
+            let result = worker.process_file_until(&path, &root, prepared.keys.as_ref(), &stop);
+            Box::new(move |p: &mut Self, control: &BatchControl| p.complete(&path, prepared, result, Some(control)))
+        }))
     }
 
     fn recheck(&mut self, path: &str) -> Recheck {
@@ -393,7 +457,7 @@ impl<W: Worker> FileProcessor for IndexProcessor<W> {
 
 /// `reconcileProject` with `WatcherManager.catchupScan`'s visit, over this
 /// processor's MetaCache and store.
-impl<W: Worker> WatchProcessor for IndexProcessor<W> {
+impl<W: Worker + 'static> WatchProcessor for IndexProcessor<W> {
     /// `knownPaths`: the cached paths under the root, then the stored paths
     /// the cache lacks. The stored paths are kept as the catch-up's
     /// `vectorPaths`. A failed store read leaves none, as a thrown
@@ -559,6 +623,15 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
 
     fn catchup_scan(&self) -> bool {
         true
+    }
+
+    /// The installed pool's limits for a worker it shares; else 1 file at a
+    /// time.
+    fn batch_concurrency(&self) -> (usize, usize) {
+        match (&self.shared, crate::index::pool::installed()) {
+            (Some(_), Some(pool)) => pool.limits().batch_concurrency(),
+            _ => (1, 1),
+        }
     }
 }
 

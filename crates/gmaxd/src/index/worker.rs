@@ -78,6 +78,13 @@ pub trait Worker {
         reusable_keys: Option<&HashSet<String>>,
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError>;
+
+    /// This worker as one a watcher batch can run on other threads, several
+    /// files at once, as Node's batch hands files to its pool; `None` keeps
+    /// every file on the batch's thread.
+    fn shared(&self) -> Option<Arc<dyn Worker + Send + Sync>> {
+        None
+    }
 }
 
 /// The read and the skips; `None` rows mean `shouldDelete`.
