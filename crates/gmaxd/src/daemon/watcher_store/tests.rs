@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 use crate::walk::watch::recovery::ScanOutcome;
 
 /// Values lmdb-js 3.5.12 stored with `compression: true` for each call

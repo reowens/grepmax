@@ -33,7 +33,7 @@ use crate::walk::watch::recovery::{ScanOutcome, WatcherRecoveryState};
 use anyhow::{Result, bail};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 /// `DAEMON_KEY`.
@@ -79,6 +79,7 @@ impl WatcherInfo {
         self.number("pid")
     }
 
+    #[cfg(test)]
     pub fn status(&self) -> Option<&str> {
         self.fields.iter().find(|(k, _)| k == "status").and_then(|(_, v)| match v {
             JsValue::Str(s) => Some(s.as_str()),
@@ -109,7 +110,6 @@ pub struct Registration<'a> {
 
 pub struct WatcherStore {
     env: Env,
-    path: PathBuf,
     pid: f64,
 }
 
@@ -124,11 +124,7 @@ impl WatcherStore {
 
     /// The store at `path`, writing entries for `pid`.
     pub fn open_at(path: &Path, pid: f64) -> Result<Self> {
-        Ok(WatcherStore { env: Env::open(path, false)?, path: path.to_path_buf(), pid })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
+        Ok(WatcherStore { env: Env::open(path, false)?, pid })
     }
 
     fn encode(&self, key: &str, fields: &[(String, JsValue)]) -> Result<(Vec<u8>, Vec<u8>)> {
