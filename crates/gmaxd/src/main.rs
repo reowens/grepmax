@@ -439,6 +439,21 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
         }
         _ => None,
     };
+    // `Daemon.search` while paused: the keyword-only search, with none of
+    // the checks below.
+    if let Some(reason) = daemon::commands::indexing::ops::paused_reason() {
+        let request = daemon::paused::search::Request {
+            project_root: &project_root,
+            query: &query,
+            limit: limit as usize,
+            max_per_file,
+            filters,
+            path_prefix: path_prefix.as_deref(),
+            include_graph: cmd.get("includeGraph") == Some(&Value::Bool(true)),
+            include_skeletons: cmd.get("includeSkeletons") == Some(&Value::Bool(true)),
+        };
+        return Ok(daemon::paused::search::search(server, request, &reason).await);
+    }
     // handleDaemonSearch: the stale refusal over every root searched, then
     // "not watched", each from the registry read again.
     let entries = generation::registry::load_registry(&server.home)?;

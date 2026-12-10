@@ -10,6 +10,7 @@
 
 pub mod commands;
 pub mod eligibility;
+pub mod paused;
 pub mod pressure;
 pub mod projects;
 pub mod store_slot;
