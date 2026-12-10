@@ -1,5 +1,6 @@
 //! Raw bindings to the liblmdb that lmdb-js 3.5.12 vendors. Prototypes,
 //! flag values and error codes are copied from its `lmdb.h`.
+//! [`lz4_compress`] is its LZ4's value compression.
 #![allow(non_camel_case_types)]
 
 use std::ffi::{c_char, c_int, c_uint, c_void};

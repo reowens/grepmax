@@ -10,6 +10,8 @@ links = "lmdbjs"
 # one gmax's MetaCache writes through. lmdb-js writes LMDB data format 2, which
 # neither stock LMDB 0.9 (format 1) nor mdb.master3 (format 3) opens, so this
 # crate compiles lmdb-js's own copy with the defines of its binding.gyp.
+# It also compiles lmdb-js's own LZ4, which its `compression: true` values
+# are written with.
 
 [lib]
 path = "src/lib.rs"

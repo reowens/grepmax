@@ -2,7 +2,8 @@
 //! repo, or `GMAX_LMDB_JS_DIR`) with `MDB_MAXKEYSIZE=0` and `MDB_USE_ROBUST`,
 //! as its binding.gyp does on Linux. Every source is checked against the
 //! 3.5.12 release's checksum, so a package upgrade cannot change the on-disk
-//! or lock-file format unnoticed.
+//! or lock-file format unnoticed. Its LZ4 (`dependencies/lz4/lib`), also
+//! pinned, is compiled through `lz4js.c`.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
