@@ -26,9 +26,11 @@ pub struct WatcherScan {
     pub started_at: u64,
     pub gap_count_at_start: u64,
     pub terminal_error_count_at_start: u64,
+    /// Before `finishedAt`: Node's `beginScan` writes `outcome` and
+    /// `finishScan` adds `finishedAt` after it.
+    pub outcome: ScanOutcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<u64>,
-    pub outcome: ScanOutcome,
 }
 
 #[derive(Debug, Clone, Serialize)]
