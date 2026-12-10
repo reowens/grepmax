@@ -110,11 +110,6 @@ impl Projects {
         &self.config.home
     }
 
-    /// The daemon's watcher store, if it keeps one.
-    pub fn watcher_store(&self) -> Option<&Arc<WatcherStore>> {
-        self.config.watchers.as_ref()
-    }
-
     /// `unregisterWatcherByRoot(root)`, once the root's watcher has ended.
     fn unregister(&self, root: &str) {
         if let Some(store) = &self.config.watchers {
