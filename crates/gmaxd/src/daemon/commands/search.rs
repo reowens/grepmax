@@ -13,6 +13,11 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
         if name != "search" && name != "search-v2" {
             return None;
         }
+        // `Daemon.search`'s pressure check: a new quarantine pauses an active
+        // daemon first, so the search runs as the paused keyword search.
+        if let Some(stopping) = crate::daemon::pressure::search_precheck() {
+            return Some(Reply::Line(stopping));
+        }
         let operation = if ops::paused_reason().is_some() { "keyword-search" } else { "search" };
         let _op = match ops::admit(operation).await {
             Ok(op) => op,

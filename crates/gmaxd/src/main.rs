@@ -127,6 +127,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let watch = args.iter().any(|(k, v)| k == "watch" && v != "0");
     let started = Instant::now();
     let home = generation::default_home();
+    // `start()`: a quarantine or a critical reading refuses startup; a
+    // warning starts the daemon paused.
+    let start_paused = daemon::pressure::startup()?;
     let embedder = Arc::new(embed::Embedder::new(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?))?);
     let slot = Arc::new(daemon::store_slot::StoreSlot::new(&store_dir));
     let on_commit: daemon::projects::CommitHook = {
@@ -200,6 +203,18 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         service,
         started,
     });
+    {
+        // `pauseWork` from a pressure check runs the `pause` command's transition.
+        let weak = Arc::downgrade(&server);
+        daemon::pressure::on_pause(Box::new(move |reason| {
+            if let Some(server) = weak.upgrade() {
+                daemon::commands::projects::service::pause(&server, &json!({"reason": reason}).as_object().cloned().unwrap_or_default());
+            }
+        }));
+        if let Some(reason) = start_paused {
+            daemon::commands::projects::service::pause(&server, &json!({"reason": reason}).as_object().cloned().unwrap_or_default());
+        }
+    }
     // Startup step 8, while the socket answers: the registered projects some
     // session still holds a lease on.
     let step8 = {
@@ -240,6 +255,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                     let p = projects.clone();
                     sweeping = Some(tokio::task::spawn_blocking(move || { p.sweep(); }));
                 }
+                // Then the heartbeat's pressure and resource checks.
+                daemon::pressure::heartbeat();
             }
             accepted = listener.accept() => {
                 let (conn, _) = accepted?;
@@ -291,6 +308,9 @@ async fn handle_conn(server: Arc<Server>, conn: UnixStream, stop: tokio::sync::m
     let (reply, shutdown) = match serde_json::from_str::<Value>(line.trim_end_matches('\n')) {
         Ok(Value::Object(cmd)) => {
             let shutdown = cmd.get("cmd").and_then(|v| v.as_str()) == Some("shutdown");
+            if shutdown {
+                daemon::pressure::begin_shutdown();
+            }
             (daemon::dispatch(&server, &cmd).await, shutdown)
         }
         Ok(_) => (daemon::Reply::Line(json!({"ok": false, "error": "unknown command: undefined"})), false),

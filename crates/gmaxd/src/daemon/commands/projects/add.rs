@@ -211,8 +211,15 @@ async fn add_locked(
             Ok(failed(msg))
         }
     };
-    if quiesced && let Err(e) = watch_if_wanted(ctx, root).await {
-        eprintln!("[daemon] Could not restore watcher after add: {e:#}");
+    // The `finally` block: the restore is admitted as a heavy `watch`.
+    if quiesced && !crate::daemon::pressure::stopping() {
+        let restored = match crate::daemon::pressure::assert_heavy_operation_admission("watch") {
+            Ok(()) => watch_if_wanted(ctx, root).await,
+            Err(refusal) => Err(anyhow!(refusal)),
+        };
+        if let Err(e) = restored {
+            eprintln!("[daemon] Could not restore watcher after add: {e:#}");
+        }
     }
     answer
 }

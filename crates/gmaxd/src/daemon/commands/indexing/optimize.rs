@@ -57,10 +57,9 @@ async fn version_cleanup(ctx: &Ctx) -> anyhow::Result<Value> {
     if ops::any_active(ops::MAINTENANCE_DEFERRING_OPERATIONS) {
         return Ok(skipped(DEFERRED));
     }
-    if let Some(reason) = crate::meta::store_mutation_denied_reason() {
-        anyhow::bail!("version-cleanup refused: {reason}");
-    }
+    crate::daemon::pressure::assert_heavy_operation_admission("version-cleanup").map_err(anyhow::Error::msg)?;
     let _op = ops::exclusive("version-cleanup").await;
+    crate::daemon::pressure::assert_heavy_operation_admission("version-cleanup").map_err(anyhow::Error::msg)?;
     let store_dir = ctx.projects.store_dir().to_string();
     if !Path::new(&store_dir).join("chunks.lance").is_dir() {
         return Ok(skipped("no indexed table"));
