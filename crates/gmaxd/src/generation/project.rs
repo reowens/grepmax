@@ -95,6 +95,39 @@ impl ProjectGeneration {
     }
 }
 
+/// `ProjectBatchProcessor.migrationTarget()` for 1 root, which Node reads
+/// from the registry at each batch: read again whenever `projects.json`
+/// changes (its inode, size or modification time), else answered from the
+/// last read.
+pub struct CachedTarget {
+    generation: ProjectGeneration,
+    root: String,
+    last: Option<(Option<RegistryStamp>, Option<String>)>,
+}
+
+type RegistryStamp = (u64, i64, i64, u64);
+
+impl CachedTarget {
+    pub fn new(generation: ProjectGeneration, root: &str) -> Self {
+        CachedTarget { generation, root: root.to_string(), last: None }
+    }
+
+    pub fn get(&mut self) -> Result<Option<String>> {
+        use std::os::unix::fs::MetadataExt;
+        let stamp = std::fs::metadata(self.generation.home.join("projects.json"))
+            .ok()
+            .map(|m| (m.ino(), m.mtime(), m.mtime_nsec(), m.size()));
+        if let Some((last, target)) = &self.last
+            && *last == stamp
+        {
+            return Ok(target.clone());
+        }
+        let target = self.generation.target(&self.root)?;
+        self.last = Some((stamp, target.clone()));
+        Ok(target)
+    }
+}
+
 const REBUILD_JOURNAL: &str = "rebuild-journal.json";
 
 /// `parseRebuildJournal`.
