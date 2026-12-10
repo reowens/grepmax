@@ -79,7 +79,13 @@ pub async fn run(ctx: Ctx, root: String, kind: Kind, tx: UnboundedSender<Value>)
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_close(tx.downgrade(), stop.clone());
     let _lock = ops::project_lock(&root).await;
-    let _op = ops::shared(kind.operation()).await;
+    let _op = match ops::admit(kind.operation()).await {
+        Ok(op) => op,
+        Err(refusal) => {
+            let _ = tx.send(done(refusal.response()));
+            return;
+        }
+    };
     if stop.load(Ordering::SeqCst) {
         return;
     }
