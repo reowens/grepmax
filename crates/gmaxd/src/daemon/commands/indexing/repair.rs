@@ -149,17 +149,23 @@ async fn run(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags) -> Value {
         Ok(g) => g,
         Err(e) => return json!({"ok": false, "error": format!("{e:#}")}),
     };
-    let _op = ops::exclusive("repair").await;
+    // `runExclusive("repair", quiesce, fn)` with no options: from here to
+    // its end every shared operation is refused busy. Watchers are restored
+    // after it, as Node does.
     let mut desired: Vec<String> = Vec::new();
-    let outcome = match admit("repair") {
-        Ok(()) => {
-            desired = quiesce_all(ctx).await;
-            match admit("repair") {
-                Ok(()) => rebuild(ctx, tx, flags, &target).await,
-                Err(e) => Err(e.into()),
+    let outcome = match ops::exclusive("repair", false, None) {
+        Err(refusal) => Err(anyhow::Error::msg(refusal.message).into()),
+        Ok(gate) => match admit("repair") {
+            Ok(()) => {
+                desired = quiesce_all(ctx).await;
+                gate.enter().await;
+                match admit("repair") {
+                    Ok(()) => rebuild(ctx, tx, flags, &target).await,
+                    Err(e) => Err(e.into()),
+                }
             }
-        }
-        Err(e) => Err(e.into()),
+            Err(e) => Err(e.into()),
+        },
     };
     match outcome {
         Ok(mut result) => {

@@ -3,6 +3,8 @@
 //! `document-contract.ts`, [`handler`] is `handleDocumentSearch`, and
 //! [`ServerDeps`] supplies the daemon's side.
 //!
+//! Both run as the coordinator's shared `documents` operation; refused
+//! busy (while `repair` is pending or running), they answer `state: busy`.
 //! Paused, both answer `host_pressure` before any other check but the
 //! contract version, as Node's `state()` does; documents never take the
 //! paused read gate.
@@ -37,6 +39,15 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
         if name != "documents.status" && name != "documents.search" {
             return None;
         }
+        // `operations.runShared("documents")`: not the paused gate, and a
+        // busy coordinator answers `state: busy`.
+        let _op = match ops::shared("documents").await {
+            Ok(op) => op,
+            Err(refusal) => {
+                let state = if refusal.code == Some("DAEMON_BUSY") { "busy" } else { "index_unavailable" };
+                return Some(Reply::Line(serde_json::json!({"ok": false, "state": state})));
+            }
+        };
         Some(Reply::Line(handler::handle(&ServerDeps { server }, cmd).await))
     })
 }

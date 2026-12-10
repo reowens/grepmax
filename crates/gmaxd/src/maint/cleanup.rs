@@ -234,6 +234,13 @@ fn record_version_cleanup_completed(store: &Path, at: i64) -> Result<()> {
 /// One pass of `runVersionCleanup` on an offline store: the table's current
 /// version, a cutoff 2 minutes back and at most `max_versions` removed.
 pub async fn run(store: &Path, max_versions: usize) -> Result<Value> {
+    run_with(store, max_versions, |_| {}).await
+}
+
+/// [`run`], calling `allow_current_reads` with the table's version once the
+/// exclusive lease is held and the version read, before the prune
+/// (`performVersionCleanup`'s `allowCurrentReads`).
+pub async fn run_with(store: &Path, max_versions: usize, allow_current_reads: impl FnOnce(u64)) -> Result<Value> {
     let started = now_ms();
     check(store)?;
     let table = host::realpath(&store.join("chunks.lance"))?;
@@ -242,14 +249,22 @@ pub async fn run(store: &Path, max_versions: usize) -> Result<Value> {
     // The daemon's `upgradeStoreLease(signal, 750)` before it reads the
     // version; Node passes no role there, so the default stands.
     let mut lease = host::take_exclusive_lease(&store_dir, 750, None)?;
-    let result = run_leased(&table, &store_dir, max_versions, started, &lease).await;
+    let result = run_leased(&table, &store_dir, max_versions, started, &lease, allow_current_reads).await;
     lease.release()?;
     result
 }
 
-async fn run_leased(table: &Path, store_dir: &Path, max_versions: usize, started: i64, lease: &StoreLease) -> Result<Value> {
+async fn run_leased(
+    table: &Path,
+    store_dir: &Path,
+    max_versions: usize,
+    started: i64,
+    lease: &StoreLease,
+    allow_current_reads: impl FnOnce(u64),
+) -> Result<Value> {
     let owner = lease.check();
     let version = open(table, None).await?.version().version;
+    allow_current_reads(version);
     // `pruneVersions`: `withExclusiveUse` verifies before the receipt and the
     // prune, and again after the result checks.
     owner.verify(store_dir)?;
