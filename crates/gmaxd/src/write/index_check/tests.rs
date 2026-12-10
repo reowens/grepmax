@@ -167,3 +167,17 @@ async fn a_direct_check_records_its_time() {
     db.insert_batch(&[record("/r/b.ts", 1)]).await.unwrap();
     assert!(!running(&dir), "the direct check restarted the interval");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_loop_checks_within_the_interval() {
+    let dir = temp_store("resume");
+    own(&dir, owner);
+    start(&dir).await;
+    let db = WriteTable::connect(&dir).await.unwrap();
+    db.insert_batch(&[record("/r/a.ts", 0), record("/r/b.ts", 1)]).await.unwrap();
+    settled(&dir);
+    assert!(indices(&db).await.is_empty());
+    resume(&dir);
+    settled(&dir);
+    assert_eq!(indices(&db).await, path_and_id(2, 0), "after an add or an index the check is forced");
+}

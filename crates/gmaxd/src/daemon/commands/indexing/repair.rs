@@ -301,13 +301,13 @@ async fn rebuild(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags, target: 
     let _ = tx.send(progress(json!({"phase": "lease", "message": "waiting for exclusive store ownership"})));
     let store_dir = ctx.projects.store_dir().to_string();
     std::fs::create_dir_all(&store_dir).map_err(anyhow::Error::from)?;
-    let lease = exclusive_lease(&store_dir, flags).await?;
+    let lease = exclusive_lease(&store_dir, flags).await.map_err(|e| resumed(&store_dir, e.into()))?;
     if let Err(e) = flags.check() {
-        return Err(recover(release(lease).await.err(), None, e));
+        return Err(resumed(&store_dir, recover(release(lease).await.err(), None, e)));
     }
     let reservation = match reserve_projects_for_rebuild(&ctx.home, target) {
         Ok(r) => r,
-        Err(e) => return Err(recover(release(lease).await.err(), None, e)),
+        Err(e) => return Err(resumed(&store_dir, recover(release(lease).await.err(), None, e))),
     };
     let _ = tx.send(progress(json!({
         "phase": "prepare",
@@ -339,8 +339,18 @@ async fn rebuild(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags, target: 
             let _ = release(lease).await;
             Err(Failed { error: e, shutdown: true })
         }
-        Err(e) => Err(recover(release(lease).await.err(), Some((&ctx.home, &reservation)), e)),
+        Err(e) => Err(resumed(&store_dir, recover(release(lease).await.err(), Some((&ctx.home, &reservation)), e))),
     }
+}
+
+/// A failure before the drop that put the old store back resumes its
+/// maintenance loop (`resumeMaintenanceLoop`), so its path and id indexes
+/// are checked.
+fn resumed(store_dir: &str, failed: Failed) -> Failed {
+    if !failed.shutdown {
+        crate::write::index_check::resume(store_dir);
+    }
+    failed
 }
 
 /// The failure before the drop: the reservation undone and the lease gone.

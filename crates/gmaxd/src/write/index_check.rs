@@ -85,6 +85,13 @@ pub async fn start(dir: &str) {
     }
 }
 
+/// `resumeMaintenanceLoop()` under containment: the forced check again,
+/// as Node runs it after an `add`, an `index` and a repair that recovered
+/// before its drop.
+pub fn resume(dir: &str) {
+    schedule(&key(dir), true);
+}
+
 /// 1 write through `withWriteGate`: counted while it runs; when the last
 /// one drains, the check is scheduled.
 pub struct Write {
