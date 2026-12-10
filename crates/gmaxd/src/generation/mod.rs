@@ -346,6 +346,16 @@ pub fn parse_generation(identity: Identity, fingerprint: &str, gemma: &Gemma2Con
     Ok(Generation { identity, fingerprint: fingerprint.to_string() })
 }
 
+/// `isOnnxFallbackCompatible`: whether the ONNX path may stand in for MLX.
+pub fn is_onnx_fallback_compatible(generation: &Identity) -> bool {
+    let Some(tier) = model_tier(&generation.tier) else { return false };
+    generation.tier != "gemma2"
+        && tier.vector_dim as f64 == generation.vector_dim
+        && tier.onnx_model == generation.onnx_model
+        && tier.mlx_model == generation.mlx_model
+        && generation.onnx_profile.as_deref() == Some(ONNX_PROFILE.as_str())
+}
+
 /// `canMigrateInPlace`.
 pub fn can_migrate_in_place(built: &Identity, configured: &Identity) -> bool {
     built.tier == configured.tier
@@ -450,10 +460,32 @@ pub fn default_home() -> PathBuf {
     crate::pagerank::global_root()
 }
 
+/// The generation `crate::embed::Embedder` runs: the small tier's dense
+/// model and ColBERT on ONNX at `ONNX_PROFILE`, on the CPU.
+pub fn embedder_generation() -> Generation {
+    let mut input = Map::new();
+    input.insert("modelTier".into(), json!(DEFAULT_MODEL_TIER));
+    resolve_generation(&input).expect("the default tier resolves")
+}
+
 /// The mark `gmaxd index` and `serve --watch` write on each entry when none
 /// is given: `embeddingGenerationMark(resolveEmbeddingGeneration(readGlobalConfig()))`.
+/// As `initialSync` refuses a worker pool on another generation
+/// (`syncer.ts`), a configured generation the embedder does not run is an
+/// error, not a mark on rows it did not make.
 pub fn configured_mark(home: &std::path::Path) -> Result<String> {
     let config = config::read_global_config(home);
     let generation = resolve_generation(&config)?;
+    let embedder = embedder_generation();
+    if embedder.fingerprint != generation.fingerprint {
+        bail!(
+            "Worker pool embedding generation does not match sync: {} configures {} ({}), gmaxd embeds {} ({})",
+            home.join("config.json").display(),
+            generation.identity.tier,
+            &generation.fingerprint[..12],
+            embedder.identity.tier,
+            &embedder.fingerprint[..12]
+        );
+    }
     Ok(generation_mark(&generation.fingerprint, CHUNKER_VERSION as f64))
 }

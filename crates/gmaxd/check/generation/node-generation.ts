@@ -112,6 +112,7 @@ function answer(defaults: Mods, c: Record<string, any>): unknown {
       ? m.gen.embeddingGenerationMark(c.mark)
       : m.gen.embeddingGenerationMark(c.mark, c.mark.chunkerVersion);
   }
+  if ("onnxFallback" in c) return m.gen.isOnnxFallbackCompatible(c.onnxFallback);
   if ("canMigrate" in c) return m.gen.canMigrateInPlace(c.canMigrate[0], c.canMigrate[1]);
   if ("compare" in c) {
     if (!isEntry(m, c.compare.persisted)) throw new Error("case: invalid persisted entry");

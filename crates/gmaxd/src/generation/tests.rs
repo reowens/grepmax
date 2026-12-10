@@ -164,8 +164,8 @@ fn global_config_reads_as_node() {
         std::fs::write(home.join("config.json"), text).unwrap();
         assert_eq!(tier(&home), want, "{text}");
     }
-    std::fs::write(home.join("config.json"), r#"{"modelTier":"standard"}"#).unwrap();
-    assert_eq!(configured_mark(&home).unwrap().split('/').nth(1), Some("chunker-7"));
+    std::fs::write(home.join("config.json"), "null").unwrap();
+    assert_eq!(configured_mark(&home).unwrap(), format!("{SMALL_FP}/chunker-7"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -176,4 +176,34 @@ fn js_numbers() {
     assert_eq!(js_number_string(1e21), "1e+21");
     assert_eq!(js_number_string(1e-7), "1e-7");
     assert_eq!(js_stringify(&serde_json::from_str::<Value>("[384.0, 1.5, \"a\\u001fb\"]").unwrap()), "[384,1.5,\"a\\u001fb\"]");
+}
+
+#[test]
+fn the_embedder_runs_the_default_generation() {
+    let g = embedder_generation();
+    assert_eq!(g.fingerprint, SMALL_FP);
+    assert_eq!(g.identity.onnx_model, crate::embed::DENSE_MODEL);
+    assert_eq!(g.identity.colbert_model, crate::embed::COLBERT_MODEL);
+    assert_eq!(g.identity.vector_dim, crate::embed::VECTOR_DIM as f64);
+    let home = scratch("embedder");
+    std::fs::write(home.join("config.json"), r#"{"modelTier":"standard"}"#).unwrap();
+    assert!(configured_mark(&home).unwrap_err().to_string().starts_with("Worker pool embedding generation does not match sync"));
+    std::fs::write(home.join("config.json"), r#"{"modelTier":"small","mlxModel":"me/my-mlx"}"#).unwrap();
+    assert!(configured_mark(&home).is_err());
+    std::fs::write(home.join("config.json"), r#"{"modelTier":"small","vectorDim":384}"#).unwrap();
+    assert_eq!(configured_mark(&home).unwrap(), format!("{SMALL_FP}/chunker-7"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn onnx_fallback() {
+    assert!(is_onnx_fallback_compatible(&small()));
+    let mut i = small();
+    i.mlx_model = "me/mlx".into();
+    assert!(!is_onnx_fallback_compatible(&i));
+    let mut i = small();
+    i.onnx_profile = None;
+    assert!(!is_onnx_fallback_compatible(&i));
+    let gemma = resolve_generation(&config(json!({"modelTier": "gemma2"}))).unwrap();
+    assert!(!is_onnx_fallback_compatible(&gemma.identity));
 }
