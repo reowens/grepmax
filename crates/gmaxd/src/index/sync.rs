@@ -597,13 +597,15 @@ pub async fn initial_sync(
         walked.push(rel);
         true
     });
-    s.result.walked_files = walked.len();
     for rel in &walked {
         if s.stopped() {
             eprintln!("[index] abort signal received during walk");
             s.should_skip_cleanup = true;
             break;
         }
+        // `walkedFiles`: Node's walk is lazy, so a stop leaves out the files
+        // its loop never reached.
+        s.result.walked_files += 1;
         let abs = join(&walk_root, rel);
         s.file(worker, &resolved_root, &abs, rel, force_reprocess, &reprocess, &must_rewrite, &vector_paths, mark).await;
     }
