@@ -16,13 +16,17 @@
 //!   each file's step: a panic fails that file as Node's throw does. The
 //!   flushes and MetaCache writes are outside it, so a failed cache write
 //!   still stops the run.
-//! - The project registry is not read: there is no stale-generation refusal
-//!   and no migration target (`migrationTarget` answers null for a project
-//!   the registry does not hold as indexed).
+//! - The registry is read only when [`SyncOptions::generation`] is given;
+//!   without it there is no stale-generation refusal and no migration
+//!   target, as Node answers for a root the registry does not hold.
+//! - A stop is [`SyncOptions::stop`], Node's abort signal: it is asked at
+//!   Node's `throwIfSyncAborted` points, between files and between the
+//!   worker's rows, and the run then ends with [`SyncAborted`].
 
 use super::coherence::{CURRENT_META_HASH_VERSION, Reconciliation, is_file_cached, reconcile_meta_entry};
 use super::meta_port::{MetaEntry, MetaStore};
 use super::worker::{Worker, WorkerError};
+use crate::generation::project::ProjectGeneration;
 use crate::markdown::refresh::refresh_markdown_doc_status;
 use crate::walk::node_path::{join, resolve};
 use crate::walk::policy::{FileStatus, ProjectFilePolicy};
@@ -35,16 +39,47 @@ use indexmap::{IndexMap, IndexSet};
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `batchLimit`.
 pub const BATCH_LIMIT: usize = 2000;
 
+#[derive(Default)]
 pub struct SyncOptions {
     pub project_root: String,
     pub reset: bool,
     /// `embeddingGenerationMark(generation)` written on each entry.
     pub generation_mark: Option<String>,
+    /// The generation and registry `initialSync` checks the project against:
+    /// a stale project is refused and a migrating one gets its target.
+    pub generation: Option<ProjectGeneration>,
+    /// `onProgress`.
+    pub on_progress: Option<Box<dyn Fn(&SyncProgress) + Send + Sync>>,
+    /// `signal`: set it to stop the run.
+    pub stop: Option<Arc<AtomicBool>>,
 }
+
+/// `InitialSyncProgress`; `total` stays 0 while the run goes, as in Node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncProgress {
+    pub processed: usize,
+    pub indexed: usize,
+    pub total: usize,
+    pub file_path: String,
+}
+
+/// The `AbortError` (`Aborted`) a stopped run ends with.
+#[derive(Debug)]
+pub struct SyncAborted;
+
+impl std::fmt::Display for SyncAborted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Aborted")
+    }
+}
+
+impl std::error::Error for SyncAborted {}
 
 #[derive(Debug, Default)]
 pub struct SyncResult {
@@ -114,6 +149,10 @@ pub async fn distinct_paths_for_prefix(db: &WriteTable, prefix: &str) -> Result<
 
 struct Syncer<'a> {
     db: &'a WriteTable,
+    on_progress: Option<&'a (dyn Fn(&SyncProgress) + Send + Sync)>,
+    stop: Option<&'a AtomicBool>,
+    /// `abortObserved`: a worker step ended by the stop.
+    abort_observed: bool,
     meta: &'a mut dyn MetaStore,
     policy: ProjectFilePolicy,
     state: WalkState,
@@ -129,6 +168,31 @@ struct Syncer<'a> {
 }
 
 impl Syncer<'_> {
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|s| s.load(Ordering::SeqCst))
+    }
+
+    /// `throwIfSyncAborted`.
+    fn check_abort(&mut self) -> Result<(), SyncAborted> {
+        if !self.stopped() && !self.abort_observed {
+            return Ok(());
+        }
+        self.should_skip_cleanup = true;
+        Err(SyncAborted)
+    }
+
+    /// `markProgress` and the other `onProgress` calls.
+    fn progress(&self, file_path: &str) {
+        if let Some(f) = self.on_progress {
+            f(&SyncProgress {
+                processed: self.result.processed,
+                indexed: self.result.indexed,
+                total: 0,
+                file_path: file_path.to_string(),
+            });
+        }
+    }
+
     fn protect(&mut self, protected_path: String, error: String) {
         if !self.state.protected_paths.contains(&protected_path) {
             self.state.protected_paths.push(protected_path.clone());
@@ -163,6 +227,7 @@ impl Syncer<'_> {
         if let Some(e) = &self.flush_error {
             return Err(e.clone());
         }
+        self.check_abort().map_err(|e| e.to_string())?;
         let records = std::mem::take(&mut self.batch);
         let meta_entries = std::mem::take(&mut self.pending_meta);
         let mut deletes: Vec<String> = std::mem::take(&mut self.pending_deletes).into_iter().collect();
@@ -189,6 +254,7 @@ impl Syncer<'_> {
                 }
             }
         }
+        self.check_abort().map_err(|e| e.to_string())?;
         let written = write_rows(self.db, RowWrite { records, ..Default::default() }, &deletes).await;
         if let Err(e) = written {
             let msg = format!("{e:#}");
@@ -221,13 +287,25 @@ impl Syncer<'_> {
         vector_paths: &IndexSet<String>,
         mark: Option<&str>,
     ) {
-        if let Err(err) =
-            self.file_inner(worker, resolved_root, abs_path, force_reprocess, reprocess, must_rewrite, vector_paths, mark).await
+        if self.stopped() {
+            self.should_skip_cleanup = true;
+            return;
+        }
+        if let Err(err) = self
+            .file_inner(worker, resolved_root, abs_path, rel_path, force_reprocess, reprocess, must_rewrite, vector_paths, mark)
+            .await
         {
+            // `isAbortError`: the step was ended by the stop.
+            if self.stopped() {
+                self.abort_observed = true;
+                self.should_skip_cleanup = true;
+                return;
+            }
             match err {
                 WorkerError::NotFound(_) => {
                     self.queue_delete(abs_path);
                     self.result.processed += 1;
+                    self.progress(rel_path);
                     let _ = self.flush(false).await;
                 }
                 WorkerError::Failed(msg) => {
@@ -235,6 +313,7 @@ impl Syncer<'_> {
                     self.result.processed += 1;
                     self.seen.insert(abs_path.to_string());
                     eprintln!("[sync] Failed to process {rel_path}: {msg}");
+                    self.progress(rel_path);
                 }
             }
         }
@@ -246,6 +325,7 @@ impl Syncer<'_> {
         worker: &dyn Worker,
         resolved_root: &str,
         abs_path: &str,
+        rel_path: &str,
         force_reprocess: bool,
         reprocess: &HashSet<String>,
         must_rewrite: &HashSet<String>,
@@ -262,6 +342,7 @@ impl Syncer<'_> {
             FileStatus::Missing => {
                 self.queue_delete(abs_path);
                 self.result.processed += 1;
+                self.progress(rel_path);
                 return flushed(self.flush(false).await);
             }
             FileStatus::Excluded(_) => return Ok(()),
@@ -274,9 +355,13 @@ impl Syncer<'_> {
             self.result.cache_hits += 1;
             self.result.processed += 1;
             self.seen.insert(abs_path.to_string());
+            self.progress(rel_path);
             return Ok(());
         }
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.process_file(abs_path, resolved_root, None)))
+        let stop = || self.stopped();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            worker.process_file_until(abs_path, resolved_root, None, &stop)
+        }))
             .unwrap_or_else(|panic| Err(WorkerError::Failed(crate::walk::watch::queue::panic_message(panic.as_ref()))))?;
         match self.policy.classify_file(abs_path) {
             FileStatus::Error { error, protected_path } => {
@@ -289,6 +374,7 @@ impl Syncer<'_> {
                 self.queue_delete(abs_path);
                 self.result.processed += 1;
                 self.seen.insert(abs_path.to_string());
+                self.progress(rel_path);
                 return flushed(self.flush(false).await);
             }
             FileStatus::Indexable(current) => {
@@ -315,6 +401,7 @@ impl Syncer<'_> {
             flushed(r)?;
             self.result.processed += 1;
             self.seen.insert(abs_path.to_string());
+            self.progress(rel_path);
             return Ok(());
         }
         if !force_reprocess
@@ -325,6 +412,7 @@ impl Syncer<'_> {
             self.meta.put(abs_path, entry, false);
             self.result.processed += 1;
             self.seen.insert(abs_path.to_string());
+            self.progress(rel_path);
             return Ok(());
         }
         self.pending_deletes.insert(abs_path.to_string());
@@ -336,15 +424,17 @@ impl Syncer<'_> {
         self.pending_meta.insert(abs_path.to_string(), entry);
         self.seen.insert(abs_path.to_string());
         self.result.processed += 1;
+        self.progress(rel_path);
         flushed(self.flush(false).await)
     }
 
     /// Classify `candidates` in slices of 50 with a fresh ignore cache each;
     /// answers the missing or excluded ones of each slice through `slice_done`.
-    fn classify_slice(&mut self, slice: &[String], final_pass: bool) -> Vec<String> {
+    fn classify_slice(&mut self, slice: &[String], final_pass: bool) -> Result<Vec<String>, SyncAborted> {
         self.policy.invalidate_ignore_cache();
         let mut authoritative = Vec::new();
         for candidate in slice {
+            self.check_abort()?;
             match self.policy.classify_file(candidate) {
                 FileStatus::Missing | FileStatus::Excluded(_) => authoritative.push(candidate.clone()),
                 FileStatus::Error { error, protected_path } => {
@@ -368,7 +458,7 @@ impl Syncer<'_> {
                 }
             }
         }
-        authoritative
+        Ok(authoritative)
     }
 }
 
@@ -380,6 +470,13 @@ pub async fn initial_sync(
     options: &SyncOptions,
 ) -> Result<SyncResult> {
     let resolved_root = resolve(&options.project_root);
+    // A project migrating in place re-embeds every file not yet on this mark.
+    let target = match &options.generation {
+        Some(g) => g.sync_target(&resolved_root)?,
+        None => None,
+    };
+    let stop = options.stop.as_deref();
+    let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
     let root_prefix = if resolved_root.ends_with('/') { resolved_root.clone() } else { format!("{resolved_root}/") };
     // findProjectRoot with no registered project: the nearest .git, else the root.
     let walk_root = find_git_root(&resolved_root).unwrap_or_else(|| resolved_root.clone());
@@ -401,7 +498,7 @@ pub async fn initial_sync(
             &project_keys,
             &|p| vector_paths.contains(p),
             &mut state,
-            &|| false,
+            &stopped,
         )
         .await
     {
@@ -411,7 +508,7 @@ pub async fn initial_sync(
     let mut must_rewrite: HashSet<String> = HashSet::new();
     let mut stamped = 0usize;
     for key in &project_keys {
-        match reconcile_meta_entry(key, meta.get(key).as_ref(), vector_paths.contains(key), None) {
+        match reconcile_meta_entry(key, meta.get(key).as_ref(), vector_paths.contains(key), target.as_deref()) {
             Reconciliation::Stamp(entry) => {
                 meta.put(key, entry, false);
                 stamped += 1;
@@ -445,6 +542,9 @@ pub async fn initial_sync(
 
     let mut s = Syncer {
         db,
+        on_progress: options.on_progress.as_deref(),
+        stop,
+        abort_observed: false,
         meta,
         policy,
         state,
@@ -458,25 +558,42 @@ pub async fn initial_sync(
         should_skip_cleanup: false,
         result: SyncResult::default(),
     };
+    s.progress("Scanning...");
     let mut walked = Vec::new();
     walk(&walk_root, &s.policy, &mut s.state, &mut |rel| {
+        if stopped() {
+            return false;
+        }
         walked.push(rel);
         true
     });
     s.result.walked_files = walked.len();
     for rel in &walked {
+        if s.stopped() {
+            eprintln!("[index] abort signal received during walk");
+            s.should_skip_cleanup = true;
+            break;
+        }
         let abs = join(&walk_root, rel);
         s.file(worker, &resolved_root, &abs, rel, force_reprocess, &reprocess, &must_rewrite, &vector_paths, mark).await;
+    }
+    if stopped() {
+        s.should_skip_cleanup = true;
     }
     eprintln!("[index] Walk: {} files", s.result.walked_files);
     eprintln!(
         "[index] Embed: {} new, {} cached, {} failed",
         s.result.indexed, s.result.cache_hits, s.result.failed_files
     );
-    let _ = s.flush(true).await;
+    s.check_abort()?;
+    let flushed = s.flush(true).await;
+    if flushed.is_err() && s.flush_error.is_none() {
+        s.check_abort()?;
+    }
     if let Some(e) = &s.flush_error {
         return Err(anyhow!("{e}"));
     }
+    s.check_abort()?;
 
     // Stale cleanup over both stores.
     let mut stale_source: IndexSet<String> = cached_paths.into_iter().collect();
@@ -488,12 +605,14 @@ pub async fn initial_sync(
         .collect();
     let mut stale: Vec<String> = Vec::new();
     for slice in candidates.chunks(50) {
-        let authoritative = s.classify_slice(slice, false);
+        let authoritative = s.classify_slice(slice, false)?;
         if !authoritative.is_empty() && !s.should_skip_cleanup {
+            s.check_abort()?;
             db.delete_paths(&authoritative).await?;
             for c in &authoritative {
                 s.meta.delete(c);
             }
+            s.check_abort()?;
         }
         stale.extend(authoritative);
     }
@@ -511,8 +630,9 @@ pub async fn initial_sync(
         .collect();
     let mut final_deletes = 0usize;
     for slice in final_candidates.chunks(50) {
-        let authoritative = s.classify_slice(slice, true);
+        let authoritative = s.classify_slice(slice, true)?;
         if !authoritative.is_empty() {
+            s.check_abort()?;
             db.delete_paths(&authoritative).await?;
             for c in &authoritative {
                 s.meta.delete(c);
@@ -521,10 +641,20 @@ pub async fn initial_sync(
         final_deletes += authoritative.len();
     }
 
+    // Node's FTS rebuild, contained here as it is there; its progress line
+    // and the check after it stay.
+    if s.result.indexed > 0 || !stale.is_empty() || final_deletes > 0 {
+        s.progress("Creating FTS index...");
+        s.check_abort()?;
+    }
+
     s.result.stale = stale.len();
     s.result.final_policy_deletes = final_deletes;
     s.result.scan_errors = s.state.errors.len();
     s.result.degraded = !s.state.root_complete || !s.state.errors.is_empty() || s.result.failed_files > 0;
+    if !s.result.degraded {
+        s.check_abort()?;
+    }
     Ok(s.result)
 }
 

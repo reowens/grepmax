@@ -95,7 +95,10 @@ fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go
     let opened = (|| {
         let policy = Rc::new(ProjectFilePolicy::new(&root));
         let worker = EmbedWorker { embedder };
-        let proc = IndexProcessor::new(policy.clone(), &store_dir, worker, Box::new(meta), None, generation_mark)?;
+        // watchProjectWithinOperation: a stale project is not watched.
+        let generation = crate::generation::project::ProjectGeneration::for_mark(generation_mark.as_deref());
+        generation.as_ref().map_or(Ok(()), |g| g.refuse_stale_watch(&root))?;
+        let proc = IndexProcessor::new(policy.clone(), &store_dir, worker, Box::new(meta), generation, generation_mark)?;
         proc.block_on(proc.table().ensure_table())?;
         Ok::<_, anyhow::Error>((policy, proc))
     })();

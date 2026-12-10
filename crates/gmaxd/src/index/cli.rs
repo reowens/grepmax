@@ -14,6 +14,7 @@ use super::meta_port::{DocStatusRefresh, MetaStore};
 use super::sync::{SyncOptions, initial_sync};
 use super::worker::EmbedWorker;
 use crate::embed::Embedder;
+use crate::generation::project::ProjectGeneration;
 use crate::lease::{Options, StoreLease};
 use crate::meta::MetaCache;
 use crate::write::table::WriteTable;
@@ -44,13 +45,16 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
     let models = need("models")?;
     let ort_lib = need("ort-lib")?;
     let meta_path = need("meta")?;
+    let mark = match get("generation-mark") {
+        Some(mark) => mark,
+        None => crate::generation::configured_mark(&crate::generation::default_home())?,
+    };
     let options = SyncOptions {
         project_root: root,
         reset: get("reset").is_some_and(|v| v != "0"),
-        generation_mark: Some(match get("generation-mark") {
-            Some(mark) => mark,
-            None => crate::generation::configured_mark(&crate::generation::default_home())?,
-        }),
+        generation: ProjectGeneration::for_mark(Some(&mark)),
+        generation_mark: Some(mark),
+        ..Default::default()
     };
     std::fs::create_dir_all(&store)?;
     let mut lease = StoreLease::acquire_shared(Options::new(&store).role("gmaxd index"))?;

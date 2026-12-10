@@ -123,3 +123,20 @@ fn a_rebuild_is_pending_while_a_journal_exists() {
     std::fs::write(h.join("rebuild-journal.json"), "not json").unwrap();
     assert!(rebuild_pending(&h));
 }
+
+#[test]
+fn the_cached_target_follows_the_registry() {
+    let g = with_registry("cached", vec![entry("/r/a", json!({}))]);
+    let path = g.home.join("projects.json");
+    let mut t = CachedTarget::new(g.clone(), "/r/a");
+    assert_eq!(t.get().unwrap(), None);
+    // saveRegistry writes a temp file and renames it over the registry.
+    let behind = serde_json::to_string(&vec![entry("/r/a", json!({"chunkerVersion": 6}))]).unwrap();
+    std::fs::write(g.home.join("projects.json.tmp"), behind).unwrap();
+    std::fs::rename(g.home.join("projects.json.tmp"), &path).unwrap();
+    assert_eq!(t.get().unwrap(), Some(g.mark()));
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(t.get().unwrap(), None);
+    std::fs::write(&path, "{").unwrap();
+    assert!(t.get().is_err());
+}

@@ -26,6 +26,7 @@ use super::coherence::{
 use super::sync::distinct_paths_for_prefix;
 use super::meta_port::{DocStatusRefresh, MetaEntry, MetaStore};
 use super::worker::{Worker, WorkerError, snapshot_mtime_ms};
+use crate::generation::project::{CachedTarget, ProjectGeneration};
 use crate::lease::{Options, StoreLease};
 use crate::markdown::refresh::refresh_markdown_doc_status;
 use crate::walk::content::{SnapshotError, mtime_ms, read_file_snapshot};
@@ -68,8 +69,10 @@ pub struct IndexProcessor<W: Worker> {
     db: WriteTable,
     rt: tokio::runtime::Runtime,
     lease: StoreLease,
-    /// `migrationTarget()`.
-    generation_target: Option<String>,
+    /// `migrationTarget()`, from the registry when a generation is given.
+    target: Option<CachedTarget>,
+    /// The catch-up's target, read once as `reconcileProject`'s caller does.
+    catchup_target: Option<String>,
     /// `embeddingGenerationMark(pool.generation)`.
     generation_mark: Option<String>,
     /// Called after each committed write (rows, then meta).
@@ -86,7 +89,7 @@ impl<W: Worker> IndexProcessor<W> {
         store_dir: &str,
         worker: W,
         meta: Box<dyn MetaStore>,
-        generation_target: Option<String>,
+        generation: Option<ProjectGeneration>,
         generation_mark: Option<String>,
     ) -> Result<Self> {
         std::fs::create_dir_all(store_dir)?;
@@ -103,6 +106,7 @@ impl<W: Worker> IndexProcessor<W> {
                 return Err(e);
             }
         };
+        let target = generation.map(|g| CachedTarget::new(g, &policy.project_root));
         Ok(IndexProcessor {
             policy,
             worker,
@@ -110,7 +114,8 @@ impl<W: Worker> IndexProcessor<W> {
             db,
             rt,
             lease,
-            generation_target,
+            target,
+            catchup_target: None,
             generation_mark,
             on_commit: None,
             catchup_vectors: HashSet::new(),
@@ -142,6 +147,15 @@ impl<W: Worker> IndexProcessor<W> {
 
     fn root(&self) -> &str {
         &self.policy.project_root
+    }
+
+    /// `migrationTarget()`: the mark every file must carry while this
+    /// project migrates, else `None`.
+    fn migration_target(&mut self) -> Result<Option<String>> {
+        match self.target.as_mut() {
+            Some(t) => t.get(),
+            None => Ok(None),
+        }
     }
 
     /// `processOne`'s catch for an error before the worker's result. Under
@@ -191,7 +205,13 @@ impl<W: Worker> IndexProcessor<W> {
         if disk_critical {
             return FileOutcome::Defer { reason: "disk-pressure", stop: false, backend_unavailable: false };
         }
-        let target = self.generation_target.as_deref();
+        // Node reads the target at the start of each batch, and a registry
+        // it cannot read fails the batch, which retries.
+        let target = match self.migration_target() {
+            Ok(t) => t,
+            Err(e) => return self.failed(abs_path, &format!("{e:#}"), false, control),
+        };
+        let target = target.as_deref();
         let cached = self.meta.get(abs_path);
         let force_reprocess = force || is_off_generation(cached.as_ref(), target);
         let cache_current = is_meta_entry_cache_current(cached.as_ref(), target);
@@ -363,6 +383,12 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
     /// `getDistinctPathsForPrefix` would fail the reconcile in Node; here the
     /// catch-up goes on with the cached paths and logs the error.
     fn known_paths(&mut self) -> Vec<String> {
+        // A registry that cannot be read leaves the catch-up without a target
+        // (Node's reconcile would fail); live batches still retry on it.
+        self.catchup_target = self.migration_target().unwrap_or_else(|e| {
+            eprintln!("[gmaxd] migration target unread for {}: {e:#}", self.policy.project_root);
+            None
+        });
         let root = &self.policy.project_root;
         let prefix = if root.ends_with('/') { root.clone() } else { format!("{root}/") };
         let cached = self.meta.keys_with_prefix(&prefix);
@@ -406,7 +432,7 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
     fn needs_reprocess(&mut self, abs_path: &str) -> bool {
         let cached = self.meta.get(abs_path);
         let present = self.catchup_vectors.contains(abs_path);
-        match reconcile_meta_entry(abs_path, cached.as_ref(), present, self.generation_target.as_deref()) {
+        match reconcile_meta_entry(abs_path, cached.as_ref(), present, self.catchup_target.as_deref()) {
             Reconciliation::Current => false,
             Reconciliation::Stamp(entry) => {
                 self.meta.put(abs_path, entry, false);
