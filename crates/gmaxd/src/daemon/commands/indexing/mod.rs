@@ -3,9 +3,7 @@
 //! (`runOptimize`), `repair` (always refused) and `repair-v2`
 //! (`repairRebuild`).
 //!
-//! [`ops`] stands in for Node's operation coordinator. gmaxd has no host
-//! pressure probe and no paused mode, so the refusals that come from them
-//! never appear here.
+//! [`ops`] is Node's operation coordinator and paused service.
 
 pub mod fts;
 pub mod index;
