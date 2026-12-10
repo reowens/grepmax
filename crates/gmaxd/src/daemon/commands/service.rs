@@ -2,22 +2,68 @@
 //! writes the `shutdown` answer.
 
 use crate::daemon::{Cmd, Reply};
+use crate::generation::project::{ProjectGeneration, rebuild_pending};
 use futures::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Map, Value, json};
+use std::sync::LazyLock;
+
+/// `DAEMON_VERSION`: gmax's package version, which the CLI compares with its
+/// own to decide whether the daemon needs a restart (`commands/watch.ts`).
+static DAEMON_VERSION: LazyLock<String> = LazyLock::new(|| {
+    serde_json::from_str::<Value>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../package.json")))
+        .ok()
+        .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
+});
+
+/// `EXCLUSIVE_GENERATION_REBUILD_PROTOCOL`.
+const EXCLUSIVE_GENERATION_REBUILD_PROTOCOL: u32 = 1;
+/// `READ_VERBS_PROTOCOL`.
+const READ_VERBS_PROTOCOL: u32 = 1;
 
 pub fn handle<'a>(server: &'a crate::Server, name: &'a str, _cmd: &'a Cmd) -> BoxFuture<'a, Option<Reply>> {
     Box::pin(async move {
         match name {
-            "ping" => Some(Reply::Line(json!({
-                "ok": true,
-                "ready": true,
-                "pid": std::process::id(),
-                "uptime": server.started.elapsed().as_secs(),
-                "version": concat!("gmaxd ", env!("CARGO_PKG_VERSION")),
-                "capabilities": {"searchDiagnostics": 1, "perFileSearch": 1},
-            }))),
+            "ping" => Some(Reply::Line(ping(server))),
             "shutdown" => Some(Reply::Line(json!({"ok": true}))),
             _ => None,
         }
     })
+}
+
+/// The `ping` answer. The store is open before the socket listens, so the
+/// daemon is ready and its resources are generation 1 from the first ping.
+/// gmaxd has no operation coordinator and no paused mode yet: the operation
+/// status is `open` and the service `active`, as Node answers while open and
+/// not paused (the connection loop stops accepting once `shutdown` arrives).
+fn ping(server: &crate::Server) -> Value {
+    let generation = ProjectGeneration::embedder(crate::generation::default_home());
+    let mut m = Map::new();
+    m.insert("ok".into(), json!(true));
+    m.insert("ready".into(), json!(true));
+    m.insert("pid".into(), json!(std::process::id()));
+    m.insert("uptime".into(), json!(server.started.elapsed().as_secs()));
+    m.insert("version".into(), json!(*DAEMON_VERSION));
+    m.insert("operationStatus".into(), json!("open"));
+    m.insert("service".into(), json!({"mode": "active"}));
+    m.insert("resourceGeneration".into(), json!(1));
+    m.insert("rebuildPending".into(), json!(rebuild_pending(&generation.home)));
+    let migrations = generation.migrating_projects();
+    if !migrations.is_empty() {
+        m.insert("embeddingMigrations".into(), Value::Array(migrations));
+    }
+    m.insert(
+        "capabilities".into(),
+        json!({
+            "exclusiveGenerationRebuild": EXCLUSIVE_GENERATION_REBUILD_PROTOCOL,
+            "readVerbs": READ_VERBS_PROTOCOL,
+            "searchDiagnostics": 1,
+            "existingIndexOnlySearch": 1,
+            "perFileSearch": 1,
+            "ftsBuild": 1,
+            "watchLeases": 1,
+            "watchPins": 1,
+        }),
+    );
+    Value::Object(m)
 }
