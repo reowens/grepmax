@@ -54,6 +54,25 @@ pub fn read_file_snapshot_delayed(
     project_root: Option<&str>,
     delay: Option<std::time::Duration>,
 ) -> Result<Snapshot, SnapshotError> {
+    read_snapshot(file_path, project_root, delay, None)
+}
+
+/// `readFileSnapshot(filePath, { projectRoot, maxBytes })`: at most
+/// `max_bytes` from the start; `size` is still the whole file's.
+pub fn read_file_snapshot_head(
+    file_path: &str,
+    project_root: Option<&str>,
+    max_bytes: Option<usize>,
+) -> Result<Snapshot, SnapshotError> {
+    read_snapshot(file_path, project_root, None, max_bytes)
+}
+
+fn read_snapshot(
+    file_path: &str,
+    project_root: Option<&str>,
+    delay: Option<std::time::Duration>,
+    max_bytes: Option<usize>,
+) -> Result<Snapshot, SnapshotError> {
     use crate::paths::{ContainOptions, resolve_contained_path};
     let verify = ContainOptions { allow_root: None, verify_existing_target: true };
     let resolved = match project_root {
@@ -72,7 +91,7 @@ pub fn read_file_snapshot_delayed(
     if before.len() > MAX_FILE_SIZE_BYTES {
         return Err(SnapshotError::Other("File exceeds maximum allowed size".into()));
     }
-    let size = before.len() as usize;
+    let size = max_bytes.map_or(before.len() as usize, |m| m.min(before.len() as usize));
     if let Some(delay) = delay {
         std::thread::sleep(delay);
     }

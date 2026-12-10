@@ -27,9 +27,11 @@ use super::sync::distinct_paths_for_prefix;
 use super::meta_port::{DocStatusRefresh, MetaEntry, MetaStore};
 use super::worker::{Worker, WorkerError, snapshot_mtime_ms};
 use crate::lease::{Options, StoreLease};
+use crate::markdown::refresh::refresh_markdown_doc_status;
 use crate::walk::content::{SnapshotError, mtime_ms, read_file_snapshot};
 use crate::walk::node_path::basename;
 use crate::walk::policy::{FileStatus, ProjectFilePolicy};
+use crate::walk::walker::WalkState;
 use crate::walk::watch::cli::WatchProcessor;
 use crate::walk::watch::control::BatchControl;
 use crate::walk::watch::queue::{FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
@@ -74,6 +76,8 @@ pub struct IndexProcessor<W: Worker> {
     on_commit: Option<Box<dyn FnMut()>>,
     /// `vectorPaths` of the catch-up in progress (`reconcileProject`).
     catchup_vectors: HashSet<String>,
+    /// `cachedPaths` of the catch-up in progress, in key order.
+    catchup_cached: Vec<String>,
 }
 
 impl<W: Worker> IndexProcessor<W> {
@@ -110,6 +114,7 @@ impl<W: Worker> IndexProcessor<W> {
             generation_mark,
             on_commit: None,
             catchup_vectors: HashSet::new(),
+            catchup_cached: Vec::new(),
         })
     }
 
@@ -372,7 +377,27 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
         let mut known: Vec<String> = cached.clone();
         known.extend(vectors.iter().filter(|p| !cached_set.contains(p)).cloned());
         self.catchup_vectors = vectors.into_iter().collect();
+        self.catchup_cached = cached;
         known
+    }
+
+    /// `refreshMarkdownDocStatus` over the catch-up's cached and stored
+    /// paths, for an LMDB cache; an error is recorded at the root.
+    fn before_walk(&mut self, state: &mut WalkState, aborted: &dyn Fn() -> bool) {
+        let Some(lmdb) = self.meta.lmdb() else { return };
+        let vectors = &self.catchup_vectors;
+        let refreshed = self.rt.block_on(refresh_markdown_doc_status(
+            &self.policy,
+            lmdb,
+            &self.db,
+            &self.catchup_cached,
+            &|p| vectors.contains(p),
+            state,
+            aborted,
+        ));
+        if let Err(e) = refreshed {
+            state.errors.push((self.policy.project_root.clone(), format!("{e:#}")));
+        }
     }
 
     /// The visit: `reconcileMetaEntry` against the catch-up's stored paths;

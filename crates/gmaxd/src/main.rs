@@ -12,6 +12,7 @@ mod gate;
 mod index;
 mod lease;
 mod maint;
+mod markdown;
 mod meta;
 mod pagerank;
 mod paths;
@@ -42,6 +43,7 @@ const USAGE: &str = "usage:
   gmaxd lease --store <dir> --mode shared|exclusive [--timeout-ms <n>] [--hold-ms <n>] [--then upgrade|downgrade]
   gmaxd watch --root <dir>
   gmaxd index --root <dir> --store <dir> --models <models dir> --ort-lib <libonnxruntime.so> [--reset 1]
+  gmaxd doc-status-refresh --root <dir> --store <dir> --meta <meta.lmdb>
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...) [--queries <json array>]
   gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage
@@ -90,6 +92,7 @@ fn main() -> Result<()> {
         "walk" => walk::cli_walk(&args),
         "watch" => walk::watch::cli::cli_watch(&args),
         "index" => index::cli::run(&args),
+        "doc-status-refresh" => markdown::cli::run(&args),
         "chunk" => chunk::run(&args),
         "embed" => embed::run(&args),
         "lease" => lease::cli::run(&args),

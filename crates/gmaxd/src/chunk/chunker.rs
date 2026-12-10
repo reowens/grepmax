@@ -1233,7 +1233,7 @@ pub fn prepare(path: &str, src: &[u16]) -> Vec<PreparedRow> {
     let tree = parse_for_chunking(path, src);
     let (parsed, metadata) = chunk(path, src, tree.as_ref());
     let is_markdown = matches!(js::extname(path).to_lowercase().as_str(), ".md" | ".mdx");
-    let doc_status = if is_markdown { markdown_doc_status(&js::string(src)) } else { None };
+    let doc_status = if is_markdown { crate::markdown::status::doc_status(&js::string(src)) } else { None };
     let skeleton = super::skeleton::file_skeleton(path, src, tree.as_ref().map(|p| &p.tree));
     let anchor = build_anchor_chunk(path, src, &metadata);
     let mut all = vec![anchor];
@@ -1261,33 +1261,4 @@ pub fn prepare(path: &str, src: &[u16]) -> Vec<PreparedRow> {
             doc_status: doc_status.clone(),
         })
         .collect()
-}
-
-const LT: &str = r"\n\r\x{2028}\x{2029}";
-static MD_OPENING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\x{FEFF}?---[ \t]*\r?\n").unwrap());
-// /^---[ \t]*(?:\r?\n|$)/m
-static MD_CLOSING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r"(?:^|(?<=[{LT}]))---[ \t]*(?:\r?\n|(?=[{LT}])|$)")).unwrap()
-});
-// /^(?:status|"status"|'status')[ \t]*:.*$/gm
-static MD_STATUS_KEY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(r#"(?:^|(?<=[{LT}]))(?:status|"status"|'status')[ \t]*:[^{LT}]*"#)).unwrap()
-});
-static MD_STATUS_SCALAR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#":[ \t]+(?:"([a-z]+)"|'([a-z]+)'|([a-z]+))(?:[ \t]+#.*)?[ \t]*$"#).unwrap()
-});
-
-/// `markdownDocStatus(content)` with a complete file.
-fn markdown_doc_status(content: &str) -> Option<String> {
-    let opening = MD_OPENING.find(content).unwrap()?;
-    let after = &content[opening.end()..];
-    let closing = MD_CLOSING.find(after).unwrap()?;
-    let header = &after[..closing.start()];
-    let keys: Vec<&str> = MD_STATUS_KEY.find_iter(header).map(|m| m.unwrap().as_str()).collect();
-    if keys.len() != 1 {
-        return None;
-    }
-    let caps = MD_STATUS_SCALAR.captures(keys[0]).unwrap()?;
-    let status = caps.get(1).or(caps.get(2)).or(caps.get(3))?.as_str();
-    matches!(status, "archived" | "deprecated" | "outdated").then(|| status.to_string())
 }

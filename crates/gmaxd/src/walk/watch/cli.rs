@@ -11,8 +11,7 @@
 //!
 //! Differs from Node: the catch-up walk runs on this thread, pausing every
 //! 64 files to take deliveries and run a due batch; Node's walk interleaves
-//! with its event loop at every await. The markdown status refresh at the
-//! start of a catch-up (`refreshMarkdownDocStatus`) is left out.
+//! with its event loop at every await.
 
 use super::super::node_path::{join, relative};
 use super::super::policy::ProjectFilePolicy;
@@ -56,6 +55,10 @@ pub trait WatchProcessor: FileProcessor {
     fn known_paths(&mut self) -> Vec<String>;
     /// The visit of a walked file: whether the catch-up must reprocess it.
     fn needs_reprocess(&mut self, abs_path: &str) -> bool;
+    /// Run after [`WatchProcessor::known_paths`] and before the walk: the
+    /// Markdown status refresh (`refreshMarkdownDocStatus`), whose errors go
+    /// in the catch-up's walk state.
+    fn before_walk(&mut self, _state: &mut WalkState, _aborted: &dyn Fn() -> bool) {}
 }
 
 impl WatchProcessor for DryProcessor {
@@ -205,6 +208,11 @@ impl Owner {
         let known = proc.known_paths();
         let mut seen: HashSet<String> = HashSet::new();
         let mut state = WalkState::default();
+        proc.before_walk(&mut state, &|| STOP.load(Ordering::SeqCst));
+        if STOP.load(Ordering::SeqCst) {
+            self.sub.recovery.finish_scan(scan, ScanOutcome::Aborted);
+            return true;
+        }
         let root = self.root.clone();
         let policy = self.policy.clone();
         let mut walked = 0usize;
