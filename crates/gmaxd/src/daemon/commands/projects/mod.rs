@@ -4,6 +4,8 @@
 //! (`projectStats`), on the shared [`crate::daemon::projects::Projects`]
 //! and the operation coordinator in `indexing::ops`.
 
+pub mod startup;
+
 use crate::daemon::{Cmd, Reply};
 use futures::future::BoxFuture;
 
