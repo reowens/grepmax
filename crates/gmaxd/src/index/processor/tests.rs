@@ -281,3 +281,42 @@ fn an_abort_between_chunks_fails_the_file_and_writes_nothing() {
     assert!(matches!(p.failed(&missing, "boom", false, Some(&BatchControl::new(system_clock()))), FileOutcome::Failed(_)));
     assert!(matches!(p.failed(&missing, "boom", false, None), FileOutcome::Retry));
 }
+
+#[test]
+fn the_catch_up_refreshes_markdown_status_before_its_walk() {
+    let (root, _store, mut p) = setup_with("doc-status", |dir| Box::new(MetaCache::open(&dir.join("cache/meta.lmdb"), false).unwrap()));
+    let retired = format!("{root}/retired.md");
+    let plain = format!("{root}/plain.md");
+    std::fs::write(&retired, "---\nstatus: archived\n---\n# Retired\n\nOld text about alpha.\n").unwrap();
+    std::fs::write(&plain, "# Plain\n\nCurrent text about beta.\n").unwrap();
+    for f in [&retired, &plain] {
+        let outcome = p.process_one(f, FileEvent::Change, false, false);
+        commit(&mut p, f, outcome);
+    }
+    // Entries as a cache written before the doc_status column holds them.
+    let lmdb = p.meta().lmdb().unwrap();
+    for f in [&retired, &plain] {
+        let mut entry = MetaStore::get(lmdb, f).unwrap();
+        entry.doc_status_refresh = None;
+        lmdb.delete(f).unwrap();
+        lmdb.put(f, &crate::meta::port::from_port(&entry), false).unwrap();
+    }
+    assert_eq!(p.meta().get(&retired).unwrap().doc_status_refresh, None);
+
+    p.known_paths();
+    let mut state = WalkState::default();
+    p.before_walk(&mut state, &|| false);
+    assert!(state.errors.is_empty(), "{:?}", state.errors);
+    assert!(p.meta().lmdb().unwrap().has_doc_status_refresh(&root).unwrap());
+    assert_eq!(p.meta().get(&retired).unwrap().doc_status_refresh, Some(DocStatusRefresh::Pending));
+    assert_eq!(p.meta().get(&plain).unwrap().doc_status_refresh, None);
+    assert!(p.needs_reprocess(&retired));
+    assert!(!p.needs_reprocess(&plain));
+
+    // The catch-up's forced reprocess rewrites the rows and clears the mark.
+    let outcome = p.process_one(&retired, FileEvent::Change, true, false);
+    assert!(matches!(outcome, FileOutcome::Updated { replace: true, .. }), "{outcome:?}");
+    commit(&mut p, &retired, outcome);
+    assert_eq!(p.meta().get(&retired).unwrap().doc_status_refresh, Some(DocStatusRefresh::Indexed));
+    assert!(!p.needs_reprocess(&retired));
+}
