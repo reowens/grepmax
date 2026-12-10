@@ -1,7 +1,8 @@
 #!/bin/bash
 # The R6-2e check: the watcher edit script (check/watch/edits.mjs) runs once
-# under Node's watcher indexing for real (node-watch-index.ts) and once under
-# `gmaxd serve --watch`, both at the same absolute root (<run dir>/repo), each
+# under Node's daemon watcher indexing for real (node-watch-index.ts: the
+# daemon's WatcherManager, whose startup and policy-change catch-ups are
+# catchupScan) and once under `gmaxd serve --watch`, both at the same absolute root (<run dir>/repo), each
 # into an empty store and MetaCache. Then the batches, every row (every
 # column but the id), the schema, the indexes, the table version and the
 # MetaCache entries are compared; the searches gmaxd answered during the
