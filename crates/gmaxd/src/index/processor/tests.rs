@@ -9,6 +9,7 @@ use crate::index::meta_port::MemoryMeta;
 use crate::index::worker::{FileResult, read_and_chunk};
 use crate::write::rows::{Embedding, prepare_records};
 use crate::meta::MetaCache;
+use crate::walk::watch::cli::Visit;
 use crate::walk::watch::control::{AbortReason, system_clock};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -310,13 +311,59 @@ fn the_catch_up_refreshes_markdown_status_before_its_walk() {
     assert!(p.meta().lmdb().unwrap().has_doc_status_refresh(&root).unwrap());
     assert_eq!(p.meta().get(&retired).unwrap().doc_status_refresh, Some(DocStatusRefresh::Pending));
     assert_eq!(p.meta().get(&plain).unwrap().doc_status_refresh, None);
-    assert!(p.needs_reprocess(&retired));
-    assert!(!p.needs_reprocess(&plain));
+    let mut found = WalkState::default();
+    assert_eq!(p.visit(&retired, "retired.md", &mut found), Visit::Queue { force_reprocess: true, counted: true });
+    assert_eq!(p.visit(&plain, "plain.md", &mut found), Visit::Present { cached: true });
 
     // The catch-up's forced reprocess rewrites the rows and clears the mark.
     let outcome = p.process_one(&retired, FileEvent::Change, true, false);
     assert!(matches!(outcome, FileOutcome::Updated { replace: true, .. }), "{outcome:?}");
     commit(&mut p, &retired, outcome);
     assert_eq!(p.meta().get(&retired).unwrap().doc_status_refresh, Some(DocStatusRefresh::Indexed));
-    assert!(!p.needs_reprocess(&retired));
+    assert_eq!(p.visit(&retired, "retired.md", &mut found), Visit::Present { cached: true });
+}
+
+/// `catchupScan`'s visit queues only what the cache does not describe, as
+/// Node's daemon does on an unchanged start (0 queued, every file skipped).
+#[test]
+fn the_catch_up_visit_queues_only_what_the_cache_does_not_describe() {
+    let (root, _store, mut p) = setup("visit");
+    let file = format!("{root}/a.ts");
+    std::fs::write(&file, FIRST).unwrap();
+    let outcome = p.process_one(&file, FileEvent::Change, false, false);
+    commit(&mut p, &file, outcome);
+    p.known_paths();
+    let mut found = WalkState::default();
+
+    // Unchanged: present, nothing queued.
+    assert_eq!(p.visit(&file, "a.ts", &mut found), Visit::Present { cached: true });
+
+    // Only the mtime moved: the hash check moves the entry's mtime, nothing queued.
+    let before = p.meta().get(&file).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+    assert_eq!(p.visit(&file, "a.ts", &mut found), Visit::Present { cached: true });
+    let after = p.meta().get(&file).unwrap();
+    assert_ne!(after.mtime_ms.trunc(), before.mtime_ms.trunc());
+    assert_eq!(MetaEntry { mtime_ms: before.mtime_ms, ..after.clone() }, before);
+    assert_eq!(p.visit(&file, "a.ts", &mut found), Visit::Present { cached: true });
+
+    // The same size with other content, then another size: queued, not forced.
+    std::fs::write(&file, FIRST.replace("alpha", "gamma")).unwrap();
+    assert_eq!(p.visit(&file, "a.ts", &mut found), Visit::Queue { force_reprocess: false, counted: true });
+    std::fs::write(&file, format!("{FIRST}\n")).unwrap();
+    assert_eq!(p.visit(&file, "a.ts", &mut found), Visit::Queue { force_reprocess: false, counted: true });
+
+    // No entry: queued forced.
+    let fresh = format!("{root}/b.ts");
+    std::fs::write(&fresh, FIRST).unwrap();
+    assert_eq!(p.visit(&fresh, "b.ts", &mut found), Visit::Queue { force_reprocess: true, counted: true });
+
+    // Not indexable, or not there: absent, so a known entry for it is cleaned up.
+    let image = format!("{root}/c.png");
+    std::fs::write(&image, [0u8, 1, 2]).unwrap();
+    assert_eq!(p.visit(&image, "c.png", &mut found), Visit::Absent);
+    assert_eq!(p.visit(&format!("{root}/gone.ts"), "gone.ts", &mut found), Visit::Absent);
+    assert!(found.errors.is_empty() && found.protected_paths.is_empty(), "{:?}", found.errors);
+    assert!(p.catchup_scan());
 }

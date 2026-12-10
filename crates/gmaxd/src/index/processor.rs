@@ -33,7 +33,7 @@ use crate::walk::content::{SnapshotError, mtime_ms, read_file_snapshot};
 use crate::walk::node_path::basename;
 use crate::walk::policy::{FileStatus, ProjectFilePolicy};
 use crate::walk::walker::WalkState;
-use crate::walk::watch::cli::WatchProcessor;
+use crate::walk::watch::cli::{Visit, WatchProcessor};
 use crate::walk::watch::control::BatchControl;
 use crate::walk::watch::queue::{FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
 use crate::write::rows::{RowWrite, apply_reused_embeddings, keep_stored_rows, write_rows};
@@ -81,6 +81,8 @@ pub struct IndexProcessor<W: Worker> {
     catchup_vectors: HashSet<String>,
     /// `cachedPaths` of the catch-up in progress, in key order.
     catchup_cached: Vec<String>,
+    /// The catch-up's misses logged so far (`debugSamples`).
+    catchup_misses: usize,
 }
 
 impl<W: Worker> IndexProcessor<W> {
@@ -120,6 +122,7 @@ impl<W: Worker> IndexProcessor<W> {
             on_commit: None,
             catchup_vectors: HashSet::new(),
             catchup_cached: Vec::new(),
+            catchup_misses: 0,
         })
     }
 
@@ -374,8 +377,8 @@ impl<W: Worker> FileProcessor for IndexProcessor<W> {
     }
 }
 
-/// `reconcileProject` with `startWatcher`'s visit, over this processor's
-/// MetaCache and store.
+/// `reconcileProject` with `WatcherManager.catchupScan`'s visit, over this
+/// processor's MetaCache and store.
 impl<W: Worker> WatchProcessor for IndexProcessor<W> {
     /// `knownPaths`: the cached paths under the root, then the stored paths
     /// the cache lacks. The stored paths are kept as the catch-up's
@@ -389,6 +392,7 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
             eprintln!("[gmaxd] migration target unread for {}: {e:#}", self.policy.project_root);
             None
         });
+        self.catchup_misses = 0;
         let root = &self.policy.project_root;
         let prefix = if root.ends_with('/') { root.clone() } else { format!("{root}/") };
         let cached = self.meta.keys_with_prefix(&prefix);
@@ -426,20 +430,77 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
         }
     }
 
-    /// The visit: `reconcileMetaEntry` against the catch-up's stored paths;
-    /// a stamp is written at once (`put` without rows), and a reprocess
-    /// forces the file.
-    fn needs_reprocess(&mut self, abs_path: &str) -> bool {
-        let cached = self.meta.get(abs_path);
+    /// `catchupScan`'s visit. A file the policy cannot classify is protected
+    /// and absent; one it does not index is absent. Then `reconcileMetaEntry`
+    /// against the catch-up's stored paths: a stamp is written at once and
+    /// the stamped entry checked on, and a reprocess is queued forced. A file
+    /// the cache describes is not queued; one with a hash and the same size
+    /// is read, and the same content only moves the entry's mtime. Anything
+    /// else is queued. An error after the classification protects the file,
+    /// which stays present.
+    fn visit(&mut self, abs_path: &str, rel_path: &str, state: &mut WalkState) -> Visit {
+        let stats = match self.policy.classify_file(abs_path) {
+            FileStatus::Error { error, protected_path } => {
+                state.protected_paths.push(protected_path.clone());
+                state.errors.push((protected_path, error));
+                return Visit::Absent;
+            }
+            FileStatus::Excluded(_) | FileStatus::Missing => return Visit::Absent,
+            FileStatus::Indexable(stats) => stats,
+        };
+        let mut cached = self.meta.get(abs_path);
         let present = self.catchup_vectors.contains(abs_path);
         match reconcile_meta_entry(abs_path, cached.as_ref(), present, self.catchup_target.as_deref()) {
-            Reconciliation::Current => false,
+            Reconciliation::Current => {}
             Reconciliation::Stamp(entry) => {
-                self.meta.put(abs_path, entry, false);
-                false
+                self.meta.put(abs_path, entry.clone(), false);
+                cached = Some(entry);
             }
-            Reconciliation::Reprocess { .. } => true,
+            Reconciliation::Reprocess { .. } => return Visit::Queue { force_reprocess: true, counted: true },
         }
+        let (stat_mtime, stat_size) = (mtime_ms(&stats), stats.len());
+        if is_file_cached(cached.as_ref(), stat_mtime, stat_size) {
+            return Visit::Present { cached: true };
+        }
+        // Only the mtime changed: verify the hash in process.
+        if let Some(observed) = cached.as_ref().filter(|c| !c.hash.is_empty() && c.size == stat_size) {
+            let snapshot = match read_file_snapshot(abs_path, Some(self.root())) {
+                Ok(s) => s,
+                Err(e) => {
+                    state.protected_paths.push(abs_path.to_string());
+                    state.errors.push((abs_path.to_string(), e.to_string()));
+                    return Visit::Present { cached: false };
+                }
+            };
+            let snap_mtime = snapshot_mtime_ms(snapshot.mtime);
+            if snapshot.size != stat_size || snap_mtime != stat_mtime {
+                return Visit::Queue { force_reprocess: false, counted: false };
+            }
+            if crate::chunk::sha256_hex(&snapshot.buffer) == observed.hash {
+                // Never replace newer metadata or bring back a removed entry.
+                let current = self.meta.get(abs_path);
+                if current.as_ref().is_some_and(|c| {
+                    c.hash == observed.hash
+                        && c.mtime_ms == observed.mtime_ms
+                        && c.size == observed.size
+                        && c.hash_version == observed.hash_version
+                        && c.has_vectors == observed.has_vectors
+                }) {
+                    self.meta.put(abs_path, MetaEntry { mtime_ms: stat_mtime, ..observed.clone() }, false);
+                }
+                return Visit::Present { cached: true };
+            }
+        }
+        if self.catchup_misses < 5 && crate::walk::watch::cli::verbose() {
+            let was = cached.as_ref().map_or("null".to_string(), |c| format!("mtime={} size={}", c.mtime_ms.trunc(), c.size));
+            eprintln!("[catchup] miss {rel_path}: cached={was} stat=mtime={} size={stat_size}", stat_mtime.trunc());
+            self.catchup_misses += 1;
+        }
+        Visit::Queue { force_reprocess: false, counted: true }
+    }
+
+    fn catchup_scan(&self) -> bool {
+        true
     }
 }
 
