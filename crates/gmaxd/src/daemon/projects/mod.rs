@@ -158,7 +158,11 @@ impl Projects {
     /// `Daemon.indexState(root)` for a root whose registry status is `status`.
     pub fn index_state(&self, root: &str, status: Option<&str>) -> Value {
         let health = self.health_handle(root).map(|h| h.snapshot());
-        index_state::index_state(health, self.is_watched(root), status)
+        let mut state = index_state::index_state(health, self.is_watched(root), status);
+        if self.paused.load(Ordering::SeqCst) {
+            index_state::paused(&mut state);
+        }
+        state
     }
 
     /// The root's shared health handle, if it was ever watched.
