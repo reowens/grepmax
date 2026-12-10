@@ -21,7 +21,7 @@ install -D -m 0755 $G/crates/gmaxd/target/release/gmaxd $B   # or $CARGO_TARGET_
 
 ## 2. Before the flip: 3 checks, all must pass
 
-1. **Node's sep256 migration has finished.** `gmaxd` has no port of `src/lib/daemon/embedding-migration.ts`: it never stamps a migrated project, so a project still migrating at the flip stays migrating. Read the live registry with the installed binary (it only reads `config.json` and `projects.json`):
+1. **Node's sep256 migration has finished.** The live entries are on the pre-sep256 fingerprint and chunker 6; the configured target is sep256 on chunker 7. `gmaxd` builds up to `44448634` have no port of `src/lib/daemon/embedding-migration.ts` and never stamp a migrated project, so a project still migrating at the flip would stay migrating. `160f582e` (R6-3r) ports the tracker and the stamp; until that port is checked against Node, flip only after the migration has finished under Node. Read the live registry with the installed binary (it only reads `config.json` and `projects.json`; run on a copy, it left both files untouched):
 
    ```bash
    $B generation --home ~/.gmax | python3 -m json.tool
@@ -59,7 +59,7 @@ install -D -m 0755 $G/crates/gmaxd/target/release/gmaxd $B   # or $CARGO_TARGET_
 
 ## 4. Right after the restart
 
-1. **The unit is up and stays up.** With `Restart=on-failure` and `RestartSec=1s`, a refused start restarts about every 2 s until systemd's start limit (5 starts in 10 s by default) leaves the unit `failed`; under a transient unit with these properties a missing binary showed `SubState=auto-restart NRestarts=3 ExecMainStatus=2` after 8 s:
+1. **The unit is up and stays up.** With `Restart=on-failure` and `RestartSec=1s`, a refused start restarts about every 2.5 s and keeps restarting: it never reaches systemd's default start limit of 5 starts in 10 s. Under a transient unit with these properties, a missing binary showed `ActiveState=activating SubState=auto-restart NRestarts=12 ExecMainStatus=2` after 30 s:
 
    ```bash
    systemctl --user status gmax.service --no-pager
@@ -125,7 +125,7 @@ The rehearsal (`~/.local/state/gmax-handover/r6-3q/rehearse.sh`, `unit.sh`) flip
 
 ## What gmaxd does not do yet
 
-- No in-place embedding migration (check 1 above).
-- No idle shutdown (`GMAX_DAEMON_IDLE_TIMEOUT_MS`; the unit sets 0) and no log rotation (the unit logs to the journal).
-- No proper-lockfile `onCompromised` handling.
-- A client running a grepmax older than the switch restarts the daemon into Node on a version mismatch; under the unit the CLI only prints the restart command, so this does not apply on the P3.
+- The in-place embedding migration is ported from `160f582e` (R6-3r) and not yet checked against Node here (check 1 above).
+- Idle shutdown, log rotation and proper-lockfile's `onCompromised` are ported under `--control 1` from `cffa3661` (R6-3s). The unit sets `GMAX_DAEMON_IDLE_TIMEOUT_MS=0`, which turns idle shutdown off on both sides.
+- A client running a grepmax older than the switch restarts the daemon into Node on a version mismatch. Under the unit the CLI only prints the restart command, so this does not apply on the P3.
+- `watch --daemon -b` prints `Daemon started (PID ...)` as soon as it spawns, so it prints that line even when the switch refuses. The refusal line goes to `daemon.log` or, under the unit, to the journal.
