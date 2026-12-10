@@ -2,6 +2,7 @@
 //! its `handle` line; `verbs` stays last.
 
 pub mod documents;
+pub mod indexing;
 pub mod search;
 pub mod service;
 pub mod verbs;
@@ -12,5 +13,6 @@ pub const GROUPS: &[Handler] = &[
     service::handle,
     search::handle,
     documents::handle,
+    indexing::handle,
     verbs::handle,
 ];
