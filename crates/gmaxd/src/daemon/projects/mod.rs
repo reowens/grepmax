@@ -178,18 +178,28 @@ impl Projects {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let health = self.health_of(root);
-        let watcher = serve_watch::spawn(serve_watch::WatchOptions {
-            root: root.to_string(),
-            store_dir: self.config.store_dir.clone(),
-            meta: self.meta()?,
-            generation_mark: Some(self.generation_mark()?),
-            embedder: self.config.embedder.clone(),
-            stop: stop.clone(),
-            health,
-        })?;
-        let hook = self.on_commit.clone();
-        let on_commit: OnCommit = Box::new(move || hook());
-        let thread = watcher.start(on_commit)?;
+        health.mark_catchup_running();
+        let started = (|| {
+            let watcher = serve_watch::spawn(serve_watch::WatchOptions {
+                root: root.to_string(),
+                store_dir: self.config.store_dir.clone(),
+                meta: self.meta()?,
+                generation_mark: Some(self.generation_mark()?),
+                embedder: self.config.embedder.clone(),
+                stop: stop.clone(),
+                health: health.clone(),
+            })?;
+            let hook = self.on_commit.clone();
+            let on_commit: OnCommit = Box::new(move || hook());
+            watcher.start(on_commit)
+        })();
+        let thread = match started {
+            Ok(t) => t,
+            Err(e) => {
+                health.unwatched();
+                return Err(e);
+            }
+        };
         self.watched.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string(), Watched { stop, thread });
         eprintln!("[daemon] Watching {root}");
         Ok(())
