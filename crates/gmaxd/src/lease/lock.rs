@@ -57,7 +57,7 @@ impl Drop for Release {
     }
 }
 
-fn acquire(lock: &Path, stale: i64) -> io::Result<bool> {
+pub(crate) fn acquire(lock: &Path, stale: i64) -> io::Result<bool> {
     match std::fs::create_dir(lock) {
         Ok(()) => {
             if let Err(e) = probe_mtime(lock) {

@@ -44,7 +44,7 @@ fn ping(server: &crate::Server) -> Value {
     m.insert("ready".into(), json!(true));
     m.insert("pid".into(), json!(std::process::id()));
     m.insert("uptime".into(), json!(server.started.elapsed().as_secs()));
-    m.insert("version".into(), json!(*DAEMON_VERSION));
+    m.insert("version".into(), json!(crate::daemon::control::version().unwrap_or(&DAEMON_VERSION)));
     m.insert("operationStatus".into(), json!(crate::daemon::commands::indexing::ops::status()));
     m.insert("service".into(), crate::daemon::commands::projects::service::service_status());
     // A pause drops the resources (`this.resources = null`).

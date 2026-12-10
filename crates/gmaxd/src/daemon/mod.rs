@@ -9,6 +9,7 @@
 //! there, before `verbs`, which answers last as Node's `default:` branch does.
 
 pub mod commands;
+pub mod control;
 pub mod eligibility;
 pub mod paused;
 pub mod pending;

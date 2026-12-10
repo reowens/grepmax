@@ -42,6 +42,8 @@ export interface GlobalConfig {
   workerThreads?: number;
   /** Stricter agent session text (see README, House rules). */
   houseRules?: boolean;
+  /** A gmaxd binary: when set, the daemon runs as `gmaxd serve` (rust-daemon.ts). */
+  gmaxd?: string;
 }
 
 const GLOBAL_CONFIG_PATH = path.join(PATHS.globalRoot, "config.json");

@@ -281,6 +281,28 @@ export const watch = new Command("watch")
         }
 
         // Daemon foreground
+        // The switch: config.json's gmaxd replaces this process with
+        // `gmaxd serve`, so every launcher that ends here starts it.
+        try {
+          const { execRustDaemonIfSwitched } = await import(
+            "../lib/utils/rust-daemon"
+          );
+          execRustDaemonIfSwitched({
+            version: JSON.parse(
+              fs.readFileSync(
+                path.join(__dirname, "../../package.json"),
+                "utf-8",
+              ),
+            ).version,
+            readOnly: options.readOnly,
+          });
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          console.error(`gmax: ${message}; no daemon was started`);
+          process.exitCode = 2;
+          return;
+        }
         // Stamp every daemon.log line so incidents can be correlated with the
         // timestamped MLX/LLM server logs. Workers inherit via env flag.
         const { installTimestampedOutput } = await import(
