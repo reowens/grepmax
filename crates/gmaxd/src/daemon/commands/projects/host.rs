@@ -312,3 +312,40 @@ pub fn record_maintenance_containment(store_dir: &Path) -> String {
         Err(_) => format!("{FULL_TABLE_MAINTENANCE_DISABLED_REASON}; persistent policy unavailable or invalid (still disabled)"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reader(files: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |f| files.iter().find(|(k, _)| *k == f).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn cpu_capacity_reads_the_cgroup_chain() {
+        let limited = reader(&[
+            ("/proc/self/cgroup", "0::/user.slice/run.scope\n"),
+            ("/sys/fs/cgroup/user.slice/run.scope/cpu.max", "400000 100000\n"),
+            ("/sys/fs/cgroup/user.slice/cpu.max", "max 100000\n"),
+            ("/sys/fs/cgroup/cpu.max", "max 100000\n"),
+        ]);
+        assert_eq!(
+            cpu_capacity(Some(16), &limited),
+            json!({"affinityCpus": 16, "quotaCpus": 4, "quotaStatus": "limited", "effectiveCpus": 4})
+        );
+        let partial = reader(&[("/proc/self/cgroup", "0::/a\n"), ("/sys/fs/cgroup/cpu.max", "max 100000\n")]);
+        assert_eq!(
+            cpu_capacity(Some(8), &partial),
+            json!({"affinityCpus": 8, "quotaCpus": null, "quotaStatus": "partial", "effectiveCpus": 8})
+        );
+        assert_eq!(cpu_capacity(Some(2), &reader(&[]))["quotaStatus"], "unavailable");
+    }
+
+    #[test]
+    fn skipped_compaction_shape() {
+        assert_eq!(
+            skipped_compaction("r", 5),
+            json!({"status": "skipped", "reason": "r", "at": 5, "attempts": 0, "elapsedMs": 0})
+        );
+    }
+}

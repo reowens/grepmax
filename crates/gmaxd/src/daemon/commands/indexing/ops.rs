@@ -34,13 +34,56 @@ pub const MAINTENANCE_DEFERRING_OPERATIONS: &[&str] =
 static ACTIVE: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static GATE: LazyLock<Arc<RwLock<()>>> = LazyLock::new(|| Arc::new(RwLock::new(())));
 static ROOTS: LazyLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = LazyLock::new(Default::default);
-/// `pausedReason`.
-static PAUSED: Mutex<Option<String>> = Mutex::new(None);
-/// False while the pause transition runs (`pausePromise` pending).
-static SETTLED: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(true));
-/// `pausedReadGate`: 1 paused read at a time.
-static PAUSED_GATE: Semaphore = Semaphore::const_new(1);
-static PAUSED_WAITING: AtomicUsize = AtomicUsize::new(0);
+/// The paused service: `pausedReason`, the transition (`pausePromise`)
+/// and the paused read gate (`pausedReadGate`, 1 read at a time).
+struct Pause {
+    reason: Mutex<Option<String>>,
+    /// False while the pause transition runs.
+    settled: watch::Sender<bool>,
+    gate: Semaphore,
+    waiting: AtomicUsize,
+}
+
+static PAUSE: LazyLock<Pause> = LazyLock::new(Pause::new);
+
+impl Pause {
+    fn new() -> Self {
+        Pause { reason: Mutex::new(None), settled: watch::Sender::new(true), gate: Semaphore::new(1), waiting: AtomicUsize::new(0) }
+    }
+
+    fn reason(&self) -> Option<String> {
+        self.reason.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn begin(&self, reason: &str) -> bool {
+        {
+            let mut paused = self.reason.lock().unwrap_or_else(|e| e.into_inner());
+            if paused.is_some() {
+                return false;
+            }
+            *paused = Some(reason.to_string());
+        }
+        self.settled.send_replace(false);
+        true
+    }
+
+    async fn admit(&'static self, name: &'static str) -> Result<Running, Refusal> {
+        let mut op = shared(name).await;
+        let Some(reason) = self.reason() else { return Ok(op) };
+        if !is_paused_read(name) {
+            return Err(Refusal::paused(&reason));
+        }
+        if self.waiting.load(Ordering::SeqCst) >= 16 {
+            return Err(Refusal::paused("bounded read queue is full; retry shortly"));
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let permit = self.gate.acquire().await;
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        let _ = self.settled.subscribe().wait_for(|done| *done).await;
+        op._paused_read = permit.ok();
+        Ok(op)
+    }
+}
 
 /// `DaemonPausedError`, answered by `errorResponse` with its code.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,44 +161,23 @@ pub async fn exclusive(name: &'static str) -> Running {
 /// A paused read is counted while it queues on the paused read gate
 /// (refused when 16 already wait) and waits for the pause transition.
 pub async fn admit(name: &'static str) -> Result<Running, Refusal> {
-    let mut op = shared(name).await;
-    let Some(reason) = paused_reason() else { return Ok(op) };
-    if !is_paused_read(name) {
-        return Err(Refusal::paused(&reason));
-    }
-    if PAUSED_WAITING.load(Ordering::SeqCst) >= 16 {
-        return Err(Refusal::paused("bounded read queue is full; retry shortly"));
-    }
-    PAUSED_WAITING.fetch_add(1, Ordering::SeqCst);
-    let permit = PAUSED_GATE.acquire().await;
-    PAUSED_WAITING.fetch_sub(1, Ordering::SeqCst);
-    let _ = SETTLED.subscribe().wait_for(|done| *done).await;
-    op._paused_read = permit.ok();
-    Ok(op)
+    PAUSE.admit(name).await
 }
 
 /// `pausedReason`, `None` while active.
 pub fn paused_reason() -> Option<String> {
-    PAUSED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    PAUSE.reason()
 }
 
 /// `pauseWork(reason)`'s start: sets the reason and opens the transition,
 /// so paused reads wait for [`finish_pause`]. False when already paused.
 pub fn begin_pause(reason: &str) -> bool {
-    {
-        let mut paused = PAUSED.lock().unwrap_or_else(|e| e.into_inner());
-        if paused.is_some() {
-            return false;
-        }
-        *paused = Some(reason.to_string());
-    }
-    SETTLED.send_replace(false);
-    true
+    PAUSE.begin(reason)
 }
 
 /// The pause transition's end (`pausePromise` settles).
 pub fn finish_pause() {
-    SETTLED.send_replace(true);
+    PAUSE.settled.send_replace(true);
 }
 
 /// `operations.activeCount`.
@@ -206,20 +228,22 @@ mod tests {
         drop(held);
     }
 
+    /// On its own `Pause`, so tests running beside it never see a pause.
     #[tokio::test]
     async fn paused_admission() {
-        assert!(admit("graph.resolve").await.is_ok());
-        assert!(begin_pause("test"));
-        assert!(!begin_pause("again"));
-        let refused = admit("rows.project").await.err().unwrap();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new()));
+        assert!(pause.admit("graph.resolve").await.is_ok());
+        assert!(pause.begin("test"));
+        assert!(!pause.begin("again"));
+        let refused = pause.admit("rows.project").await.err().unwrap();
         assert_eq!(refused.response()["error"], "gmax is serving bounded reads; indexing and heavy work are paused: test");
         assert_eq!(refused.code, "DAEMON_PAUSED");
-        let waiting = tokio::spawn(async { admit("graph.resolve").await.map(|_| active_count()) });
+        let waiting = tokio::spawn(pause.admit("graph.resolve"));
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(!waiting.is_finished());
         assert!(active_names().contains(&"graph.resolve"));
-        finish_pause();
-        assert!(waiting.await.unwrap().unwrap() >= 1);
-        *PAUSED.lock().unwrap() = None;
+        pause.settled.send_replace(true);
+        assert!(waiting.await.unwrap().is_ok());
+        assert!(paused_reason().is_none());
     }
 }
