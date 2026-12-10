@@ -111,6 +111,16 @@ add({ name: "mark chunker 8", mark: { fingerprint: fp, chunkerVersion: 8 } });
 add({ name: "mark chunker 7.5", mark: { fingerprint: fp, chunkerVersion: 7.5 } });
 add({ name: "mark chunker 1e21", mark: { fingerprint: fp, chunkerVersion: 1e21 } });
 
+// isOnnxFallbackCompatible
+add({ name: "fallback small", onnxFallback: small });
+add({ name: "fallback standard", onnxFallback: standard });
+add({ name: "fallback gemma2", onnxFallback: gemma });
+add({ name: "fallback mlx override", onnxFallback: { ...small, mlxModel: "me/mlx" } });
+add({ name: "fallback old profile", onnxFallback: { ...small, onnxProfile: OLD_PROFILE } });
+add({ name: "fallback no profile", onnxFallback: without(small, "onnxProfile") });
+add({ name: "fallback unknown tier", onnxFallback: { ...small, tier: "large" } });
+add({ name: "fallback wrong dim", onnxFallback: { ...small, vectorDim: 768 } });
+
 // canMigrateInPlace
 add({ name: "migrate same", canMigrate: [small, small] });
 add({ name: "migrate profile only", canMigrate: [{ ...small, onnxProfile: OLD_PROFILE }, small] });

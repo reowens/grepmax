@@ -6,7 +6,7 @@
 //! check against Node (`check/generation/`). A case names 1 function:
 //! `{"fingerprint": identity, "contract"?: text}`, `{"resolve": input,
 //! "contract"?: text}`, `{"mark": {"fingerprint", "chunkerVersion"?}}`,
-//! `{"canMigrate": [built, configured]}`, `{"compare": {"persisted": entry,
+//! `{"onnxFallback": identity}`, `{"canMigrate": [built, configured]}`, `{"compare": {"persisted": entry,
 //! "configured": input, "chunkerVersion"?}}`, `{"entry": value}` or
 //! `{"migrationTarget": {"project": entry|null, "configured": input}}`.
 //! `contract` stands in for `gemma-contract.json`. Answers are `{"ok": v}` or
@@ -16,7 +16,7 @@ use super::config::read_global_config;
 use super::registry::{load_registry, project_entry, project_entry_with};
 use super::{
     CHUNKER_VERSION, GEMMA2, Gemma2Contract, Identity, can_migrate_in_place, compare_generation,
-    compute_fingerprint_with, default_home, gemma2_contract, generation_mark, migration_target,
+    compute_fingerprint_with, default_home, gemma2_contract, generation_mark, is_onnx_fallback_compatible, migration_target,
     project_embedding_status, resolve_generation, resolve_generation_with,
 };
 use anyhow::{Result, anyhow};
@@ -135,6 +135,9 @@ fn answer(case: &Value) -> Result<Value> {
         let o = object(v)?;
         let fp = o.get("fingerprint").and_then(Value::as_str).ok_or_else(|| anyhow!("case: fingerprint"))?;
         return Ok(json!(generation_mark(fp, chunker_version(o))));
+    }
+    if let Some(v) = c.get("onnxFallback") {
+        return Ok(json!(is_onnx_fallback_compatible(&identity(v)?)));
     }
     if let Some(v) = c.get("canMigrate") {
         let pair = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| anyhow!("case: canMigrate takes 2"))?;

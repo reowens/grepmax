@@ -34,8 +34,8 @@ for H in "$E"/work/homes/*/; do
 done
 # No --home: GMAX_HOME, then HOME/.gmax with GMAX_HOME unset, where HOME has
 # the same models but model_quantized.onnx replaced by other bytes.
-SW=$E/work/home-swapped
-mkdir -p "$SW/.gmax"
+SW=$SCRATCH/home-swapped
+rm -rf "$SW"; mkdir -p "$SW/.gmax"
 cp -aL "$SCRATCH/home/.gmax/models" "$SW/.gmax/models"
 F=$(find "$SW/.gmax/models" -type f -name model_quantized.onnx | head -1)
 [ -n "$F" ] || { echo "no model_quantized.onnx under $SCRATCH/home/.gmax/models"; exit 1; }
@@ -50,6 +50,13 @@ env -u GMAX_HOME HOME="$SW" "$BIN" generation >> "$E/rust-homes.jsonl" 2>> "$E/r
 node "$C/compare.mjs" "$E/home-names.txt" "$E/node-homes.jsonl" "$E/rust-homes.jsonl" > "$E/compare-homes.txt"
 echo "homes compare exit=$?: $(head -1 "$E/compare-homes.txt")"
 echo "model file replaced: $F ($(stat -c %s "$F") bytes)" > "$E/model-swap.txt"
+
+# With no --generation-mark, gmaxd index refuses a configured generation its
+# embedder does not run (the standard tier), before it takes the lease.
+ORT=$G/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1
+env HOME="$SCRATCH/home" GMAX_HOME="$E/work/homes/standard" "$BIN" index --root "$E/work/homes/standard" --store "$SCRATCH/refuse-store" \
+  --models "$SCRATCH/home/.gmax/models" --ort-lib "$ORT" --meta "$SCRATCH/refuse-meta/meta.lmdb" > "$E/refuse.out" 2> "$E/refuse.err"
+echo "index on a standard config: exit=$? $(tail -1 "$E/refuse.err"); store made: $([ -e "$SCRATCH/refuse-store" ] && echo yes || echo no)" | tee "$E/refuse.txt"
 
 if [ -n "$FIXTURE" ]; then
   RUST_MARK=$(env $ENVS "$BIN" generation | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).mark))')
