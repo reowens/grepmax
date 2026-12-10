@@ -54,7 +54,7 @@ fn startup_indexes_pending_and_error_roots_that_are_there_with_no_rebuild() {
 #[tokio::test]
 async fn shutdown_stops_every_run_and_waits_for_it() {
     // Closes this process's pending runs; no other test starts one.
-    let run = Run::enter();
+    let run = Run::enter(Arc::new(AtomicBool::new(false)));
     let stop = run.stop.clone();
     let waiter = tokio::spawn(shutdown());
     for _ in 0..50 {
