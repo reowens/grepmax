@@ -113,9 +113,14 @@ fn summarize(server: &crate::Server, cmd: &Cmd) -> Reply {
 }
 
 /// The `done` line, once the lock and the operation are held.
+/// A pause that begins before the lock comes answers `Aborted`.
 async fn summarize_done(root: &str, ready: impl FnOnce() -> bool) -> Value {
-    let _lock = ops::project_lock(root).await;
-    let _op = match ops::admit("summarize-project").await {
+    let request = ops::request();
+    let _lock = match request.project_lock(root).await {
+        Ok(lock) => lock,
+        Err(refusal) => return refusal.response(),
+    };
+    let _op = match request.admit("summarize-project").await {
         Ok(op) => op,
         Err(refusal) => return refusal.response(),
     };
