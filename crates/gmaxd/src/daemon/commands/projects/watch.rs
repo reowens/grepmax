@@ -29,14 +29,19 @@ pub fn lease_request(cmd: &Cmd) -> LeaseRequest {
 }
 
 /// `requestWatch`: the lease at once; a root not watched yet is watched
-/// under its project lock and a shared `watch` operation.
+/// under its project lock and a shared `watch` operation. A paused daemon
+/// only takes the lease.
 pub async fn watch(ctx: &Ctx, root: String, cmd: &Cmd) -> Reply {
     let lease = lease_request(cmd);
     let pinned = lease.pinned;
-    let locked = if ctx.projects.is_watched(&root) {
+    let locked = if ops::paused_reason().is_some() || ctx.projects.is_watched(&root) {
         None
     } else {
-        Some((ops::project_lock(&root).await, ops::shared("watch").await))
+        let lock = ops::project_lock(&root).await;
+        match ops::admit("watch").await {
+            Ok(op) => Some((lock, op)),
+            Err(refusal) => return Reply::Line(refusal.response()),
+        }
     };
     let projects = ctx.projects.clone();
     let outcome = tokio::task::spawn_blocking(move || projects.request_watch(&root, &lease)).await;
@@ -59,7 +64,11 @@ pub async fn watch(ctx: &Ctx, root: String, cmd: &Cmd) -> Reply {
 pub async fn unwatch(ctx: &Ctx, root: String, cmd: &Cmd) -> Reply {
     let holder = cmd.get("holder").and_then(Value::as_str).map(str::to_string);
     let locked = if ctx.projects.is_watched(&root) {
-        Some((ops::project_lock(&root).await, ops::shared("unwatch").await))
+        let lock = ops::project_lock(&root).await;
+        match ops::admit("unwatch").await {
+            Ok(op) => Some((lock, op)),
+            Err(refusal) => return Reply::Line(refusal.response()),
+        }
     } else {
         None
     };
@@ -80,7 +89,10 @@ pub async fn project_stats(ctx: &Ctx, root: &str) -> Reply {
         Ok(None) => return Reply::Line(failed("project not registered")),
         Err(e) => return Reply::Line(failed(format!("{e:#}"))),
     }
-    let _op = ops::shared("project-stats").await;
+    let _op = match ops::admit("project-stats").await {
+        Ok(op) => op,
+        Err(refusal) => return Reply::Line(refusal.response()),
+    };
     Reply::Line(stats(ctx, root).await.unwrap_or_else(|e| failed(format!("{e:#}"))))
 }
 

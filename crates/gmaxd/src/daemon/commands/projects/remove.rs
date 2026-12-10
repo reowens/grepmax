@@ -17,7 +17,13 @@ use tokio::sync::mpsc::UnboundedSender;
 /// operation, then the removal and its `done` line.
 pub async fn run(ctx: Ctx, root: String, tx: UnboundedSender<Value>) {
     let _lock = ops::project_lock(&root).await;
-    let _op = ops::shared("remove-project").await;
+    let _op = match ops::admit("remove-project").await {
+        Ok(op) => op,
+        Err(refusal) => {
+            let _ = tx.send(done(refusal.response()));
+            return;
+        }
+    };
     if ctx.slot.get().is_none() {
         let _ = tx.send(done(json!({"ok": false, "error": "daemon resources not ready"})));
         return;
