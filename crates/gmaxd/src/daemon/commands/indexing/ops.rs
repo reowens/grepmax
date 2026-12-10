@@ -13,8 +13,8 @@
 //! `pausePromise`): [`admit`] is `Daemon.runSharedOperation`, which refuses
 //! anything but a paused read while paused. [`shared`] does not check the
 //! pause; its callers that Node refuses while paused move to [`admit`].
-//! The host-pressure probes of `assertHeavyOperationAdmission` are not
-//! ported.
+//! [`admit`] also runs `assertHeavyOperationAdmission` on an active
+//! daemon (`daemon::pressure`) for anything not read-only.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -69,7 +69,10 @@ impl Pause {
 
     async fn admit(&'static self, name: &'static str) -> Result<Running, Refusal> {
         let mut op = shared(name).await;
-        let Some(reason) = self.reason() else { return Ok(op) };
+        let Some(reason) = self.reason() else {
+            crate::daemon::pressure::admit_active(name).map_err(|m| Refusal::plain(&m))?;
+            return Ok(op);
+        };
         if !is_paused_read(name) {
             return Err(Refusal::paused(&reason));
         }
@@ -80,6 +83,9 @@ impl Pause {
         let permit = self.gate.acquire().await;
         self.waiting.fetch_sub(1, Ordering::SeqCst);
         let _ = self.settled.subscribe().wait_for(|done| *done).await;
+        if !crate::daemon::pressure::paused_read_may_run() {
+            return Err(Refusal::closed());
+        }
         op._paused_read = permit.ok();
         Ok(op)
     }
@@ -89,7 +95,8 @@ impl Pause {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub message: String,
-    pub code: &'static str,
+    /// `None` for a plain `Error`, which `errorResponse` answers with no code.
+    pub code: Option<&'static str>,
 }
 
 impl Refusal {
@@ -97,13 +104,26 @@ impl Refusal {
     pub fn paused(reason: &str) -> Self {
         Refusal {
             message: format!("gmax is serving bounded reads; indexing and heavy work are paused: {reason}"),
-            code: "DAEMON_PAUSED",
+            code: Some("DAEMON_PAUSED"),
         }
+    }
+
+    /// A heavy-operation admission refusal, a plain `Error`.
+    pub fn plain(message: &str) -> Self {
+        Refusal { message: message.to_string(), code: None }
+    }
+
+    /// `new OperationClosedError()`.
+    pub fn closed() -> Self {
+        Refusal { message: "daemon is closing".into(), code: Some("DAEMON_CLOSING") }
     }
 
     /// `errorResponse(err)`.
     pub fn response(&self) -> Value {
-        json!({"ok": false, "error": self.message, "code": self.code})
+        match self.code {
+            Some(code) => json!({"ok": false, "error": self.message, "code": code}),
+            None => json!({"ok": false, "error": self.message}),
+        }
     }
 }
 
@@ -237,7 +257,7 @@ mod tests {
         assert!(!pause.begin("again"));
         let refused = pause.admit("rows.project").await.err().unwrap();
         assert_eq!(refused.response()["error"], "gmax is serving bounded reads; indexing and heavy work are paused: test");
-        assert_eq!(refused.code, "DAEMON_PAUSED");
+        assert_eq!(refused.code, Some("DAEMON_PAUSED"));
         let waiting = tokio::spawn(pause.admit("graph.resolve"));
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(!waiting.is_finished());
