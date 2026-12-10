@@ -201,3 +201,21 @@ fn report_appends_and_recounts() {
     assert_eq!(r["summary"], json!({"commits_reviewed": 2, "total_findings": 2, "errors": 1, "warnings": 1}));
     assert_eq!(r["reviews"].as_array().unwrap().len(), 2);
 }
+
+/// `summarize` waits for its project's lock, then runs as a shared
+/// `summarize-project` operation; no store answers Node's not-ready line.
+#[tokio::test]
+async fn summarize_takes_the_project_lock_and_a_shared_operation() {
+    use crate::daemon::commands::indexing::ops;
+    let root = "/tmp/r6-3d/summarize-lock";
+    let held = ops::project_lock(root).await;
+    let waiting = tokio::spawn(super::summarize_done(root, || true));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished());
+    // Another project's summarize is not held up.
+    assert_eq!(super::summarize_done("/tmp/r6-3d/other", || true).await, json!({"ok": true, "summarized": 0, "remaining": 0}));
+    drop(held);
+    assert_eq!(waiting.await.unwrap(), json!({"ok": true, "summarized": 0, "remaining": 0}));
+    assert!(!ops::any_active(&["summarize-project"]));
+    assert_eq!(super::summarize_done(root, || false).await, json!({"ok": false, "error": "daemon resources not ready"}));
+}

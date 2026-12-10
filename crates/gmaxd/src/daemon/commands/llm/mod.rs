@@ -15,6 +15,7 @@ pub mod tools;
 #[cfg(test)]
 mod tests;
 
+use crate::daemon::commands::indexing::ops;
 use crate::daemon::{Cmd, Reply};
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -58,11 +59,14 @@ fn not_initialized() -> Value {
 pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> BoxFuture<'a, Option<Reply>> {
     Box::pin(async move {
         let line = match name {
-            "summarize" => return Some(summarize(cmd)),
+            "summarize" => return Some(summarize(server, cmd)),
             "review" => review(server, cmd),
             "llm-start" => match existing() {
                 None => not_initialized(),
-                Some(llm) => match llm.start().await {
+                Some(llm) => match {
+                    let _op = ops::shared("llm-start").await;
+                    llm.start().await
+                } {
                     Ok(()) => with_status(llm.status()),
                     Err(e) => json!({"ok": false, "error": e.to_string()}),
                 },
@@ -70,6 +74,7 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
             "llm-stop" => match existing() {
                 None => not_initialized(),
                 Some(llm) => {
+                    let _op = ops::shared("llm-stop").await;
                     llm.stop().await;
                     json!({"ok": true})
                 }
@@ -84,19 +89,40 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
     })
 }
 
-/// `summarize`: `generateSummaries` is a no-op stub in Node (the summarizer
-/// is disabled on purpose), so the stream is its `done` line.
-fn summarize(cmd: &Cmd) -> Reply {
-    if crate::js_string(cmd.get("root")).is_empty() {
+/// `summarize`: under the project's lock and a shared `summarize-project`
+/// operation, as `summarizeProject` runs it. `generateSummaries` is a no-op
+/// stub in Node (the summarizer is disabled on purpose), so the stream is its
+/// `done` line. A connection closed while waiting gives up, as the abort on
+/// `close` does.
+fn summarize(server: &crate::Server, cmd: &Cmd) -> Reply {
+    let root = crate::js_string(cmd.get("root"));
+    if root.is_empty() {
         return Reply::Line(json!({"ok": false, "error": "missing root"}));
     }
+    let slot = server.store.clone();
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let _ = tx.send(crate::daemon::done(json!({"ok": true, "summarized": 0, "remaining": 0})));
+    tokio::spawn(async move {
+        tokio::select! {
+            line = summarize_done(&root, || slot.get().is_some()) => { let _ = tx.send(crate::daemon::done(line)); }
+            _ = tx.closed() => {}
+        }
+    });
     Reply::Stream(rx)
 }
 
-/// `review`: answers at once; the review runs after, and its outcome only
-/// reaches the log.
+/// The `done` line, once the lock and the operation are held.
+async fn summarize_done(root: &str, ready: impl FnOnce() -> bool) -> Value {
+    let _lock = ops::project_lock(root).await;
+    let _op = ops::shared("summarize-project").await;
+    if !ready() {
+        return json!({"ok": false, "error": "daemon resources not ready"});
+    }
+    json!({"ok": true, "summarized": 0, "remaining": 0})
+}
+
+/// `review`: answers at once; the review runs after, as a shared `review`
+/// operation (no project lock, as in Node), and its outcome only reaches
+/// the log.
 fn review(server: &crate::Server, cmd: &Cmd) -> Value {
     let root = crate::js_string(cmd.get("root"));
     let commit_ref = if js::truthy(cmd.get("commitRef")) { js::string(cmd.get("commitRef")) } else { "HEAD".into() };
@@ -106,6 +132,7 @@ fn review(server: &crate::Server, cmd: &Cmd) -> Value {
     let slot = server.store.clone();
     let home = server.home.clone();
     tokio::spawn(async move {
+        let _op = ops::shared("review").await;
         let Some(llm) = existing() else {
             eprintln!("[review] daemon not initialized, skipping");
             return;
