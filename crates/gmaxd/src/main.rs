@@ -130,7 +130,14 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // `start()`: a quarantine or a critical reading refuses startup; a
     // warning starts the daemon paused.
     let start_paused = daemon::pressure::startup()?;
-    let embedder = Arc::new(embed::Embedder::new(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?))?);
+    // The models run as the pool's workers run them, on the pool's threads.
+    let onnx_threads = daemon::commands::projects::host::pool_onnx_threads(&home);
+    let embedder = Arc::new(embed::Embedder::with_threads(
+        Path::new(&one(args, "models")?),
+        Path::new(&one(args, "ort-lib")?),
+        onnx_threads,
+    )?);
+    eprintln!("[gmaxd] onnx intra-op threads {onnx_threads}");
     let slot = Arc::new(daemon::store_slot::StoreSlot::new(&store_dir));
     let on_commit: daemon::projects::CommitHook = {
         let (slot, handle) = (slot.clone(), tokio::runtime::Handle::current());
