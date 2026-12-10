@@ -74,12 +74,20 @@ fn active(key: &str) -> Option<Value> {
     active_config().and_then(|c| c.get(key)).cloned()
 }
 
-/// The `add` and `ensure-project` streams.
+/// The `add` and `ensure-project` streams. A pause that begins before the
+/// lock comes answers `Aborted`, as `KeyedMutex` does.
 pub async fn run(ctx: Ctx, root: String, kind: Kind, tx: UnboundedSender<Value>) {
-    let stop = Arc::new(AtomicBool::new(false));
+    let request = ops::request();
+    let stop = request.stop().clone();
     stop_on_close(tx.downgrade(), stop.clone());
-    let _lock = ops::project_lock(&root).await;
-    let _op = match ops::admit_with_stop(kind.operation(), &stop).await {
+    let _lock = match request.project_lock(&root).await {
+        Ok(lock) => lock,
+        Err(refusal) => {
+            let _ = tx.send(done(refusal.response()));
+            return;
+        }
+    };
+    let _op = match request.admit(kind.operation()).await {
         Ok(op) => op,
         Err(refusal) => {
             let _ = tx.send(done(refusal.response()));

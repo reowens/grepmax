@@ -133,12 +133,20 @@ pub fn stop_on_close(tx: WeakUnboundedSender<Value>, stop: Arc<AtomicBool>) {
 
 /// The `index` stream: `withProjectLock`, the shared `index-project`
 /// operation, the reindex with progress at most every 100 ms, the stamp,
-/// then the `done` line.
+/// then the `done` line. A pause that begins before the lock comes answers
+/// `Aborted`, as `KeyedMutex` does.
 pub async fn index_project(ctx: Ctx, root: String, reset: bool, dry_run: bool, tx: UnboundedSender<Value>) {
-    let stop = Arc::new(AtomicBool::new(false));
+    let request = ops::request();
+    let stop = request.stop().clone();
     stop_on_close(tx.downgrade(), stop.clone());
-    let _lock = ops::project_lock(&root).await;
-    let _op = match ops::admit_with_stop("index-project", &stop).await {
+    let _lock = match request.project_lock(&root).await {
+        Ok(lock) => lock,
+        Err(refusal) => {
+            let _ = tx.send(done(refusal.response()));
+            return;
+        }
+    };
+    let _op = match request.admit("index-project").await {
         Ok(op) => op,
         Err(refusal) => {
             let _ = tx.send(done(refusal.response()));
