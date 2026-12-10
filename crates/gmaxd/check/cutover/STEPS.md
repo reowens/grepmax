@@ -14,10 +14,13 @@ ROOT=<a registered project root>
 Build the release binary at the commit being cut over and install it at a path no build overwrites. Nothing reads it until the key is set:
 
 ```bash
+set -o pipefail
 cd $G/crates/gmaxd && cargo build --release
 B=~/.local/lib/gmaxd/gmaxd-$(git -C $G rev-parse --short HEAD)
 install -D -m 0755 $G/crates/gmaxd/target/release/gmaxd $B   # or $CARGO_TARGET_DIR/release/gmaxd
 ```
+
+The build needs a Rust toolchain new enough for the pinned lancedb; an older `cargo` on `PATH` fails, and a failed build leaves the previous binary in `target/`. Never pipe the build through `tail` without `pipefail`. Before the flip, check that the installed binary carries a log line or usage string only the intended build has: `strings $B | grep -q "<that string>"`.
 
 ## 2. Before the flip: 3 checks, all must pass
 
@@ -123,8 +126,29 @@ readlink /proc/$(systemctl --user show gmax.service -p MainPID --value)/exe   # 
 
 The rehearsal (`~/.local/state/gmax-handover/r6-3q/rehearse.sh`, `unit.sh`) flipped Node to gmaxd to Node on 1 scratch home, by hand-started daemons and under a transient unit with this unit's properties: `status`, 2 searches, MCP `semantic_search` and `project-stats` answered byte for byte the same on each side, Node's MetaCache entries were unchanged, nothing was re-embedded at either start, and `systemctl stop` left only `daemon.lock`.
 
+## 7. Swapping one gmaxd build for another
+
+Install the new binary as in section 1, check its unique string, point the key at it and restart; roll back by pointing the key at the previous binary, which stays installed. A script that does both checks `ActiveState=active`, `NRestarts` unchanged and `readlink /proc/<MainPID>/exe` equal to the new path after 15 s, and otherwise sets the key back and restarts. Every restart starts the memory warm-up again, so record its time beside the measurement in section 5.
+
+## 8. A manual store write
+
+`gmaxd maint --fts-refresh` and `--cleanup` need the exclusive store lease, which the running daemon's watchers share. Stop the unit and hold the stop with a runtime mask, because any client that finds no daemon starts the unit again within seconds, and `~/.gmax/autostart-disabled` would also refuse the store write:
+
+```bash
+systemctl --user stop gmax.service
+systemctl --user mask --runtime gmax.service
+# the writes; for the refresh, 1 batch per call at the current version:
+V=$($B maint --store ~/.gmax/lancedb --coverage | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+$B maint --store ~/.gmax/lancedb --fts-refresh --expected-version $V
+systemctl --user unmask --runtime gmax.service
+systemctl --user start gmax.service
+```
+
+Put the unmask and start in an `EXIT` trap so a failed step never leaves the unit masked. `gmaxd` refreshes the full-text index itself once 5,000 rows are outside it; a manual refresh is for a tail that cannot wait for the daemon's 10-minute check.
+
 ## What gmaxd does not do yet
 
+- Bounded deleted-row maintenance (`startBoundedCleanupLoop`) is not ported; version cleanup and the full-text refresh are.
 - The in-place embedding migration is ported from `160f582e` (R6-3r) and not yet checked against Node here (check 1 above).
 - Idle shutdown, log rotation and proper-lockfile's `onCompromised` are ported under `--control 1` from `cffa3661` (R6-3s). The unit sets `GMAX_DAEMON_IDLE_TIMEOUT_MS=0`, which turns idle shutdown off on both sides.
 - A client running a grepmax older than the switch restarts the daemon into Node on a version mismatch. Under the unit the CLI only prints the restart command, so this does not apply on the P3.

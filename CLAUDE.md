@@ -375,8 +375,12 @@ write gate, returns `exists` when an index already covers `content`, requires di
 makes a single `createIndex(..., { replace: false })` attempt; it never replaces or drops an index.
 The daemon refuses it while paused, while a bulk index operation runs, or while any project is
 `pending`; version cleanup and bounded maintenance defer while it runs. Rows written after the build
-stay searchable through FTS's unindexed-row scan (`fastSearch` off), so no later rebuild is needed.
-It does not lift containment: compaction and automatic index builds stay disabled.
+stay searchable through FTS's unindexed-row scan (`fastSearch` off), so they are never missed, but
+every search reads and tokenizes all of them: full-text time grows with the unindexed tail, and a
+large re-embed can leave most of the table outside the index. Node's daemon never refreshes the
+index; `gmax fts-refresh --run` appends 1 bounded segment per call under the exclusive store lease,
+and `gmaxd` runs the same refresh itself (§ The Rust daemon). It does not lift containment:
+compaction, segment merges and automatic index builds stay disabled.
 
 #### Abandoned `.tmp*` files
 
@@ -427,6 +431,48 @@ ones are reported as `INFO  Offline projects` and kept. The daemon already did t
 `mountDepth` in `MOUNT_CONTAINERS` deliberately errs high on ambiguous platforms, because a wrong
 `unavailable` only declines to auto-remove a dead project, while a wrong `missing` silently
 deregisters a live one.
+
+---
+
+## The Rust daemon (`gmaxd`)
+
+`crates/gmaxd` is a Rust port of the daemon: the same socket, IPC commands, registry, MetaCache
+and LanceDB store, so either side can serve a home and hand it to the other. It is opt-in per home:
+`config.json`'s `"gmaxd"` key names an absolute path to the binary, and the foreground
+`gmax watch --daemon` reads it and replaces itself with `gmaxd serve --control 1` through
+`process.execve` (`src/lib/utils/rust-daemon.ts`), keeping the PID, cgroup, environment and unit.
+A path that is not absolute or not executable, a missing ONNX Runtime or a Node without
+`process.execve` refuses with exit 2 and starts no daemon. Removing the key and restarting goes
+back to Node's daemon on the same store. Swapping one `gmaxd` build for another is the same key
+pointed at the new binary and a restart. The cutover procedure, checks and rollback are
+`crates/gmaxd/check/cutover/STEPS.md`.
+
+**Maintenance it runs** (`crates/gmaxd/src/daemon/maintenance/`): every 60 s it asks version
+cleanup (Node's loop: every 1 min, or 5 min once no eligible versions remain, with Node's failure
+backoff), then the full-text refresh. Bounded deleted-row maintenance is not ported.
+
+**The full-text refresh**, which Node's daemon lacks (`maintenance/fts.rs`): every 10 min it reads
+how many rows sit outside `content_idx`. At 5,000 or more it runs the exclusive `fts-refresh`
+operation: watchers are held as for a version cleanup, reads keep answering through the
+coordinator's read window, and `gmaxd maint --fts-refresh` runs 1 bounded batch per child process
+(the refresh's 1 GiB RSS admission is the child's own, not the daemon's) until no row is left or
+16 batches ran; then the served store reopens on the new segments. Each batch adds 1 segment and
+the refresh refuses at 256, so the loop stops itself at 240 and logs once; it also stops on an
+attempt left `uncertain`, which a person inspects and acknowledges with
+`gmaxd maint --store <dir> --fts-refresh --expected-version <n>
+--acknowledge-uncertain <attempt>`. A store with no full-text index is
+skipped. `GMAX_FTS_REFRESH_MIN_ROWS` and `GMAX_FTS_REFRESH_INTERVAL_MS` override the threshold and
+interval.
+
+**A manual store write under a unit** (`gmaxd maint --fts-refresh`, `--cleanup`) needs the
+exclusive store lease, so the daemon has to be stopped. A stopped unit does not stay stopped: any
+client that finds no daemon starts the unit again (`src/lib/utils/service-startup.ts`), and the
+autostart markers that would prevent it also refuse store writes. Hold the stop with
+`systemctl --user mask --runtime <unit>` after stopping it, and unmask before starting it again.
+
+**Stopping:** a watcher's stop flag ends its subscribe mid-crawl (`walk/watch/native.rs`), so
+SIGTERM during a large subscribe exits promptly; a running refresh batch is waited for during the
+shutdown drain (at most 30 s), never killed.
 
 ---
 
