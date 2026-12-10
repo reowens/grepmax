@@ -42,6 +42,11 @@ pub trait MetaStore {
     fn delete_prefix(&mut self, prefix: &str);
     /// `getKeysWithPrefix(prefix)`, in key order.
     fn keys_with_prefix(&self, prefix: &str) -> Vec<String>;
+    /// The LMDB cache behind this store, for what Node runs only when
+    /// `metaCache instanceof MetaCache` (the Markdown status refresh).
+    fn lmdb(&self) -> Option<&crate::meta::MetaCache> {
+        None
+    }
 }
 
 /// `isMarkdownFile`: `.md` or `.mdx`, any case.

@@ -12,10 +12,6 @@
 //! - Files go through the worker 1 at a time in walk order, after the walk
 //!   (Node walks and embeds `WORKER_THREADS` files at once). Flush points are
 //!   the same as Node's with `GMAX_WORKER_THREADS=1`.
-//! - `refreshMarkdownDocStatus` runs in Node only for an LMDB `MetaCache`
-//!   (`mc instanceof MetaCache`); it is not ported. On a cache built from empty,
-//!   by this port or by Node, it finds nothing to refresh: every markdown
-//!   entry written with rows carries `docStatusRefresh: "indexed"`.
 //! - Each file's worker step runs under `catch_unwind`, as the queue runs
 //!   each file's step: a panic fails that file as Node's throw does. The
 //!   flushes and MetaCache writes are outside it, so a failed cache write
@@ -27,6 +23,7 @@
 use super::coherence::{CURRENT_META_HASH_VERSION, Reconciliation, is_file_cached, reconcile_meta_entry};
 use super::meta_port::{MetaEntry, MetaStore};
 use super::worker::{Worker, WorkerError};
+use crate::markdown::refresh::refresh_markdown_doc_status;
 use crate::walk::node_path::{join, resolve};
 use crate::walk::policy::{FileStatus, ProjectFilePolicy};
 use crate::walk::walker::{WalkState, is_path_protected, walk};
@@ -393,6 +390,23 @@ pub async fn initial_sync(
     let project_keys = meta.keys_with_prefix(&root_prefix);
     eprintln!("[index] Cached files: {}", project_keys.len());
     let vector_paths = distinct_paths_for_prefix(db, &root_prefix).await?;
+    let mut state = WalkState::default();
+    // `mc instanceof MetaCache && !reset`; there is no abort signal here.
+    if !options.reset
+        && let Some(lmdb) = meta.lmdb()
+        && let Err(e) = refresh_markdown_doc_status(
+            &policy,
+            lmdb,
+            db,
+            &project_keys,
+            &|p| vector_paths.contains(p),
+            &mut state,
+            &|| false,
+        )
+        .await
+    {
+        state.errors.push((resolved_root.clone(), format!("{e:#}")));
+    }
     let mut reprocess: HashSet<String> = HashSet::new();
     let mut must_rewrite: HashSet<String> = HashSet::new();
     let mut stamped = 0usize;
@@ -433,7 +447,7 @@ pub async fn initial_sync(
         db,
         meta,
         policy,
-        state: WalkState::default(),
+        state,
         batch: Vec::new(),
         pending_meta: IndexMap::new(),
         pending_deletes: IndexSet::new(),

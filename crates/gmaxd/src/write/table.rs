@@ -290,7 +290,7 @@ impl WriteTable {
         Ok(table)
     }
 
-    async fn open_existing(&self) -> Result<Option<Table>> {
+    pub(crate) async fn open_existing(&self) -> Result<Option<Table>> {
         match self.db.open_table(TABLE_NAME).execute().await {
             Ok(t) => Ok(Some(t)),
             Err(e) if is_missing_table(&e) => Ok(None),

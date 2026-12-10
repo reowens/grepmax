@@ -62,6 +62,10 @@ pub fn from_port(p: &port::MetaEntry) -> MetaEntry {
 }
 
 impl MetaStore for MetaCache {
+    fn lmdb(&self) -> Option<&MetaCache> {
+        Some(self)
+    }
+
     fn get(&self, path: &str) -> Option<port::MetaEntry> {
         match MetaCache::get(self, path) {
             Ok(e) => e.as_ref().map(to_port),
