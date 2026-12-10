@@ -62,6 +62,11 @@ impl Store {
         Self::open_on(dir, session).await
     }
 
+    /// `cacheSizeBytes()`: what the Lance session's caches hold.
+    pub fn cache_size_bytes(&self) -> u64 {
+        self.session.size_bytes()
+    }
+
     /// Opens the store again at its newest version, on this store's session.
     pub async fn reopen(&self, dir: &str) -> Result<Self> {
         Self::open_on(dir, self.session.clone()).await

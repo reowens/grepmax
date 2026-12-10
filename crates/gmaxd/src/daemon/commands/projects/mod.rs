@@ -4,14 +4,18 @@
 //! (`projectStats`), on the shared [`crate::daemon::projects::Projects`]
 //! and the operation coordinator in `indexing::ops`.
 
+pub mod host;
+pub mod service;
 pub mod startup;
 
 use crate::daemon::{Cmd, Reply};
 use futures::future::BoxFuture;
 
-pub fn handle<'a>(_server: &'a crate::Server, name: &'a str, _cmd: &'a Cmd) -> BoxFuture<'a, Option<Reply>> {
+pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> BoxFuture<'a, Option<Reply>> {
     Box::pin(async move {
         match name {
+            "status" => Some(Reply::Line(service::status(server))),
+            "pause" => Some(Reply::Line(service::pause(server, cmd))),
             _ => None,
         }
     })

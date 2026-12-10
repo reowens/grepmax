@@ -77,6 +77,8 @@ pub struct Projects {
     /// Roots watched for the daemon's whole life (`serve --watch --root`),
     /// wanted whatever the leases say.
     for_life: Mutex<std::collections::HashSet<String>>,
+    /// The daemon is paused (`pausedReason !== null`): nothing is watched.
+    paused: AtomicBool,
 }
 
 impl Projects {
@@ -91,6 +93,7 @@ impl Projects {
             leases,
             ops: Mutex::new(()),
             for_life: Mutex::new(Default::default()),
+            paused: AtomicBool::new(false),
         }
     }
 
@@ -263,9 +266,15 @@ impl Projects {
         self.watch(root)
     }
 
-    /// `Daemon.watchProject`: watched only while something wants it.
+    /// `pauseWork`: from now on a lease is taken but nothing is watched.
+    pub fn set_paused(&self) {
+        self.paused.store(true, Ordering::SeqCst);
+    }
+
+    /// `Daemon.watchProject`: watched only while something wants it and the
+    /// daemon is not paused.
     pub fn watch_if_wanted(&self, root: &str) -> Result<()> {
-        if !self.should_watch(root) {
+        if self.paused.load(Ordering::SeqCst) || !self.should_watch(root) {
             return Ok(());
         }
         ProjectGeneration::embedder(self.config.home.clone()).refuse_stale_watch(root)?;
@@ -275,7 +284,7 @@ impl Projects {
     /// `requestWatch`: take or renew the lease, then watch the root.
     pub fn request_watch(&self, root: &str, lease: &LeaseRequest) -> Result<()> {
         self.leases.lock().unwrap_or_else(|e| e.into_inner()).acquire(root, lease);
-        if self.is_watched(root) {
+        if self.paused.load(Ordering::SeqCst) || self.is_watched(root) {
             return Ok(());
         }
         self.watch_if_wanted(root)
