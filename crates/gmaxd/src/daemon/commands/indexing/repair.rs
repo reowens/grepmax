@@ -152,7 +152,8 @@ impl From<anyhow::Error> for Failed {
 }
 
 async fn run(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags) -> Value {
-    if ctx.slot.get().is_none() {
+    // A paused daemon has no resources (`pauseWork` drops them).
+    if ctx.slot.get().is_none() || ops::paused_reason().is_some() {
         return json!({"ok": false, "error": "daemon resources not ready"});
     }
     let target = match admit("repair").and_then(|()| target_generation(&ctx.home)) {
