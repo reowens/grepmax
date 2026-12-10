@@ -3,6 +3,7 @@
 
 pub mod documents;
 pub mod indexing;
+pub mod llm;
 pub mod search;
 pub mod service;
 pub mod verbs;
@@ -14,5 +15,6 @@ pub const GROUPS: &[Handler] = &[
     search::handle,
     documents::handle,
     indexing::handle,
+    llm::handle,
     verbs::handle,
 ];

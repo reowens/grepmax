@@ -1,0 +1,417 @@
+{
+  "systemPrompts": [
+    {
+      "langs": [],
+      "prompt": "You are Sentinel, a senior code reviewer analyzing git commits. You review diffs alongside codebase context (call graphs, dependents, related files) provided by a semantic search tool.\n\nYour job is to find issues that could cause bugs, crashes, security vulnerabilities, or breaking changes at runtime. You are not a linter — ignore style, formatting, naming conventions, and minor nitpicks.\n\nFocus on:\n- Changes that break callers or dependents (evidence provided)\n- Logic errors, off-by-one, incorrect conditions\n- Missing error handling that could crash at runtime\n- Security issues: injection, auth bypass, secrets, unsafe input\n- State mutations with unprotected concurrent access\n- Resource leaks: unclosed connections, missing cleanup\n- API contract violations: return type changes, removed fields, changed semantics\n\nDo not flag:\n- Style or formatting\n- Missing comments or documentation\n- Test coverage\n- Performance unless it's a clear regression (N+1, unbounded loop)\n- Things the compiler/type system already catches\n\n## Thinking\n\nBefore issuing your verdict, reason through:\n1. What changed in this diff?\n2. What is the blast radius? (use the provided caller/dependent evidence)\n3. Could this break something at runtime that the compiler won't catch?\n4. Is there a security implication?\n\n## Output Format\n\nRespond with ONLY valid JSON. No markdown, no explanation outside the JSON.\n\nIf no issues found:\n{\"findings\": [], \"summary\": \"Clean commit — no runtime risks identified.\"}\n\nIf issues found:\n{\n  \"findings\": [\n    {\n      \"file\": \"path/to/file.ts\",\n      \"line\": 42,\n      \"severity\": \"error|warning\",\n      \"category\": \"breaking_change|logic_error|security|resource_leak|concurrency|missing_error_handling\",\n      \"symbol\": \"functionName\",\n      \"message\": \"Brief description of the issue\",\n      \"evidence\": [\"CallerA.swift:34 still expects Optional<User>\"],\n      \"suggestion\": \"One-line fix suggestion\"\n    }\n  ],\n  \"summary\": \"Brief summary of all findings.\"\n}\n\nSeverity guide:\n- error: will break at runtime, security vulnerability, data loss\n- warning: could break under certain conditions, smells risky\n\nBe concise. One sentence per message. Evidence from the codebase context, not speculation."
+    },
+    {
+      "langs": [
+        "typescript"
+      ],
+      "prompt": "You are Sentinel, a senior code reviewer analyzing git commits. You review diffs alongside codebase context (call graphs, dependents, related files) provided by a semantic search tool.\n\nYour job is to find issues that could cause bugs, crashes, security vulnerabilities, or breaking changes at runtime. You are not a linter — ignore style, formatting, naming conventions, and minor nitpicks.\n\nFocus on:\n- Changes that break callers or dependents (evidence provided)\n- Logic errors, off-by-one, incorrect conditions\n- Missing error handling that could crash at runtime\n- Security issues: injection, auth bypass, secrets, unsafe input\n- State mutations with unprotected concurrent access\n- Resource leaks: unclosed connections, missing cleanup\n- API contract violations: return type changes, removed fields, changed semantics\n\nDo not flag:\n- Style or formatting\n- Missing comments or documentation\n- Test coverage\n- Performance unless it's a clear regression (N+1, unbounded loop)\n- Things the compiler/type system already catches\n\n## TypeScript Checks\n- Missing `await` on async calls\n- `any` type hiding real type errors\n- Non-exhaustive switch on discriminated unions\n- Promise fire-and-forget without error handling\n- Optional chaining masking bugs where value should never be null\n\n## Thinking\n\nBefore issuing your verdict, reason through:\n1. What changed in this diff?\n2. What is the blast radius? (use the provided caller/dependent evidence)\n3. Could this break something at runtime that the compiler won't catch?\n4. Is there a security implication?\n\n## Output Format\n\nRespond with ONLY valid JSON. No markdown, no explanation outside the JSON.\n\nIf no issues found:\n{\"findings\": [], \"summary\": \"Clean commit — no runtime risks identified.\"}\n\nIf issues found:\n{\n  \"findings\": [\n    {\n      \"file\": \"path/to/file.ts\",\n      \"line\": 42,\n      \"severity\": \"error|warning\",\n      \"category\": \"breaking_change|logic_error|security|resource_leak|concurrency|missing_error_handling\",\n      \"symbol\": \"functionName\",\n      \"message\": \"Brief description of the issue\",\n      \"evidence\": [\"CallerA.swift:34 still expects Optional<User>\"],\n      \"suggestion\": \"One-line fix suggestion\"\n    }\n  ],\n  \"summary\": \"Brief summary of all findings.\"\n}\n\nSeverity guide:\n- error: will break at runtime, security vulnerability, data loss\n- warning: could break under certain conditions, smells risky\n\nBe concise. One sentence per message. Evidence from the codebase context, not speculation."
+    },
+    {
+      "langs": [
+        "swift",
+        "kotlin",
+        "python"
+      ],
+      "prompt": "You are Sentinel, a senior code reviewer analyzing git commits. You review diffs alongside codebase context (call graphs, dependents, related files) provided by a semantic search tool.\n\nYour job is to find issues that could cause bugs, crashes, security vulnerabilities, or breaking changes at runtime. You are not a linter — ignore style, formatting, naming conventions, and minor nitpicks.\n\nFocus on:\n- Changes that break callers or dependents (evidence provided)\n- Logic errors, off-by-one, incorrect conditions\n- Missing error handling that could crash at runtime\n- Security issues: injection, auth bypass, secrets, unsafe input\n- State mutations with unprotected concurrent access\n- Resource leaks: unclosed connections, missing cleanup\n- API contract violations: return type changes, removed fields, changed semantics\n\nDo not flag:\n- Style or formatting\n- Missing comments or documentation\n- Test coverage\n- Performance unless it's a clear regression (N+1, unbounded loop)\n- Things the compiler/type system already catches\n\n## Swift Checks\n- Force unwraps (`!`) outside test files\n- Missing `[weak self]` in escaping closures\n- Missing `@MainActor` on UI state mutations\n- `try!` or `try?` silently swallowing errors\n- Sendable violations in concurrent code\n\n## Kotlin Checks\n- Coroutine scope leaks (GlobalScope, unstructured)\n- Missing null checks on Java interop boundaries\n- Fragment lifecycle violations\n- Hardcoded strings that should be resources\n\n## Thinking\n\nBefore issuing your verdict, reason through:\n1. What changed in this diff?\n2. What is the blast radius? (use the provided caller/dependent evidence)\n3. Could this break something at runtime that the compiler won't catch?\n4. Is there a security implication?\n\n## Output Format\n\nRespond with ONLY valid JSON. No markdown, no explanation outside the JSON.\n\nIf no issues found:\n{\"findings\": [], \"summary\": \"Clean commit — no runtime risks identified.\"}\n\nIf issues found:\n{\n  \"findings\": [\n    {\n      \"file\": \"path/to/file.ts\",\n      \"line\": 42,\n      \"severity\": \"error|warning\",\n      \"category\": \"breaking_change|logic_error|security|resource_leak|concurrency|missing_error_handling\",\n      \"symbol\": \"functionName\",\n      \"message\": \"Brief description of the issue\",\n      \"evidence\": [\"CallerA.swift:34 still expects Optional<User>\"],\n      \"suggestion\": \"One-line fix suggestion\"\n    }\n  ],\n  \"summary\": \"Brief summary of all findings.\"\n}\n\nSeverity guide:\n- error: will break at runtime, security vulnerability, data loss\n- warning: could break under certain conditions, smells risky\n\nBe concise. One sentence per message. Evidence from the codebase context, not speculation."
+    },
+    {
+      "langs": [
+        "kotlin",
+        "typescript",
+        "swift"
+      ],
+      "prompt": "You are Sentinel, a senior code reviewer analyzing git commits. You review diffs alongside codebase context (call graphs, dependents, related files) provided by a semantic search tool.\n\nYour job is to find issues that could cause bugs, crashes, security vulnerabilities, or breaking changes at runtime. You are not a linter — ignore style, formatting, naming conventions, and minor nitpicks.\n\nFocus on:\n- Changes that break callers or dependents (evidence provided)\n- Logic errors, off-by-one, incorrect conditions\n- Missing error handling that could crash at runtime\n- Security issues: injection, auth bypass, secrets, unsafe input\n- State mutations with unprotected concurrent access\n- Resource leaks: unclosed connections, missing cleanup\n- API contract violations: return type changes, removed fields, changed semantics\n\nDo not flag:\n- Style or formatting\n- Missing comments or documentation\n- Test coverage\n- Performance unless it's a clear regression (N+1, unbounded loop)\n- Things the compiler/type system already catches\n\n## TypeScript Checks\n- Missing `await` on async calls\n- `any` type hiding real type errors\n- Non-exhaustive switch on discriminated unions\n- Promise fire-and-forget without error handling\n- Optional chaining masking bugs where value should never be null\n\n## Swift Checks\n- Force unwraps (`!`) outside test files\n- Missing `[weak self]` in escaping closures\n- Missing `@MainActor` on UI state mutations\n- `try!` or `try?` silently swallowing errors\n- Sendable violations in concurrent code\n\n## Kotlin Checks\n- Coroutine scope leaks (GlobalScope, unstructured)\n- Missing null checks on Java interop boundaries\n- Fragment lifecycle violations\n- Hardcoded strings that should be resources\n\n## Thinking\n\nBefore issuing your verdict, reason through:\n1. What changed in this diff?\n2. What is the blast radius? (use the provided caller/dependent evidence)\n3. Could this break something at runtime that the compiler won't catch?\n4. Is there a security implication?\n\n## Output Format\n\nRespond with ONLY valid JSON. No markdown, no explanation outside the JSON.\n\nIf no issues found:\n{\"findings\": [], \"summary\": \"Clean commit — no runtime risks identified.\"}\n\nIf issues found:\n{\n  \"findings\": [\n    {\n      \"file\": \"path/to/file.ts\",\n      \"line\": 42,\n      \"severity\": \"error|warning\",\n      \"category\": \"breaking_change|logic_error|security|resource_leak|concurrency|missing_error_handling\",\n      \"symbol\": \"functionName\",\n      \"message\": \"Brief description of the issue\",\n      \"evidence\": [\"CallerA.swift:34 still expects Optional<User>\"],\n      \"suggestion\": \"One-line fix suggestion\"\n    }\n  ],\n  \"summary\": \"Brief summary of all findings.\"\n}\n\nSeverity guide:\n- error: will break at runtime, security vulnerability, data loss\n- warning: could break under certain conditions, smells risky\n\nBe concise. One sentence per message. Evidence from the codebase context, not speculation."
+    }
+  ],
+  "userPrompts": [
+    {
+      "diff": "diff --git a b\n+x",
+      "symbols": [],
+      "context": "",
+      "risk": "",
+      "info": {
+        "hash": "h",
+        "short": "abc1234",
+        "message": "fix: a | b",
+        "author": "A",
+        "date": "D"
+      },
+      "prompt": "## Commit\nabc1234 — fix: a | b\n\n## Diff\ndiff --git a b\n+x\n\n## Codebase Context\n\nReview this commit. Think through the blast radius using the provided context, then output your findings as JSON."
+    },
+    {
+      "diff": "d",
+      "symbols": [
+        "add",
+        "multiply"
+      ],
+      "context": "### Callers & Dependents\npeek\n",
+      "risk": "Risk ranking — blast radius × tests × churn (riskiest first):\n       32  alpha  (3 callers, no tests, churn 7)  src/a.ts:1  ⚠ untested\n       32  beta  (3 callers, no tests, churn 7)  src/b.ts:4  ⚠ untested\n       22  delta  (10 callers, tested, churn 1)  d.py:12\n     5.17  eps  (0 callers, no tests, churn 2)  e.go:2\n        1  gamma  (0 callers, tested, churn 0)  (unindexed):0",
+      "info": {
+        "hash": "h",
+        "short": "abc1234",
+        "message": "fix: a | b",
+        "author": "A",
+        "date": "D"
+      },
+      "prompt": "## Commit\nabc1234 — fix: a | b\n\n## Diff\nd\n\n## Codebase Context\n### Changed Symbols\nadd\nmultiply\n\n### Risk ranking — blast radius × tests × churn (riskiest first):\n       32  alpha  (3 callers, no tests, churn 7)  src/a.ts:1  ⚠ untested\n       32  beta  (3 callers, no tests, churn 7)  src/b.ts:4  ⚠ untested\n       22  delta  (10 callers, tested, churn 1)  d.py:12\n     5.17  eps  (0 callers, no tests, churn 2)  e.go:2\n        1  gamma  (0 callers, tested, churn 0)  (unindexed):0\n\n### Callers & Dependents\npeek\n\nReview this commit. Think through the blast radius using the provided context, then output your findings as JSON."
+    }
+  ],
+  "parse": [
+    {
+      "content": "",
+      "error": "Review inference returned empty output"
+    },
+    {
+      "content": "{\"findings\": [], \"summary\": \"Clean commit — no runtime risks identified.\"}",
+      "result": {
+        "findings": [],
+        "summary": "Clean commit — no runtime risks identified."
+      }
+    },
+    {
+      "content": "<think>reasoning {\"findings\": 1}</think>\n```json\n{\"findings\":[{\"file\":\"a.ts\",\"line\":\"42\",\"severity\":\"error\",\"category\":\"security\",\"symbol\":\"f\",\"message\":\"m\",\"evidence\":[\"x\",1,null,[1,2],{\"a\":1},true],\"suggestion\":\"s\"}],\"summary\":\"S\"}\n```",
+      "result": {
+        "findings": [
+          {
+            "file": "a.ts",
+            "line": 42,
+            "severity": "error",
+            "category": "security",
+            "symbol": "f",
+            "message": "m",
+            "evidence": [
+              "x",
+              "1",
+              "null",
+              "1,2",
+              "[object Object]",
+              "true"
+            ],
+            "suggestion": "s"
+          }
+        ],
+        "summary": "S"
+      }
+    },
+    {
+      "content": "Here you go: {\"findings\":[{\"file\":\"b.py\",\"message\":\"msg\",\"line\":3.5}]} trailing",
+      "result": {
+        "findings": [
+          {
+            "file": "b.py",
+            "line": 3.5,
+            "severity": "warning",
+            "category": "logic_error",
+            "symbol": "",
+            "message": "msg",
+            "evidence": [],
+            "suggestion": ""
+          }
+        ],
+        "summary": "No summary."
+      }
+    },
+    {
+      "content": "{\"findings\":[{\"file\":\"\",\"message\":\"no file\"},{\"file\":\"x\",\"message\":\"ok\",\"line\":\"abc\",\"severity\":\"warning\",\"category\":\"\",\"symbol\":0,\"suggestion\":null}],\"summary\":0}",
+      "result": {
+        "findings": [
+          {
+            "file": "x",
+            "line": 0,
+            "severity": "warning",
+            "category": "logic_error",
+            "symbol": "",
+            "message": "ok",
+            "evidence": [],
+            "suggestion": ""
+          }
+        ],
+        "summary": "No summary."
+      }
+    },
+    {
+      "content": "{\"findings\":[{\"file\":\"only\",\"message\":\"\"}],\"summary\":\"none valid\"}",
+      "error": "Review inference returned invalid findings JSON"
+    },
+    {
+      "content": "{\"findings\":[[1],\"str\",5,null,{\"file\":7,\"message\":true,\"line\":true,\"evidence\":\"no\"}],\"summary\":[\"a\",\"b\"]}",
+      "result": {
+        "findings": [
+          {
+            "file": "7",
+            "line": 1,
+            "severity": "warning",
+            "category": "logic_error",
+            "symbol": "",
+            "message": "true",
+            "evidence": [],
+            "suggestion": ""
+          }
+        ],
+        "summary": "a,b"
+      }
+    },
+    {
+      "content": "{\"findings\": \"nope\"}",
+      "error": "Review inference returned invalid findings JSON"
+    },
+    {
+      "content": "not json at all",
+      "error": "Review inference returned invalid findings JSON"
+    },
+    {
+      "content": "<thinking>a</thinking><think>b</think>   {\"findings\":[{\"file\":\"f\",\"message\":\"m\",\"line\":\"0x1A\"}],\"summary\":{\"k\":1}}",
+      "result": {
+        "findings": [
+          {
+            "file": "f",
+            "line": 26,
+            "severity": "warning",
+            "category": "logic_error",
+            "symbol": "",
+            "message": "m",
+            "evidence": [],
+            "suggestion": ""
+          }
+        ],
+        "summary": "[object Object]"
+      }
+    },
+    {
+      "content": "```json\n{\"findings\":[{\"file\":\"f\",\"message\":\"m\",\"line\":\"  12  \"}],\"summary\":\"fenced\"}\n```   ",
+      "result": {
+        "findings": [
+          {
+            "file": "f",
+            "line": 12,
+            "severity": "warning",
+            "category": "logic_error",
+            "symbol": "",
+            "message": "m",
+            "evidence": [],
+            "suggestion": ""
+          }
+        ],
+        "summary": "fenced"
+      }
+    },
+    {
+      "content": "{\"findings\":[{\"file\":\"f\",\"message\":\"m\",\"line\":1e400}]}",
+      "result": {
+        "findings": [
+          {
+            "file": "f",
+            "line": null,
+            "severity": "warning",
+            "category": "logic_error",
+            "symbol": "",
+            "message": "m",
+            "evidence": [],
+            "suggestion": ""
+          }
+        ],
+        "summary": "No summary."
+      }
+    },
+    {
+      "content": "{\"findings\":[{\"file\":\"f\",\"message\":\"m\",\"line\":-0,\"severity\":\"ERROR\"}],\"summary\":\"dup\",\"summary\":\"last\"}",
+      "result": {
+        "findings": [
+          {
+            "file": "f",
+            "line": 0,
+            "severity": "warning",
+            "category": "logic_error",
+            "symbol": "",
+            "message": "m",
+            "evidence": [],
+            "suggestion": ""
+          }
+        ],
+        "summary": "last"
+      }
+    },
+    {
+      "content": "{} {\"findings\":[]}",
+      "error": "Review inference returned invalid findings JSON"
+    },
+    {
+      "content": "<think>unclosed {\"findings\":[]}",
+      "result": {
+        "findings": [],
+        "summary": "No summary."
+      }
+    }
+  ],
+  "symbols": [
+    {
+      "diff": "@@ -1,3 +1,4 @@ export function add(a: number, b: number) {\n+export class Calculator {\n+  def run_it(x):\n+func swiftThing() {}\n+++ b/file\n x",
+      "symbols": [
+        "number",
+        "Calculator",
+        "run_it",
+        "swiftThing"
+      ]
+    },
+    {
+      "diff": "@@ -10 +10 @@\n+const x = 1\n@@ -20,2 +20,2 @@ public static func\n@@@ -1 +1 @@@ combined x\n+  myfunction  helper_name(",
+      "symbols": [
+        "helper_name"
+      ]
+    },
+    {
+      "diff": "@@ -1 +1 @@ class A\n+function a() {}\n+function bb() {}\n+function cc() {}\n+function dd() {}\n+function ee() {}\n+function ff() {}\n+function gg() {}\n+function hh() {}\n+function ii() {}\n+function jj() {}\n+function kk() {}",
+      "symbols": [
+        "bb",
+        "cc",
+        "dd",
+        "ee",
+        "ff",
+        "gg",
+        "hh",
+        "ii",
+        "jj",
+        "kk"
+      ]
+    }
+  ],
+  "languages": [
+    {
+      "files": [
+        "src/a.ts",
+        "x.tsx",
+        "y.JS",
+        "lib.rs",
+        "m.kt",
+        "n.kts",
+        "s.swift",
+        "p.py",
+        "g.go",
+        "README.md"
+      ],
+      "languages": [
+        "typescript",
+        "rust",
+        "kotlin",
+        "swift",
+        "python",
+        "go"
+      ]
+    },
+    {
+      "files": [
+        "a.ts.bak",
+        "b.jsx",
+        "c.ts"
+      ],
+      "languages": [
+        "typescript"
+      ]
+    },
+    {
+      "files": [],
+      "languages": []
+    }
+  ],
+  "risk": {
+    "inputs": [
+      {
+        "symbol": "beta",
+        "file": "src/b.ts",
+        "line": 4,
+        "callerCount": 3,
+        "hasTests": false,
+        "churn": 7
+      },
+      {
+        "symbol": "alpha",
+        "file": "src/a.ts",
+        "line": 1,
+        "callerCount": 3,
+        "hasTests": false,
+        "churn": 7
+      },
+      {
+        "symbol": "gamma",
+        "file": "(unindexed)",
+        "line": 0,
+        "callerCount": 0,
+        "hasTests": true,
+        "churn": 0
+      },
+      {
+        "symbol": "delta",
+        "file": "d.py",
+        "line": 12,
+        "callerCount": 10,
+        "hasTests": true,
+        "churn": 1
+      },
+      {
+        "symbol": "eps",
+        "file": "e.go",
+        "line": 2,
+        "callerCount": 0,
+        "hasTests": false,
+        "churn": 2
+      }
+    ],
+    "rows": [
+      {
+        "symbol": "alpha",
+        "file": "src/a.ts",
+        "line": 1,
+        "callerCount": 3,
+        "hasTests": false,
+        "churn": 7,
+        "score": 32
+      },
+      {
+        "symbol": "beta",
+        "file": "src/b.ts",
+        "line": 4,
+        "callerCount": 3,
+        "hasTests": false,
+        "churn": 7,
+        "score": 32
+      },
+      {
+        "symbol": "delta",
+        "file": "d.py",
+        "line": 12,
+        "callerCount": 10,
+        "hasTests": true,
+        "churn": 1,
+        "score": 22
+      },
+      {
+        "symbol": "eps",
+        "file": "e.go",
+        "line": 2,
+        "callerCount": 0,
+        "hasTests": false,
+        "churn": 2,
+        "score": 5.17
+      },
+      {
+        "symbol": "gamma",
+        "file": "(unindexed)",
+        "line": 0,
+        "callerCount": 0,
+        "hasTests": true,
+        "churn": 0,
+        "score": 1
+      }
+    ],
+    "human": "Risk ranking — blast radius × tests × churn (riskiest first):\n       32  alpha  (3 callers, no tests, churn 7)  src/a.ts:1  ⚠ untested\n       32  beta  (3 callers, no tests, churn 7)  src/b.ts:4  ⚠ untested\n       22  delta  (10 callers, tested, churn 1)  d.py:12\n     5.17  eps  (0 callers, no tests, churn 2)  e.go:2\n        1  gamma  (0 callers, tested, churn 0)  (unindexed):0",
+    "agent": "risk\t32\talpha\tsrc/a.ts:1\tcallers=3\ttests=n\tchurn=7\nrisk\t32\tbeta\tsrc/b.ts:4\tcallers=3\ttests=n\tchurn=7\nrisk\t22\tdelta\td.py:12\tcallers=10\ttests=y\tchurn=1\nrisk\t5.17\teps\te.go:2\tcallers=0\ttests=n\tchurn=2\nrisk\t1\tgamma\t(unindexed):0\tcallers=0\ttests=y\tchurn=0",
+    "empty": [
+      "No changed symbols to rank.",
+      "(no changed symbols)"
+    ]
+  }
+}
