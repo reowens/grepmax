@@ -109,7 +109,19 @@ impl Projects {
         Ok(opened)
     }
 
-    fn generation_mark(&self) -> Result<String> {
+    /// The store every watcher writes into.
+    pub fn store_dir(&self) -> &str {
+        &self.config.store_dir
+    }
+
+    /// The daemon's 1 embedder, shared by every watcher and the query encoder.
+    pub fn embedder(&self) -> Arc<Embedder> {
+        self.config.embedder.clone()
+    }
+
+    /// The mark written on each MetaCache entry: the one given at start, else
+    /// the configured generation's (an error when the embedder does not run it).
+    pub fn generation_mark(&self) -> Result<String> {
         match &self.config.generation_mark {
             Some(m) => Ok(m.clone()),
             None => crate::generation::configured_mark(&self.config.home),
