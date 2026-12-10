@@ -280,6 +280,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             }
         })
     };
+    // `startVersionCleanupLoop()` and `startBoundedCleanupLoop()` once the
+    // resources are open (a paused start opens none, so its ticks pass).
+    let maintenance = daemon::maintenance::start(daemon::commands::indexing::Ctx::of(&server));
     // Step 8b, after step 8: the projects left pending or in error.
     let step8 = daemon::pending::after_watching(daemon::commands::indexing::Ctx::of(&server), registered, step8);
     let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
@@ -381,6 +384,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     if let Some(t) = sweeping {
         let _ = t.await;
     }
+    maintenance.abort();
+    daemon::maintenance::drain(std::time::Duration::from_secs(30)).await;
     stage.mark("LLM server stop");
     daemon::commands::llm::shutdown().await;
     stage.mark("watcher quiesce");

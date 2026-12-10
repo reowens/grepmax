@@ -148,8 +148,8 @@ pub fn status(server: &crate::Server) -> Value {
     m.insert("workers".into(), json!(if paused { 0 } else { 1 }));
     m.insert("resources".into(), lock(&service.snapshot).clone().unwrap_or(Value::Null));
     m.insert("compaction".into(), lock(&service.compaction).clone().unwrap_or(Value::Null));
-    m.insert("versionCleanup".into(), Value::Null);
-    m.insert("boundedMaintenance".into(), Value::Null);
+    m.insert("versionCleanup".into(), crate::daemon::maintenance::version_status().unwrap_or(Value::Null));
+    m.insert("boundedMaintenance".into(), crate::daemon::maintenance::bounded::status().unwrap_or(Value::Null));
     m.insert("workerThreads".into(), service.workers.setting.clone());
     m.insert("cpuConfiguration".into(), if paused { Value::Null } else { service.workers.cpu.clone() });
     let embedding = json!({"generation": server.generation.to_json(), "embedMode": "cpu"});
@@ -174,6 +174,7 @@ pub fn pause(server: &crate::Server, cmd: &Map<String, Value>) -> Value {
         eprintln!("[daemon] Heavy work paused; service stays available: {reason}");
         server.projects.set_paused();
         *lock(&server.service.compaction) = None;
+        crate::daemon::maintenance::forget_version_status();
         let (projects, service, slot) = (server.projects.clone(), server.service.clone(), server.store.clone());
         tokio::spawn(async move {
             let p = projects.clone();

@@ -48,14 +48,20 @@ fn skipped(reason: &str) -> Value {
     })
 }
 
-type Cleanup = Shared<BoxFuture<'static, Result<Value, Refusal>>>;
+pub type Cleanup = Shared<BoxFuture<'static, Result<Value, Refusal>>>;
 
-/// `cleanupPromise`: the pass running, if any.
-static CLEANUP: Mutex<Option<Cleanup>> = Mutex::new(None);
+/// `cleanupPromise`: the pass running, if any, with its number.
+static CLEANUP: Mutex<Option<(u64, Cleanup)>> = Mutex::new(None);
+static PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether a pass is running (`versionCleanupActive`): no idle shutdown then.
 pub fn running() -> bool {
     CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// The pass running, to wait for at shutdown.
+pub fn current() -> Option<Cleanup> {
+    CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, run)| run.clone())
 }
 
 /// The `optimize` answer.
@@ -63,21 +69,38 @@ pub async fn optimize(ctx: Ctx) -> Value {
     if ctx.slot.get().is_none() {
         return answer(Err(Refusal::plain("daemon resources not ready")));
     }
-    answer(run_version_cleanup(ctx).await)
+    answer(run_version_cleanup(ctx, 0).await)
 }
 
-/// `runVersionCleanup(0)`: joins the pass running or starts one.
-async fn run_version_cleanup(ctx: Ctx) -> Result<Value, Refusal> {
-    let run = {
-        let mut running = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
-        running.get_or_insert_with(|| version_cleanup(ctx).boxed().shared()).clone()
-    };
-    let outcome = run.clone().await;
+/// `runVersionCleanup(watcherGraceMs)`: joins the pass running or starts one.
+pub async fn run_version_cleanup(ctx: Ctx, watcher_grace_ms: u64) -> Result<Value, Refusal> {
+    start_version_cleanup(ctx, watcher_grace_ms).await
+}
+
+/// The synchronous part of `runVersionCleanup`: a new pass stamps
+/// `lastCleanupAttempt` and clears `cleanupRetrySoon` before it is
+/// registered as `cleanupPromise`; its outcome resets or counts
+/// `cleanupFailures`, and it leaves `cleanupPromise` as it ends.
+pub fn start_version_cleanup(ctx: Ctx, watcher_grace_ms: u64) -> Cleanup {
     let mut running = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
-    if running.as_ref().is_some_and(|r| r.ptr_eq(&run)) {
-        *running = None;
+    if let Some((_, run)) = running.as_ref() {
+        return run.clone();
     }
-    outcome
+    crate::daemon::maintenance::version_attempt_started();
+    let id = PASSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let run = async move {
+        let outcome = version_cleanup(ctx, watcher_grace_ms).await;
+        crate::daemon::maintenance::version_attempt_ended(outcome.is_ok());
+        let mut running = CLEANUP.lock().unwrap_or_else(|e| e.into_inner());
+        if running.as_ref().is_some_and(|(n, _)| *n == id) {
+            *running = None;
+        }
+        outcome
+    }
+    .boxed()
+    .shared();
+    *running = Some((id, run.clone()));
+    run
 }
 
 /// `{ ok: status === "completed", compaction, error: reason ?? status }`,
@@ -107,20 +130,21 @@ fn heavy() -> Result<(), Refusal> {
     crate::daemon::pressure::assert_heavy_operation_admission("version-cleanup").map_err(|m| Refusal::plain(&m))
 }
 
-/// `performVersionCleanup(0)`.
-async fn version_cleanup(ctx: Ctx) -> Result<Value, Refusal> {
-    if ops::paused_reason().is_some() {
+/// `performVersionCleanup(watcherGraceMs)`.
+async fn version_cleanup(ctx: Ctx, watcher_grace_ms: u64) -> Result<Value, Refusal> {
+    if ops::paused_reason().is_some() || crate::daemon::pressure::stopping() || ctx.slot.get().is_none() {
         return Err(Refusal::plain("daemon resources not ready for version cleanup"));
     }
     const DEFERRED: &str = "project or full-text indexing is active; version cleanup deferred without closing reads";
     if ops::any_active(ops::MAINTENANCE_DEFERRING_OPERATIONS) {
+        crate::daemon::maintenance::version_retry_soon();
         return Ok(skipped(DEFERRED));
     }
     heavy()?;
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let gate = ops::exclusive_with_stop("version-cleanup", true, Some(cleanup_read), &stop)?;
     let mut paused_watchers = false;
-    let outcome = exclusive_pass(&ctx, &gate, &stop, &mut paused_watchers).await;
+    let outcome = exclusive_pass(&ctx, &gate, &stop, watcher_grace_ms, &mut paused_watchers).await;
     drop(gate);
     // `finally`: the watchers resume, or stay detached on a daemon paused
     // meanwhile.
@@ -146,12 +170,13 @@ async fn exclusive_pass(
     ctx: &Ctx,
     gate: &ops::Exclusive,
     stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    watcher_grace_ms: u64,
     paused_watchers: &mut bool,
 ) -> Result<Value, Refusal> {
     heavy()?;
     *paused_watchers = true;
     let projects = ctx.projects.clone();
-    tokio::task::spawn_blocking(move || projects.pause_all(0)).await.map_err(|e| Refusal::plain(&e.to_string()))?;
+    tokio::task::spawn_blocking(move || projects.pause_all(watcher_grace_ms)).await.map_err(|e| Refusal::plain(&e.to_string()))?;
     gate.enter().await?;
     heavy()?;
     let store_dir = ctx.projects.store_dir().to_string();
@@ -180,6 +205,7 @@ async fn exclusive_pass(
     if let Some(m) = compaction.as_object_mut() {
         m.shift_remove("prune");
     }
+    crate::daemon::maintenance::version_completed(&compaction);
     eprintln!("[daemon] Version cleanup completed: {compaction}");
     Ok(compaction)
 }
