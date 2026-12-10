@@ -263,6 +263,7 @@ impl WriteTable {
         let table = match self.db.open_table(TABLE_NAME).execute().await {
             Ok(t) => t,
             Err(e) if is_missing_table(&e) => {
+                eprintln!("[db] Creating table ({}d)", self.vector_dim);
                 let table = self.db.create_table(TABLE_NAME, self.seed_batch()?).execute().await?;
                 table.delete("id = 'seed'").await?;
                 return Ok(table);

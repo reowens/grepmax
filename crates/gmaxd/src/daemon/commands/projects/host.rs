@@ -260,7 +260,7 @@ fn parse_worker_threads(value: Option<&Value>, cores: f64) -> Option<f64> {
 
 /// `resolveWorkerThreads({ env, configValue, cpuBudget })` as
 /// `{ value, source }`.
-fn resolve_worker_threads(env: Option<&str>, config_value: Option<&Value>, cpu_budget: Option<f64>) -> (f64, &'static str) {
+pub fn resolve_worker_threads(env: Option<&str>, config_value: Option<&Value>, cpu_budget: Option<f64>) -> (f64, &'static str) {
     let cores = core_count() as f64;
     if let Some(n) = env.and_then(parse_int).filter(|n| *n > 0.0) {
         return (n, "env");

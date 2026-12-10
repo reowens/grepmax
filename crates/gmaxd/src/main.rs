@@ -16,10 +16,12 @@ macro_rules! eprintln {
 
 mod answer;
 mod chunk;
+mod cli;
 mod daemon;
 mod embed;
 mod encode;
 mod gate;
+mod js_json;
 mod generation;
 mod index;
 mod lease;
@@ -101,8 +103,18 @@ fn one(args: &[(String, String)], key: &str) -> Result<String> {
 }
 
 fn main() -> Result<()> {
+    let argv0 = std::env::args().next().unwrap_or_default();
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if std::path::Path::new(&argv0).file_name().is_some_and(|n| n == "gmax") {
+        std::process::exit(cli::main(argv));
+    }
     let Some(sub) = argv.first() else { bail!("{USAGE}") };
+    if sub == "gmax" {
+        std::process::exit(cli::main(argv[1..].to_vec()));
+    }
+    if sub == "hook" {
+        std::process::exit(cli::hooks::run(&argv[1..]));
+    }
     if sub == "maint" {
         return maint::main(&argv[1..]);
     }

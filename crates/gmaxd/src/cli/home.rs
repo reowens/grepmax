@@ -1,0 +1,201 @@
+//! `bin.ts`'s `selectHome`: a command aimed at a project under a secondary
+//! store's prefix runs against that store, in-process, and the working
+//! directory reads in the registered form of its project.
+
+use crate::daemon::commands::documents::contract::{candidates, within};
+use crate::walk::node_path;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+static CWD: OnceLock<String> = OnceLock::new();
+
+/// `process.cwd()`, after `alignCwdWithRegistry` may have replaced it.
+pub fn cwd() -> String {
+    CWD.get_or_init(physical_cwd).clone()
+}
+
+fn physical_cwd() -> String {
+    std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "/".into())
+}
+
+fn user_home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default())
+}
+
+/// `PATHS.globalRoot`, read after `select` has run.
+pub fn global_root() -> PathBuf {
+    crate::generation::default_home()
+}
+
+/// `PATHS.sharedRoot`.
+pub fn shared_root() -> PathBuf {
+    user_home().join(".gmax")
+}
+
+fn option_value(argv: &[String], names: &[&str]) -> Option<String> {
+    for (i, a) in argv.iter().enumerate() {
+        for n in names {
+            if a == n
+                && let Some(v) = argv.get(i + 1).filter(|v| !v.is_empty())
+            {
+                return Some(v.clone());
+            }
+            if let Some(v) = a.strip_prefix(&format!("{n}=")) {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// `commandTarget`.
+fn command_target(argv: &[String], cwd: &str) -> String {
+    let explicit = option_value(argv, &["--root", "--store"])
+        .or_else(|| if argv.first().map(String::as_str) == Some("index") { option_value(argv, &["--path", "-p"]) } else { None })
+        .or_else(|| std::env::var("GMAX_STORE").ok().filter(|v| !v.is_empty()));
+    if let Some(e) = explicit {
+        return crate::paths::resolve(cwd, &e);
+    }
+    if matches!(argv.first().map(String::as_str), Some("add" | "remove"))
+        && let Some(p) = argv[1..].iter().find(|a| !a.starts_with('-'))
+        && (p.contains('/') || Path::new(&crate::paths::resolve(cwd, p)).exists())
+    {
+        return crate::paths::resolve(cwd, p);
+    }
+    cwd.to_string()
+}
+
+struct Store {
+    prefix: String,
+    home: String,
+}
+
+fn read_stores() -> Vec<Store> {
+    let Ok(raw) = std::fs::read_to_string(shared_root().join("stores.json")) else { return vec![] };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return vec![] };
+    v.get("stores")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| Some(Store { prefix: s.get("prefix")?.as_str()?.into(), home: s.get("home")?.as_str()?.into() }))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn volume_of(p: &str) -> Option<String> {
+    let r = node_path::resolve(p);
+    let parts: Vec<&str> = r.split('/').collect();
+    (parts.get(1) == Some(&"Volumes") && parts.get(2).is_some_and(|s| !s.is_empty())).then(|| format!("/Volumes/{}", parts[2]))
+}
+
+enum Match {
+    Primary,
+    Store(Store),
+    Offline(Store, String),
+}
+
+/// `matchStore`.
+fn match_store(target: &str) -> Match {
+    let mut stores = read_stores();
+    if stores.is_empty() {
+        return Match::Primary;
+    }
+    stores.sort_by_key(|s| std::cmp::Reverse(node_path::resolve(&s.prefix).encode_utf16().count()));
+    for cand in candidates(target) {
+        if let Some(i) = stores.iter().position(|s| within(&cand, &node_path::resolve(&s.prefix))) {
+            let store = stores.swap_remove(i);
+            let volume = volume_of(&store.home).or_else(|| volume_of(&store.prefix));
+            if let Some(v) = volume
+                && !Path::new(&v).exists()
+            {
+                return Match::Offline(store, v);
+            }
+            return Match::Store(store);
+        }
+    }
+    Match::Primary
+}
+
+/// `selectHome()`. `Err` is the exit code after the offline-drive refusal.
+pub fn select(argv: &[String]) -> Result<(), i32> {
+    if std::env::var_os("GMAX_HOME").is_some_and(|v| !v.is_empty()) {
+        return Ok(());
+    }
+    let first = argv.first().map(String::as_str);
+    let explicit = super::explicit_command(argv);
+    if matches!(first, Some("mcp" | "status")) || matches!(explicit.as_deref(), Some("recover" | "fts-refresh" | "compact")) {
+        return Ok(());
+    }
+    match match_store(&command_target(argv, &physical_cwd())) {
+        Match::Primary => Ok(()),
+        Match::Offline(store, volume) => {
+            super::out::stderr(&format!(
+                "gmax: this project's index lives on {volume}, which is not mounted (store {}). Connect the drive and run the command again.\n",
+                store.home
+            ));
+            Err(2)
+        }
+        Match::Store(store) => {
+            // SAFETY: the client is single-threaded until a command starts its runtime.
+            unsafe {
+                std::env::set_var("GMAX_HOME", &store.home);
+                std::env::set_var("GMAX_NO_AUTOSTART", "1");
+                std::env::set_var("GMAX_SECONDARY_STORE", "1");
+            }
+            seed_config(&store.home);
+            align_cwd(&store.home);
+            Ok(())
+        }
+    }
+}
+
+fn seed_config(home: &str) {
+    let target = Path::new(home).join("config.json");
+    if target.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(home);
+    let _ = std::fs::copy(shared_root().join("config.json"), target);
+}
+
+fn realpath_or(p: &str) -> String {
+    std::fs::canonicalize(p).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| node_path::resolve(p))
+}
+
+/// `registeredForm`.
+fn registered_form(cwd: &str, roots: &[String]) -> Option<String> {
+    for root in roots {
+        let rel = node_path::relative(&realpath_or(root), cwd);
+        if rel.is_empty() {
+            return Some(root.clone());
+        }
+        if !rel.starts_with("..") && !rel.starts_with('/') {
+            return Some(node_path::join(root, &rel));
+        }
+    }
+    None
+}
+
+fn align_cwd(home: &str) {
+    let Ok(raw) = std::fs::read_to_string(Path::new(home).join("projects.json")) else { return };
+    let Ok(Value::Array(projects)) = serde_json::from_str::<Value>(&raw) else { return };
+    let roots: Vec<String> = projects.iter().filter_map(|p| p.get("root")?.as_str().map(str::to_string)).collect();
+    let physical = physical_cwd();
+    if let Some(logical) = registered_form(&physical, &roots)
+        && logical != physical
+    {
+        let _ = CWD.set(logical);
+    }
+}
+
+/// `findLegacyProjectIndex(process.cwd(), PATHS.globalRoot)`.
+pub fn legacy_project_index() -> Option<String> {
+    let dir = node_path::join(&cwd(), ".gmax");
+    if !Path::new(&dir).join("lancedb").exists() {
+        return None;
+    }
+    let global = global_root().to_string_lossy().into_owned();
+    (realpath_or(&dir) != realpath_or(&global)).then_some(dir)
+}

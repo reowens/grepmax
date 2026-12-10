@@ -141,14 +141,14 @@ fn read_stores(file: &Path) -> Vec<String> {
 }
 
 /// `within(child, parent)` of `stores.ts`.
-fn within(child: &str, parent: &str) -> bool {
+pub(crate) fn within(child: &str, parent: &str) -> bool {
     let rel = node_path::relative(parent, child);
     rel.is_empty() || (!rel.starts_with("..") && !rel.starts_with('/'))
 }
 
 /// `candidates(target)` of `stores.ts`: the path, its real path, and the
 /// target of the nearest symlink above it with the rest joined on.
-fn candidates(target: &str) -> Vec<String> {
+pub(crate) fn candidates(target: &str) -> Vec<String> {
     let resolved = node_path::resolve(target);
     let mut out = vec![resolved.clone()];
     let real = realpath(target).unwrap_or_else(|_| resolved.clone());

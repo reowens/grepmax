@@ -79,7 +79,6 @@ impl WatcherInfo {
         self.number("pid")
     }
 
-    #[cfg(test)]
     pub fn status(&self) -> Option<&str> {
         self.fields.iter().find(|(k, _)| k == "status").and_then(|(_, v)| match v {
             JsValue::Str(s) => Some(s.as_str()),

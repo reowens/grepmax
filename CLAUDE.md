@@ -487,6 +487,17 @@ autostart markers that would prevent it also refuse store writes. Hold the stop 
 SIGTERM during a large subscribe exits promptly; a running refresh batch is waited for during the
 shutdown drain (at most 30 s), never killed.
 
+**The client** (`crates/gmaxd/src/cli/`): the same binary called as `gmax` (or `gmaxd gmax ...`)
+is the CLI. It parses with commander's rules from Node's command table (`src/cli/table.json`,
+dumped from `src/cli-program.ts` by `check/cli/table.ts`; regenerate it with
+`node --import tsx crates/gmaxd/check/cli/table.ts > crates/gmaxd/src/cli/table.json` whenever a
+command, option or help text changes) and prints Node's help and errors. Commands listed in a
+group's `COMMANDS` run in Rust; any other runs Node's CLI with the same arguments (`GMAX_NODE`,
+`GMAX_NODE_ENTRY`, default the installed `dist/bin.js`). The hooks are `gmaxd hook <name>`, not
+`gmax hook`, which Node reads as a search. `check/cli/differ.mjs --rust <gmaxd> --out <dir>`
+compares each case's stdout, stderr and exit code with Node's (`npm run build` first) on a scratch
+home, the daemon down and up.
+
 ---
 
 ## Daemon Lifecycle

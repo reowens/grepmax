@@ -156,7 +156,7 @@ pub fn load_raw(home: &Path) -> Result<Vec<RawEntry>> {
     };
     let parsed: Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
-        Err(e) => bail!("Invalid project registry JSON {shown}: {e}"),
+        Err(e) => bail!("Invalid project registry JSON {shown}: {}", crate::js_json::parse_error(&raw).unwrap_or_else(|| e.to_string())),
     };
     let Value::Array(entries) = parsed else {
         bail!("Invalid project registry {shown}: expected an array");

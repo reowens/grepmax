@@ -1,0 +1,407 @@
+//! `plugins/grepmax/hooks/repo-status.js`: the current repo's index state
+//! from metadata alone, a bounded daemon ping, and the session text. Shared
+//! by `status`, `status --current` and the hooks.
+
+use super::home::cwd;
+use crate::walk::node_path;
+use serde_json::{Map, Value, json};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+
+fn primary_home() -> String {
+    format!("{}/.gmax", std::env::var("HOME").unwrap_or_default())
+}
+
+fn env_set(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// `readJson`: `Err(true)` for ENOENT, `Err(false)` for anything else.
+fn read_json(file: &str) -> Result<Value, bool> {
+    let mut f = std::fs::File::open(file).map_err(|e| e.kind() == ErrorKind::NotFound)?;
+    let md = f.metadata().map_err(|_| false)?;
+    if !md.is_file() || md.len() > MAX_METADATA_BYTES {
+        return Err(false);
+    }
+    let mut buf = Vec::new();
+    (&mut f).take(MAX_METADATA_BYTES + 1).read_to_end(&mut buf).map_err(|_| false)?;
+    if buf.len() as u64 > MAX_METADATA_BYTES {
+        return Err(false);
+    }
+    serde_json::from_str(&String::from_utf8_lossy(&buf)).map_err(|_| false)
+}
+
+pub fn canonical(dir: &str) -> String {
+    std::fs::canonicalize(dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| node_path::resolve(dir))
+}
+
+fn within(root: &str, dir: &str) -> bool {
+    let rel = node_path::relative(root, dir);
+    rel.is_empty() || (rel != ".." && !rel.starts_with("../") && !rel.starts_with('/'))
+}
+
+fn js_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+fn repo_root_for(dir: &str) -> String {
+    let mut current = dir.to_string();
+    loop {
+        if Path::new(&node_path::join(&current, ".git")).exists() {
+            return current;
+        }
+        let parent = node_path::dirname(&current);
+        if parent == current {
+            return dir.to_string();
+        }
+        current = parent;
+    }
+}
+
+/// `selectedHome(cwd)`. `Err` is a throw.
+pub fn selected_home(cwd: &str) -> Result<String, ()> {
+    if let Some(h) = env_set("GMAX_HOME") {
+        return Ok(node_path::resolve(&h));
+    }
+    let primary = primary_home();
+    let routes = match read_json(&node_path::join(&primary, "stores.json")) {
+        Ok(v) => v,
+        Err(true) => return Ok(primary),
+        Err(false) => return Err(()),
+    };
+    let stores = routes.get("stores").and_then(Value::as_array).ok_or(())?;
+    let mut entries: Vec<(&str, &str)> = vec![];
+    for s in stores {
+        let prefix = s.get("prefix").and_then(Value::as_str).filter(|p| p.starts_with('/'));
+        let home = s.get("home").and_then(Value::as_str).filter(|p| p.starts_with('/'));
+        match (prefix, home) {
+            (Some(p), Some(h)) => entries.push((p, h)),
+            _ => return Err(()),
+        }
+    }
+    let mut matches: Vec<(&str, &str)> = entries.into_iter().filter(|(p, _)| within(&canonical(p), cwd)).collect();
+    matches.sort_by_key(|(p, _)| std::cmp::Reverse(js_len(&canonical(p))));
+    Ok(matches.first().map(|(_, h)| h.to_string()).unwrap_or(primary))
+}
+
+fn settings_home() -> String {
+    env_set("GMAX_HOME").map(|h| node_path::resolve(&h)).unwrap_or_else(primary_home)
+}
+
+fn read_house_rules() -> bool {
+    read_json(&node_path::join(&settings_home(), "config.json")).is_ok_and(|c| c.get("houseRules") == Some(&Value::Bool(true)))
+}
+
+const DECLINED_FILE: &str = "declined.json";
+
+pub fn read_declined(home: &str) -> Vec<String> {
+    read_json(&node_path::join(home, DECLINED_FILE))
+        .ok()
+        .and_then(|d| d.get("roots").and_then(Value::as_array).cloned())
+        .map(|roots| roots.iter().filter_map(Value::as_str).filter(|r| r.starts_with('/')).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+pub fn write_declined(home: &str, roots: &[String]) -> std::io::Result<()> {
+    std::fs::create_dir_all(home)?;
+    let file = node_path::join(home, DECLINED_FILE);
+    let tmp = format!("{file}.{}.tmp", std::process::id());
+    let body = super::json_pretty(&json!({ "roots": roots }));
+    std::fs::File::create(&tmp)?.write_all(format!("{body}\n").as_bytes())?;
+    std::fs::rename(tmp, file)
+}
+
+fn is_declined(home: &str, cwd: &str) -> bool {
+    read_declined(home).iter().any(|r| within(&canonical(r), cwd))
+}
+
+fn valid_project(entry: &Value) -> bool {
+    let Some(o) = entry.as_object() else { return false };
+    let root_ok = o.get("root").and_then(Value::as_str).is_some_and(|r| r.starts_with('/'));
+    let status_ok = match o.get("status") {
+        None => true,
+        Some(Value::String(s)) => matches!(s.as_str(), "indexed" | "pending" | "error"),
+        Some(_) => false,
+    };
+    let chunks_ok = match o.get("chunkCount") {
+        None => true,
+        Some(v) => v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0),
+    };
+    root_ok && status_ok && chunks_ok
+}
+
+/// `readRepoStatus(dir)`.
+pub fn read_repo_status(dir: Option<&str>) -> Map<String, Value> {
+    let cwd = canonical(&dir.map(str::to_string).unwrap_or_else(cwd));
+    let mut r = Map::new();
+    r.insert("schemaVersion".into(), json!(1));
+    r.insert("cwd".into(), json!(cwd));
+    r.insert("repoRoot".into(), json!(repo_root_for(&cwd)));
+    r.insert("matchedRoot".into(), Value::Null);
+    r.insert("indexState".into(), json!("unknown"));
+    r.insert("source".into(), json!("registry"));
+    r.insert("cachedChunks".into(), Value::Null);
+    r.insert("storeHome".into(), Value::Null);
+    r.insert("daemon".into(), json!({"state": "unobserved"}));
+    r.insert("mcp".into(), json!("client_catalog_required"));
+    r.insert("cliHint".into(), Value::Null);
+    r.insert("declined".into(), json!(false));
+    r.insert("houseRules".into(), json!(read_house_rules()));
+    match std::fs::metadata(&cwd) {
+        Ok(m) if m.is_dir() => {}
+        Ok(_) => return r,
+        Err(_) => {
+            r.insert("indexState".into(), json!("metadata_unavailable"));
+            return r;
+        }
+    }
+    let Ok(home) = selected_home(&cwd) else {
+        r.insert("indexState".into(), json!("metadata_unavailable"));
+        return r;
+    };
+    r.insert("storeHome".into(), json!(home));
+    if home != primary_home() && !Path::new(&home).exists() {
+        r.insert("indexState".into(), json!("store_unavailable"));
+        return r;
+    }
+    let projects = match read_json(&node_path::join(&home, "projects.json")) {
+        Ok(v) => v,
+        Err(true) => {
+            r.insert("indexState".into(), json!("not_registered"));
+            r.insert("declined".into(), json!(is_declined(&home, &cwd)));
+            return r;
+        }
+        Err(false) => {
+            r.insert("indexState".into(), json!("metadata_unavailable"));
+            return r;
+        }
+    };
+    let Some(projects) = projects.as_array().filter(|a| a.iter().all(valid_project)) else {
+        r.insert("indexState".into(), json!("metadata_unavailable"));
+        return r;
+    };
+    let mut matches: Vec<&Value> = projects.iter().filter(|e| within(&canonical(e["root"].as_str().unwrap_or("")), &cwd)).collect();
+    matches.sort_by_key(|e| std::cmp::Reverse(js_len(&canonical(e["root"].as_str().unwrap_or("")))));
+    let Some(project) = matches.first() else {
+        r.insert("indexState".into(), json!("not_registered"));
+        r.insert("declined".into(), json!(is_declined(&home, &cwd)));
+        return r;
+    };
+    let root = project["root"].as_str().unwrap_or("").to_string();
+    r.insert("matchedRoot".into(), json!(root));
+    let state = project.get("status").cloned().unwrap_or(json!("legacy_unknown"));
+    r.insert("indexState".into(), state.clone());
+    let chunks = project.get("chunkCount").cloned().unwrap_or(Value::Null);
+    r.insert("cachedChunks".into(), chunks.clone());
+    if state == json!("indexed") && chunks.as_f64() != Some(0.0) {
+        r.insert("cliHint".into(), json!(format!("gmax \"<concept>\" --root '{}' --agent", root.replace('\'', "'\\''"))));
+    }
+    r
+}
+
+/// `probeDaemon(home, root)`: (state, migration).
+fn probe_daemon(home: &str, root: &str) -> (&'static str, Option<Value>) {
+    let deadline = Instant::now() + Duration::from_millis(400);
+    let path = PathBuf::from(node_path::join(home, "daemon.sock"));
+    let mut socket = match UnixStream::connect(path) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                match e.raw_os_error() {
+                    Some(libc::ENOENT | libc::ECONNREFUSED) => "offline",
+                    Some(libc::EACCES | libc::EPERM) => "denied",
+                    _ => "unavailable",
+                },
+                None,
+            );
+        }
+    };
+    if socket.write_all(b"{\"cmd\":\"ping\"}\n").is_err() {
+        return ("unavailable", None);
+    }
+    let mut buf: Vec<u8> = vec![];
+    let mut chunk = [0u8; 16384];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return ("unavailable", None);
+        }
+        let _ = socket.set_read_timeout(Some(left));
+        match socket.read(&mut chunk) {
+            Ok(0) | Err(_) => return ("unavailable", None),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+        if js_len(&String::from_utf8_lossy(&buf)) > 16384 {
+            return ("unavailable", None);
+        }
+        let Some(nl) = buf.iter().position(|&b| b == b'\n') else { continue };
+        let Ok(resp) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&buf[..nl])) else { return ("unavailable", None) };
+        if resp.is_null() {
+            return ("unavailable", None);
+        }
+        let migration = resp.get("embeddingMigrations").and_then(Value::as_array).and_then(|a| {
+            a.iter().find(|e| e.get("root").and_then(Value::as_str) == Some(root)).map(|m| {
+                let or_null = |k: &str| m.get(k).filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null);
+                json!({"filesDone": or_null("filesDone"), "filesLeft": or_null("filesLeft")})
+            })
+        });
+        let truthy = |v: Option<&Value>| match v {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+            Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+            Some(Value::String(s)) => !s.is_empty(),
+            _ => true,
+        };
+        let state = if !truthy(resp.get("ok")) {
+            "unavailable"
+        } else if resp.get("ready") == Some(&Value::Bool(false)) {
+            "initializing"
+        } else if resp.get("service").and_then(|s| s.get("mode")).and_then(Value::as_str) == Some("paused") {
+            "paused"
+        } else if resp.get("ready") == Some(&Value::Bool(true)) {
+            "ready"
+        } else {
+            "legacy_unknown"
+        };
+        return (state, migration);
+    }
+}
+
+/// `getRepoStatus(dir)`.
+pub fn get_repo_status(dir: Option<&str>) -> Map<String, Value> {
+    let mut status = read_repo_status(dir);
+    let matched = status.get("matchedRoot").and_then(Value::as_str).map(str::to_string);
+    let home = status.get("storeHome").and_then(Value::as_str).map(str::to_string);
+    if let (Some(root), Some(home)) = (matched, home)
+        && home == primary_home()
+        && env_set("GMAX_SECONDARY_STORE").is_none()
+    {
+        let (state, migration) = probe_daemon(&home, &root);
+        status.insert("daemon".into(), json!({"state": state}));
+        if let Some(m) = migration {
+            status.insert("embeddingMigration".into(), m);
+        }
+    }
+    status
+}
+
+fn s<'a>(st: &'a Map<String, Value>, k: &str) -> &'a str {
+    st.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+fn header(st: &Map<String, Value>) -> String {
+    format!(
+        "Gmax current repo: {}; index={}; matchedRoot={}; daemon={}.",
+        super::out::json_stringify(st.get("repoRoot").unwrap_or(&Value::Null)),
+        super::store_access::js_string(st.get("indexState").unwrap_or(&Value::Null)),
+        super::out::json_stringify(st.get("matchedRoot").unwrap_or(&Value::Null)),
+        daemon_state(st),
+    )
+}
+
+fn daemon_state(st: &Map<String, Value>) -> &str {
+    st.get("daemon").and_then(|d| d.get("state")).and_then(Value::as_str).unwrap_or("")
+}
+
+fn cached(st: &Map<String, Value>) -> String {
+    match st.get("cachedChunks") {
+        None | Some(Value::Null) => String::new(),
+        Some(v) => format!(" ({} cached chunks)", super::store_access::js_string(v)),
+    }
+}
+
+fn migration_line(st: &Map<String, Value>) -> String {
+    let m = &st["embeddingMigration"];
+    let counts = match (m.get("filesDone"), m.get("filesLeft")) {
+        (Some(d), Some(l)) if !d.is_null() && !l.is_null() => {
+            format!("{} files done, {} left", super::store_access::js_string(d), super::store_access::js_string(l))
+        }
+        _ => "counting files".into(),
+    };
+    format!("Index is migrating to a new embedding generation ({counts}); search answers from old and new rows and may be incomplete until it finishes.")
+}
+
+fn hint(st: &Map<String, Value>) -> Option<String> {
+    st.get("cliHint").and_then(Value::as_str).map(|h| h.replacen("<concept>", "<question in plain words>", 1))
+}
+
+fn format_house_context(st: &Map<String, Value>) -> String {
+    let mut lines = vec![header(st)];
+    match s(st, "indexState") {
+        "not_registered" => lines.push("Gmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization.".into()),
+        "indexed" => lines.push(format!("Registry reports indexed{}.", cached(st))),
+        _ => lines.push("Current-repo search readiness is unverified. Pending, error, offline and legacy/unknown metadata do not mean the repo is not set up.".into()),
+    }
+    lines.push("MCP attachment is client-owned: use a Gmax tool only if it is advertised in your actual tool catalog. This hook/CLI hint does not register an MCP server.".into());
+    if st.contains_key("embeddingMigration") {
+        lines.push(migration_line(st));
+    }
+    if matches!(daemon_state(st), "offline" | "paused" | "initializing") {
+        lines.push("Daemon state does not establish query readiness. Do not start services or load models as part of discovery/status.".into());
+    }
+    if let Some(h) = hint(st) {
+        lines.push(format!("This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run {h} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation."));
+    }
+    lines.join("\n")
+}
+
+/// `formatRepoContext(status, { subagent })`.
+pub fn format_repo_context(st: &Map<String, Value>, subagent: bool) -> String {
+    if st.get("houseRules") == Some(&Value::Bool(true)) {
+        return format_house_context(st);
+    }
+    let mut lines = vec![header(st)];
+    let root = format!("'{}'", s(st, "repoRoot").replace('\'', "'\\''"));
+    match s(st, "indexState") {
+        "not_registered" => {
+            if subagent {
+                lines.push("gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, asked in the main session.".into());
+            } else if st.get("declined") == Some(&Value::Bool(true)) {
+                lines.push("gmax (search code by meaning) has not indexed this repo, and the person chose not to index it. Use Grep and rg. Do not offer to index it again unless they ask.".into());
+            } else {
+                lines.push(format!("gmax has not indexed this repo. gmax searches code by meaning, which answers \"where is X\" or \"how does Y happen\" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add {root} (if the gmax command is missing, install it first with npm install -g grepmax). If they say no, run gmax decline {root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg."));
+            }
+        }
+        "indexed" => lines.push(format!("Registry reports indexed{}. Counts are cached and do not prove the index is current.", cached(st))),
+        _ => lines.push("Current-repo search readiness is unverified. Pending, error, offline and legacy/unknown metadata do not mean the repo is not set up; if a search fails, use Grep.".into()),
+    }
+    if st.contains_key("embeddingMigration") {
+        lines.push(migration_line(st));
+    }
+    let daemon = daemon_state(st);
+    if matches!(daemon, "offline" | "paused" | "initializing") {
+        lines.push(format!("Daemon state does not establish query readiness: the gmax daemon is {daemon}, so a search may be slow or fail until it is running."));
+    }
+    if let Some(h) = hint(st) {
+        lines.push(format!("This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, search it first with the gmax semantic_search tool if it is in your tool list, otherwise run {h}. Then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation."));
+    }
+    lines.join("\n")
+}
+
+/// `runStatusCli(args)`: `gmax status --current ...` ahead of the parser.
+pub fn run_status_cli(args: &[String]) -> i32 {
+    let mut dir: Option<String> = None;
+    let mut json_out = false;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--current" || a == "--agent" {
+        } else if a == "--json" {
+            json_out = true;
+        } else if a == "--cwd" && args.get(i + 1).is_some_and(|v| !v.is_empty()) {
+            i += 1;
+            dir = Some(args[i].clone());
+        } else {
+            super::out::stderr("Usage: gmax status --current [--cwd <directory>] [--json|--agent]\n");
+            return 2;
+        }
+        i += 1;
+    }
+    let st = get_repo_status(dir.as_deref());
+    let text = if json_out { super::out::json_stringify(&Value::Object(st)) } else { format_repo_context(&st, false) };
+    super::out::stdout(&format!("{text}\n"));
+    0
+}
