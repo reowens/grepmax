@@ -21,9 +21,13 @@
 //! flags of the operations admitted before it and waits for exactly those to
 //! end. An exclusive operation whose flag is set while it quiesces ends
 //! after the drain with the pause's error ([`abort_reason`]), as
-//! `runExclusive` checks its controller there. [`close`] is shutdown's part:
-//! every flag set and the project locks closed (`operations.close()`,
-//! `projectMutex.close()` and `shutdownAbortControllers`).
+//! `runExclusive` checks its controller there. A waiter whose flag the pause
+//! sets (a [`Request`]'s) is refused `DAEMON_PAUSED` at once, as the abort
+//! listener on a queued waiter's signal rejects it; a waiter with no flag
+//! stays queued. [`close`] is shutdown's part: every flag set, every waiter
+//! refused `DAEMON_CLOSING` and the project locks closed
+//! (`operations.close()`, `projectMutex.close()` and
+//! `shutdownAbortControllers`).
 //!
 //! Differs from Node: no closing or closed admission state (the connection
 //! loop stops accepting once `shutdown` arrives), no reader drain deadline
@@ -70,7 +74,8 @@ enum State {
 struct Waiter {
     name: &'static str,
     stop: Option<Arc<AtomicBool>>,
-    tx: oneshot::Sender<Running>,
+    /// The waiter's answer: admitted, or rejected while it waits.
+    tx: oneshot::Sender<Result<Running, Refusal>>,
 }
 
 /// A stop flag, Node's abort signal for 1 operation.
@@ -211,6 +216,10 @@ impl Coordinator {
                 Admission::Run => return Ok((self.admit_shared(&mut inner, name, stop), false)),
                 Admission::Refuse(refusal) => return Err(refusal),
                 Admission::Queue => {
+                    // `if (signal?.aborted) return Promise.reject(abortError(signal.reason))`.
+                    if stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                        return Err(Self::waiter_abort(&inner));
+                    }
                     // A waiter whose request went away has left the queue.
                     inner.waiters.retain(|w| !w.tx.is_closed());
                     if inner.waiters.len() >= MAX_WAITERS {
@@ -225,7 +234,32 @@ impl Coordinator {
         };
         // A waiter is resumed already admitted, so no exclusive operation
         // can start between its wake and its run.
-        rx.await.map(|op| (op, false)).map_err(|_| Refusal::closed())
+        rx.await.map_err(|_| Refusal::closed())?.map(|op| (op, false))
+    }
+
+    /// `abortError(signal.reason)` for a waiter whose flag is set: the
+    /// pause's `DaemonPausedError`, shutdown's `OperationClosedError`, or a
+    /// plain `Aborted` for a client that went away.
+    fn waiter_abort(inner: &Inner) -> Refusal {
+        match &inner.paused {
+            Some(reason) => Refusal::paused(reason),
+            None if inner.closed => Refusal::closed(),
+            None => aborted(),
+        }
+    }
+
+    /// Rejects at once every waiter whose stop flag is set, as the abort
+    /// listener `runShared` adds to a queued waiter's signal does; the
+    /// caller holds the lock and has just set the flags.
+    fn reject_stopped(inner: &mut Inner) {
+        let refusal = Self::waiter_abort(inner);
+        for waiter in std::mem::take(&mut inner.waiters) {
+            if waiter.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                let _ = waiter.tx.send(Err(refusal.clone()));
+            } else {
+                inner.waiters.push(waiter);
+            }
+        }
     }
 
     /// Resumes the waiters `which` admits, as `waiter.resume()` re-runs
@@ -243,7 +277,7 @@ impl Coordinator {
             match Self::admission(inner, waiter.name) {
                 Admission::Run => {
                     let op = self.admit_shared(inner, waiter.name, waiter.stop.clone());
-                    if let Err(op) = waiter.tx.send(op) {
+                    if let Err(Ok(op)) = waiter.tx.send(Ok(op)) {
                         gone.push(op);
                     }
                 }
@@ -430,6 +464,9 @@ impl Pause {
             for stop in inner.requests.iter().filter_map(Weak::upgrade) {
                 stop.store(true, Ordering::SeqCst);
             }
+            // A request queued behind an exclusive operation is refused
+            // `DAEMON_PAUSED` now, not resumed when that operation ends.
+            Coordinator::reject_stopped(&mut inner);
         }
         self.stopped.notify_waiters();
         true
@@ -455,6 +492,10 @@ impl Pause {
             Coordinator::abort_running(&inner);
             for stop in inner.requests.iter().filter_map(Weak::upgrade) {
                 stop.store(true, Ordering::SeqCst);
+            }
+            // `operations.close()`: every waiter is refused `DAEMON_CLOSING`.
+            for waiter in std::mem::take(&mut inner.waiters) {
+                let _ = waiter.tx.send(Err(Refusal::closed()));
             }
         }
         self.stopped.notify_waiters();
@@ -570,10 +611,11 @@ impl Request {
     /// [`admit_with_stop`] with the request's flag. After a lock that came
     /// before the pause, the request runs as admitted before it, with its
     /// flag set; otherwise a pause that began before it refuses it, and a
-    /// request the pause stopped answers `Aborted`.
+    /// pause while it waits behind an exclusive operation refuses it at once,
+    /// both `DAEMON_PAUSED`.
     pub async fn admit(&self, name: &'static str) -> Result<Running, Refusal> {
         let reserved = self.reserved.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let admitted = match self.pause.coord.shared_reserved(name, Some(self.stop.clone()), reserved).await {
+        match self.pause.coord.shared_reserved(name, Some(self.stop.clone()), reserved).await {
             // Admitted before the pause: heavy admission ran then, so only
             // an active daemon runs it now.
             Ok((op, true)) => match self.pause.reason() {
@@ -582,10 +624,6 @@ impl Request {
             },
             Ok((op, false)) => self.pause.finish_admit(op, name).await,
             Err(refusal) => Err(refusal),
-        };
-        match admitted {
-            Err(refusal) if refusal.code == Some("DAEMON_PAUSED") && self.stopped() => Err(aborted()),
-            other => other,
         }
     }
 }
@@ -1123,5 +1161,47 @@ mod tests {
         assert_eq!(waiting.await.unwrap().err().unwrap(), Refusal::plain("Aborted"));
         assert_eq!(pause.request().project_lock("/r6-3j2/other").await.err().unwrap(), Refusal::plain("Aborted"));
         drop(op);
+    }
+
+    #[tokio::test]
+    async fn a_pause_refuses_requests_queued_behind_an_exclusive_at_once() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let gate = c.exclusive("version-cleanup", true, Some(read), None).unwrap();
+        let queued = tokio::spawn(async move {
+            let request = pause.request();
+            let _lock = request.project_lock("/r6-3o/queued").await?;
+            request.admit("index-project").await.map(drop)
+        });
+        // No abort signal: the pause leaves it queued.
+        let plain = tokio::spawn(pause.admit("fts-build", None));
+        settle().await;
+        assert_eq!(c.lock().waiters.len(), 2);
+        assert!(pause.begin("test"));
+        // Refused while the exclusive operation still waits.
+        assert_eq!(queued.await.unwrap().err().unwrap(), Refusal::paused("test"));
+        settle().await;
+        assert!(!plain.is_finished());
+        assert_eq!(c.lock().waiters.len(), 1);
+        drop(gate);
+        assert_eq!(plain.await.unwrap().err().unwrap(), Refusal::paused("test"));
+        // A request already stopped is refused before it queues.
+        let gate = c.exclusive("version-cleanup", true, Some(read), None).unwrap();
+        let stop = Arc::new(AtomicBool::new(true));
+        assert_eq!(c.shared("add-project", Some(stop)).await.err().unwrap(), Refusal::paused("test"));
+        assert!(c.lock().waiters.is_empty());
+        drop(gate);
+    }
+
+    #[tokio::test]
+    async fn close_refuses_every_waiter() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let _gate = c.exclusive("version-cleanup", true, Some(read), None).unwrap();
+        let plain = tokio::spawn(pause.admit("fts-build", None));
+        settle().await;
+        pause.close();
+        assert_eq!(plain.await.unwrap().err().unwrap(), Refusal::closed());
+        assert!(c.lock().waiters.is_empty());
     }
 }
