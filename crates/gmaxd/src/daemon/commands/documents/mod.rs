@@ -1,0 +1,147 @@
+//! `documents.status` and `documents.search` (`Daemon.documentSearch` in
+//! `daemon.ts`, the shared-operation path): [`contract`] is
+//! `document-contract.ts`, [`handler`] is `handleDocumentSearch`, and
+//! [`ServerDeps`] supplies the daemon's side.
+//!
+//! Differs from Node: gmaxd has no paused mode, operation coordinator or
+//! worker pool, so the query state is always `ready` and `busy` and
+//! `cancelled` never appear (a closed connection does not stop a request);
+//! the configuration check compares the configured generation with the one
+//! gmaxd embeds, not the embed mode or MLX model the daemon started with.
+
+pub mod contract;
+pub mod handler;
+#[cfg(test)]
+mod tests;
+
+use crate::daemon::{Cmd, Reply};
+use crate::generation::registry::{get_project, get_project_raw};
+use crate::generation::{CHUNKER_VERSION, GEMMA2, State, compare_generation};
+use crate::meta::MetaEntry;
+use contract::Fail;
+use futures::future::BoxFuture;
+use handler::Row;
+use lancedb::DistanceType;
+use lancedb::query::{ExecutableQuery, QueryBase, QueryExecutionOptions, Select};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> BoxFuture<'a, Option<Reply>> {
+    Box::pin(async move {
+        if name != "documents.status" && name != "documents.search" {
+            return None;
+        }
+        Some(Reply::Line(handler::handle(&ServerDeps { server }, cmd).await))
+    })
+}
+
+pub struct ServerDeps<'a> {
+    server: &'a crate::Server,
+}
+
+fn fail_of(e: impl std::fmt::Display) -> Fail {
+    format!("{e:#}")
+}
+
+impl handler::Deps for ServerDeps<'_> {
+    fn home(&self) -> String {
+        self.server.home.to_string_lossy().into_owned()
+    }
+
+    fn stores_file(&self) -> PathBuf {
+        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax").join("stores.json")
+    }
+
+    fn secondary_store(&self) -> bool {
+        std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1")
+    }
+
+    /// `host_pressure` under `daemonStartDeniedReason()` (the safety stop or
+    /// a startup quarantine, the inputs of `storeMutationDeniedReason`),
+    /// `store_unavailable` without the store or MetaCache, and
+    /// `embedding_mismatch` when the configured generation is not the one
+    /// gmaxd embeds.
+    fn state(&self) -> String {
+        if crate::meta::store_mutation_denied_reason().is_some() {
+            "host_pressure"
+        } else if self.server.store.get().is_none() || self.server.projects.meta().is_err() {
+            "store_unavailable"
+        } else if crate::generation::configured_mark(&self.server.home).is_err() {
+            "embedding_mismatch"
+        } else {
+            "ready"
+        }
+        .into()
+    }
+
+    /// `resourceGenerationId()`: the store and MetaCache open before the
+    /// socket listens and are never replaced, so generation 1.
+    fn generation(&self) -> Option<f64> {
+        Some(1.0)
+    }
+
+    fn embedding_state(&self, wire_root: &str) -> Result<String, Fail> {
+        let Some(project) = get_project(&self.server.home, wire_root).map_err(fail_of)? else {
+            return Ok("no_index".into());
+        };
+        if project.status.as_deref() != Some("indexed") {
+            return Ok("no_index".into());
+        }
+        Ok(match compare_generation(&project, &self.server.generation, CHUNKER_VERSION as f64, &GEMMA2) {
+            Ok((_, State::Stale)) | Err(_) => "embedding_mismatch",
+            Ok(_) => "ready",
+        }
+        .into())
+    }
+
+    fn meta(&self, file: &str) -> Result<Option<MetaEntry>, Fail> {
+        self.server.projects.meta().map_err(|_| contract::fail("store_unavailable"))?.get(file).map_err(fail_of)
+    }
+
+    fn query_state(&self) -> String {
+        "ready".into()
+    }
+
+    fn encode(&self, query: &str) -> Result<Vec<f32>, Fail> {
+        self.server.encoder.embedder().dense(query).map_err(fail_of)
+    }
+
+    /// `table.vectorSearch(dense).distanceType("cosine").where(filter)`, the
+    /// 4 columns, `limit`, and the time left as the query's timeout. As in
+    /// Node, no index bypass or probe settings are given.
+    async fn vector_search(&self, dense: Vec<f32>, filter: String, limit: usize, timeout: Duration) -> Result<Vec<Row>, Fail> {
+        let store = self.server.store.get().ok_or_else(|| contract::fail("store_unavailable"))?;
+        let cols: Vec<(String, String)> =
+            ["path", "start_line", "end_line", "_distance"].iter().map(|c| (c.to_string(), c.to_string())).collect();
+        let q = store
+            .table
+            .query()
+            .nearest_to(dense)
+            .map_err(fail_of)?
+            .distance_type(DistanceType::Cosine)
+            .only_if(filter)
+            .select(Select::dynamic(&cols))
+            .limit(limit);
+        let mut options = QueryExecutionOptions::default();
+        options.timeout = Some(timeout);
+        let started = std::time::Instant::now();
+        let batches = async {
+            use futures::TryStreamExt;
+            q.execute_with_options(options).await?.try_collect::<Vec<_>>().await
+        }
+        .await
+        .map_err(|e| if started.elapsed() >= timeout { contract::fail("timeout") } else { fail_of(e) })?;
+        Ok(crate::verbs::json_rows(&batches))
+    }
+
+    /// `Daemon.indexState(root)`.
+    fn index_state(&self, root: &str) -> Value {
+        let status = get_project(&self.server.home, root).ok().flatten().and_then(|p| p.status);
+        self.server.projects.index_state(root, status.as_deref())
+    }
+
+    fn last_indexed(&self, root: &str) -> Result<Option<Value>, Fail> {
+        Ok(get_project_raw(&self.server.home, root).map_err(fail_of)?.and_then(|e| e.get("lastIndexed").cloned()))
+    }
+}
