@@ -279,7 +279,7 @@ async fn sync_and_stamp(ctx: &Ctx, root: &str, name: &str, start: Instant, stop:
         rewatch: false,
         shared_lease: true,
         stop: stop.clone(),
-        on_progress: Box::new(|_| {}),
+        on_progress: Box::new(|_| crate::daemon::control::idle::touch()),
     };
     let (projects, slot, handle) = (ctx.projects.clone(), ctx.slot.clone(), tokio::runtime::Handle::current());
     let synced: Synced = tokio::task::spawn_blocking(move || {

@@ -31,6 +31,7 @@ pub async fn symbols(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     };
     let pattern = non_empty_str(payload.get("pattern"));
     let limit = clamp_int(payload.get("limit"), 20, 1, 10000) as usize;
+    crate::daemon::control::idle::touch();
     let entries = run_symbols(ctx.store, path_prefix.as_deref(), pattern.as_deref(), limit).await?;
     Ok(json!({"ok": true, "entries": entries}))
 }
@@ -91,6 +92,7 @@ pub async fn run_symbols(
 
 pub async fn project(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let root = assert_readable_project(ctx, payload.get("projectRoot"))?;
+    crate::daemon::control::idle::touch();
     Ok(json!({"ok": true, "overview": run_project(ctx.store, &root).await?}))
 }
 
@@ -280,6 +282,7 @@ pub async fn locate(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let scoped = payload.get("scoped") != Some(&Value::Bool(false));
     let path_scope = scope_where(&scope, None);
     let cols: Vec<&str> = select.iter().map(String::as_str).collect();
+    crate::daemon::control::idle::touch();
     let mut results = Vec::new();
     for m in &matches {
         let cond = match_condition(m);
@@ -333,6 +336,7 @@ pub async fn skeleton(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     if target.is_none() && symbol.is_none() {
         return Err(VerbError::new("missing path or symbol"));
     }
+    crate::daemon::control::idle::touch();
     let mut file = target;
     if file.is_none() {
         if let Some(s) = &symbol {

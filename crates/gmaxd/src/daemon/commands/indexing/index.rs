@@ -160,6 +160,7 @@ pub async fn index_project(ctx: Ctx, root: String, reset: bool, dry_run: bool, t
     let last: Mutex<Option<Instant>> = Mutex::new(None);
     let ptx = tx.clone();
     let on_progress: OnProgress = Box::new(move |info| {
+        crate::daemon::control::idle::touch();
         let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
             return;

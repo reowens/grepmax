@@ -801,6 +801,7 @@ pub async fn surprises(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
         exclude: prefix_list(raw.get("exclude"))?,
     };
     let top = clamp_int(payload.get("top"), 20, 1, 100) as usize;
+    crate::daemon::control::idle::touch();
     let a = analyze(ctx.store, &root, &opts).await?;
     let findings: Vec<Value> = a.findings.into_iter().take(top).map(|f| f.0).collect();
     Ok(json!({"ok": true, "summary": a.summary, "findings": findings}))
