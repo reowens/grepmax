@@ -12,11 +12,17 @@
 //! [`WatchObserver`] that takes its batch lines and its health (catch-up
 //! timing, watcher errors, the recovery snapshot and the queue's progress).
 //!
+//! The catch-up's visit of each walked file is the processor's
+//! ([`WatchProcessor::visit`]): the dry processor queues every file, as
+//! `startWatcher`'s visit does, and the daemon's processor queues only what
+//! its cache does not describe, as `WatcherManager.catchupScan`'s does, with
+//! that scan's 5 s pause every 500 queued files and its summary lines.
+//!
 //! Differs from Node: the catch-up walk runs on this thread, pausing every
 //! 64 files to take deliveries and run a due batch; Node's walk interleaves
 //! with its event loop at every await.
 
-use super::super::node_path::{join, relative};
+use super::super::node_path::{basename, join, relative};
 use super::super::policy::ProjectFilePolicy;
 use super::super::walker::{WalkState, is_path_protected, walk};
 use super::dry::DryProcessor;
@@ -50,14 +56,34 @@ pub fn install_stop_handler() {
     }
 }
 
+/// What a catch-up's visit decided for 1 walked file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visit {
+    /// Not present: not indexable, or an error the visit recorded. Nothing
+    /// is queued, and a known entry for it is cleaned up after the walk.
+    Absent,
+    /// Present and not queued; `cached` when the cache describes it
+    /// (`catchupScan`'s `skipped`).
+    Present { cached: bool },
+    /// Present and queued as catch-up work; `counted` adds it to the scan's
+    /// `queued` (a file that changed under the hash check is queued uncounted).
+    Queue { force_reprocess: bool, counted: bool },
+}
+
 /// What the catch-up asks of a processor beyond the queue's
 /// [`FileProcessor`]: `reconcileProject`'s known paths and its per-file visit.
 pub trait WatchProcessor: FileProcessor {
     /// The paths a catch-up treats as known (meta entries, then stored rows),
     /// read once at its start.
     fn known_paths(&mut self) -> Vec<String>;
-    /// The visit of a walked file: whether the catch-up must reprocess it.
-    fn needs_reprocess(&mut self, abs_path: &str) -> bool;
+    /// The visit of a walked file, `rel_path` under the root; a path it
+    /// protects and its error go in `state`.
+    fn visit(&mut self, abs_path: &str, rel_path: &str, state: &mut WalkState) -> Visit;
+    /// The catch-up is `WatcherManager.catchupScan`: it pauses 5 s every
+    /// 500 queued files and prints its summary lines.
+    fn catchup_scan(&self) -> bool {
+        false
+    }
     /// Run after [`WatchProcessor::known_paths`] and before the walk: the
     /// Markdown status refresh (`refreshMarkdownDocStatus`), whose errors go
     /// in the catch-up's walk state.
@@ -69,9 +95,16 @@ impl WatchProcessor for DryProcessor {
         DryProcessor::known_paths(self)
     }
 
-    fn needs_reprocess(&mut self, abs_path: &str) -> bool {
-        DryProcessor::needs_reprocess(self, abs_path)
+    /// `startWatcher`'s visit: every walked file is queued, forced when it
+    /// must be reprocessed.
+    fn visit(&mut self, abs_path: &str, _rel_path: &str, _state: &mut WalkState) -> Visit {
+        Visit::Queue { force_reprocess: DryProcessor::needs_reprocess(self, abs_path), counted: true }
     }
+}
+
+/// `GMAX_DEBUG=1` or `GMAX_VERBOSE=1`: the logger's `debug` lines print.
+pub fn verbose() -> bool {
+    ["GMAX_DEBUG", "GMAX_VERBOSE"].iter().any(|k| std::env::var(k).as_deref() == Ok("1"))
 }
 
 /// What a watcher loop reports as it runs, on its own thread.
@@ -99,6 +132,10 @@ pub struct PrintBatches;
 impl WatchObserver for PrintBatches {}
 
 const WALK_PUMP_EVERY: usize = 64;
+
+/// `catchupScan` pauses this long every [`CATCHUP_THROTTLE_EVERY`] queued files.
+const CATCHUP_THROTTLE_MS: u64 = 5_000;
+const CATCHUP_THROTTLE_EVERY: usize = 500;
 
 struct Owner<'a> {
     stop: &'a AtomicBool,
@@ -228,7 +265,8 @@ impl Owner<'_> {
     }
 
     /// One pass of `reconcile`'s loop: re-subscribe if policy asks, walk,
-    /// queue every file as catch-up and every unseen known path as cleanup.
+    /// queue each file the processor's visit asks for as catch-up and every
+    /// known path the walk did not find present as cleanup.
     /// A stop seen after the known paths are read, after the Markdown
     /// refresh, before each walked file or before each known path ends the
     /// scan as aborted with nothing more queued, as `reconcileProject` checks
@@ -269,19 +307,37 @@ impl Owner<'_> {
         }
         let root = self.root.clone();
         let policy = self.policy.clone();
+        let throttled = proc.catchup_scan();
         let mut walked = 0usize;
+        let (mut queued, mut skipped) = (0usize, 0usize);
+        // The visit's protected paths and errors, added to the walk's after it.
+        let mut found = WalkState::default();
         walk(&root, &policy, &mut state, &mut |rel| {
             if stop.load(Ordering::SeqCst) {
                 return false;
             }
             let absolute = join(&root, &rel);
-            let options = EventOptions {
-                force_reprocess: proc.needs_reprocess(&absolute),
-                work_kind: Some(WorkKind::Catchup),
-                ..Default::default()
-            };
-            queue.handle_file_event(FileEvent::Change, &absolute, options, &|p| proc.meta_has(p));
-            seen.insert(absolute);
+            match proc.visit(&absolute, &rel, &mut found) {
+                Visit::Absent => {}
+                Visit::Present { cached } => {
+                    skipped += usize::from(cached);
+                    seen.insert(absolute);
+                }
+                Visit::Queue { force_reprocess, counted } => {
+                    let options = EventOptions { force_reprocess, work_kind: Some(WorkKind::Catchup), ..Default::default() };
+                    queue.handle_file_event(FileEvent::Change, &absolute, options, &|p| proc.meta_has(p));
+                    seen.insert(absolute);
+                    if counted {
+                        queued += 1;
+                        if throttled && queued.is_multiple_of(CATCHUP_THROTTLE_EVERY) {
+                            if verbose() {
+                                eprintln!("[catchup] {}: throttle pause at {queued} queued", basename(&root));
+                            }
+                            self.throttle(queue, proc);
+                        }
+                    }
+                }
+            }
             walked += 1;
             if walked.is_multiple_of(WALK_PUMP_EVERY) {
                 self.pump(queue, proc);
@@ -290,9 +346,12 @@ impl Owner<'_> {
             }
             true
         });
+        state.protected_paths.extend(found.protected_paths);
+        state.errors.extend(found.errors);
         if self.stopped() {
             return self.abort_scan(scan, started_ms);
         }
+        let mut purged = 0usize;
         for known_path in known {
             if self.stopped() {
                 self.notices(queue);
@@ -301,6 +360,23 @@ impl Owner<'_> {
             if !seen.contains(&known_path) && !is_path_protected(&known_path, &state) {
                 let options = EventOptions { force_delete: true, work_kind: Some(WorkKind::Cleanup), ..Default::default() };
                 queue.handle_file_event(FileEvent::Unlink, &known_path, options, &|p| proc.meta_has(p));
+                purged += 1;
+            }
+        }
+        if throttled {
+            let name = basename(&root);
+            if verbose() {
+                eprintln!("[catchup] {name}: {queued} queued, {skipped} skipped (cached ok), {} total", seen.len());
+            }
+            if queued > 0 || purged > 0 {
+                let mut parts = Vec::new();
+                if queued > 0 {
+                    parts.push(format!("{queued} changed"));
+                }
+                if purged > 0 {
+                    parts.push(format!("{purged} deleted"));
+                }
+                eprintln!("[daemon:{name}] Catchup: {} file(s) while offline", parts.join(", "));
             }
         }
         self.notices(queue);
@@ -329,6 +405,29 @@ impl Owner<'_> {
             self.sub.watched_count()
         );
         true
+    }
+
+    /// `abortableDelay(5_000, signal)` in the catch-up walk: deliveries and
+    /// due batches go on until the pause ends or the watcher stops.
+    fn throttle<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &mut P) {
+        let end = Instant::now() + Duration::from_millis(CATCHUP_THROTTLE_MS);
+        while !self.stopped() {
+            self.fire_if_due(queue, proc);
+            self.publish(queue);
+            let now = Instant::now();
+            if now >= end {
+                break;
+            }
+            let until = self.next_deadline(queue).map_or(end, |t| t.min(end));
+            match self.rx.recv_timeout(until.saturating_duration_since(now).min(Duration::from_millis(250))) {
+                Ok(delivery) => {
+                    self.deliver(delivery, queue, &*proc);
+                    self.pump(queue, &*proc);
+                }
+                Err(RecvTimeoutError::Timeout) => self.timers(queue, &*proc),
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
     }
 
     fn fire_if_due<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &mut P) {

@@ -224,6 +224,11 @@ mod tests {
         };
         p.write(&[file.clone()], &[(file.clone(), meta, true)], &[]).unwrap();
         assert!(p.rows.contains(&file) && !p.needs_reprocess(&file));
+        // startWatcher's visit queues every walked file, cached or not.
+        use super::super::cli::{Visit, WatchProcessor};
+        let mut state = crate::walk::walker::WalkState::default();
+        assert_eq!(p.visit(&file, "a.ts", &mut state), Visit::Queue { force_reprocess: false, counted: true });
+        assert!(!p.catchup_scan());
         assert!(matches!(p.process_one(&file, FileEvent::Change, false, false), FileOutcome::Unchanged));
         std::fs::remove_file(&file).unwrap();
         assert!(matches!(p.process_one(&file, FileEvent::Unlink, false, false), FileOutcome::PureDelete));
