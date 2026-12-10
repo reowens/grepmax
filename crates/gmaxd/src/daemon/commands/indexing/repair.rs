@@ -3,14 +3,14 @@
 //! one at the configured width, streaming each phase.
 //!
 //! In order: admission; the exclusive `repair` operation, which stops every
-//! watcher; the exclusive store lease (phase `lease`); the projects reserved
+//! watcher and refuses every shared operation busy until it ends; the exclusive store lease (phase `lease`); the projects reserved
 //! under 1 rebuild id (phase `prepare`), the journal marked `dropping` and
 //! the table dropped (a closed client aborts only before the drop); the
 //! table made again and its width checked (phase `schema`); the served
 //! store opened afresh; each project reindexed with reset and no rewatch
 //! (phase `index`) and stamped with the rebuild id; the path and id
 //! indexes checked; the journal completed when nothing failed; the lease
-//! released and the watchers back.
+//! released, the exclusive operation ended and the watchers back.
 //!
 //! Differs from Node: gmaxd embeds only the small tier, so a configured
 //! generation it does not run is refused before anything is touched (Node
