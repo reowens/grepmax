@@ -8,12 +8,14 @@
 //! is `optimize`'s pass (`commands::indexing::optimize`) with a 30 s watcher
 //! grace; it runs when the last attempt is older than its interval: 1 min,
 //! or 5 min once a completed pass left no eligible versions, and after
-//! failures 5, 10, 20, 40, then 60 min.
+//! failures 5, 10, 20, 40, then 60 min. Then the full-text refresh
+//! loop, new in gmaxd (`fts`).
 
 use serde_json::Value;
 use std::sync::Mutex;
 
 pub mod bounded;
+pub mod fts;
 
 /// `WATCHER_MAINTENANCE_GRACE_MS`.
 pub const WATCHER_MAINTENANCE_GRACE_MS: u64 = 30_000;
@@ -128,12 +130,16 @@ fn version_tick(ctx: &crate::daemon::commands::indexing::Ctx) {
 pub async fn drain(bound: std::time::Duration) {
     let version = crate::daemon::commands::indexing::optimize::current();
     let bounded = bounded::current();
+    let fts = fts::current();
     let _ = tokio::time::timeout(bound, async move {
         if let Some(run) = version {
             let _ = run.await;
         }
         if let Some(run) = bounded {
             let _ = run.await;
+        }
+        if let Some(run) = fts {
+            run.await;
         }
     })
     .await;
@@ -153,6 +159,7 @@ pub fn start(ctx: crate::daemon::commands::indexing::Ctx) -> tokio::task::JoinHa
             }
             version_tick(&ctx);
             bounded::tick(&ctx);
+            fts::tick(&ctx);
         }
     })
 }

@@ -292,7 +292,7 @@ impl Coordinator {
 
     /// `runExclusive(name, quiesce, fn, options)`'s admission.
     fn exclusive(&'static self, name: &'static str, queue_shared: bool, pending_reads: Option<Window>, stop: Stop) -> Result<Exclusive, Refusal> {
-        if pending_reads.is_some() && (!["version-cleanup", "bounded-maintenance"].contains(&name) || !queue_shared) {
+        if pending_reads.is_some() && (!["version-cleanup", "bounded-maintenance", "fts-refresh"].contains(&name) || !queue_shared) {
             return Err(Refusal::plain("pending reads require queued prune-only or bounded cleanup"));
         }
         let mut inner = self.lock();
@@ -385,7 +385,7 @@ impl Exclusive {
     pub fn open_read_window(&self, allowed: Window) -> Result<(), Refusal> {
         let gone = {
             let mut inner = self.coord.lock();
-            if inner.state != State::Exclusive("version-cleanup") || !inner.queue_shared {
+            if !matches!(inner.state, State::Exclusive("version-cleanup" | "fts-refresh")) || !inner.queue_shared {
                 return Err(Refusal::plain("current-version reads require exclusive prune-only cleanup"));
             }
             inner.window = Some(allowed);

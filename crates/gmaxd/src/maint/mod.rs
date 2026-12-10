@@ -7,7 +7,7 @@
 //!   reads the receipt, `--coverage` counts what the index does not cover.
 
 pub(crate) mod cleanup;
-mod fts;
+pub mod fts;
 pub(crate) mod host;
 
 use anyhow::{Result, anyhow, bail};
