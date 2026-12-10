@@ -38,7 +38,7 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use crate::daemon::paused::search::{PAUSED_QUERY_TIMEOUT, query_timeout};
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, Semaphore, SemaphorePermit, oneshot, watch};
 
@@ -85,6 +85,9 @@ struct Inner {
     next_id: u64,
     /// `pausedReason`.
     paused: Option<String>,
+    /// `shutdownAbortControllers`: the stop flags of the requests registered
+    /// before their project lock ([`Request`]).
+    requests: Vec<Weak<AtomicBool>>,
 }
 
 enum Admission {
@@ -118,6 +121,7 @@ impl Coordinator {
                 tasks: Vec::new(),
                 next_id: 0,
                 paused: None,
+                requests: Vec::new(),
             }),
             drained: Notify::new(),
             ended: Notify::new(),
@@ -342,6 +346,8 @@ struct Pause {
     settled: watch::Sender<bool>,
     gate: Semaphore,
     waiting: AtomicUsize,
+    /// Woken when a pause sets the requests' stop flags.
+    stopped: Notify,
 }
 
 static PAUSE: LazyLock<Pause> = LazyLock::new(|| Pause::new(&COORD));
@@ -354,6 +360,7 @@ impl Pause {
             settled: watch::Sender::new(true),
             gate: Semaphore::new(1),
             waiting: AtomicUsize::new(0),
+            stopped: Notify::new(),
         }
     }
 
@@ -373,8 +380,22 @@ impl Pause {
             inner.paused = Some(reason.to_string());
             self.settled.send_replace(false);
             *self.draining.lock().unwrap_or_else(|e| e.into_inner()) = Coordinator::abort_running(&inner);
+            for stop in inner.requests.iter().filter_map(Weak::upgrade) {
+                stop.store(true, Ordering::SeqCst);
+            }
         }
+        self.stopped.notify_waiters();
         true
+    }
+
+    /// Registers a request's stop flag under the coordinator's lock, so a
+    /// pause either sets it or is already the reason its admission sees.
+    fn request(&'static self) -> Request {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut inner = self.coord.lock();
+        inner.requests.retain(|w| w.strong_count() > 0);
+        inner.requests.push(Arc::downgrade(&stop));
+        Request { stop, pause: self }
     }
 
     /// Waits for the operations running when the pause began.
@@ -408,6 +429,76 @@ impl Pause {
         }
         op._paused_read = permit.ok();
         Ok(op)
+    }
+}
+
+/// 1 request of a command that takes a project lock (`index`, `add`,
+/// `ensure-project`, `remove`, `summarize`), from before its lock until it
+/// ends: its `AbortController` in `shutdownAbortControllers`. A pause that
+/// begins while it is registered sets its stop flag, so a lock wait ends
+/// with `KeyedMutex`'s `Aborted`, and a flag set when the lock comes answers
+/// the same; a request registered after the pause is refused `DAEMON_PAUSED`
+/// at admission, as `runSharedOperation` refuses it.
+pub struct Request {
+    stop: Arc<AtomicBool>,
+    pause: &'static Pause,
+}
+
+/// `KeyedMutex`'s `abortError()`, a plain `Error`.
+fn aborted() -> Refusal {
+    Refusal::plain("Aborted")
+}
+
+impl Request {
+    /// The request's stop flag, its abort signal.
+    pub fn stop(&self) -> &Arc<AtomicBool> {
+        &self.stop
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// `withProjectLock(root, signal)`: 1 operation per project root at a
+    /// time; `Aborted` when the flag is set before the lock comes, while it
+    /// waits or as it comes.
+    pub async fn project_lock(&self, root: &str) -> Result<OwnedMutexGuard<()>, Refusal> {
+        let lock = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_string()).or_default().clone();
+        let acquire = lock.lock_owned();
+        tokio::pin!(acquire);
+        let guard = loop {
+            let stopped = self.pause.stopped.notified();
+            tokio::pin!(stopped);
+            stopped.as_mut().enable();
+            if self.stopped() {
+                return Err(aborted());
+            }
+            tokio::select! {
+                guard = &mut acquire => break guard,
+                () = &mut stopped => {}
+            }
+        };
+        if self.stopped() {
+            return Err(aborted());
+        }
+        Ok(guard)
+    }
+
+    /// [`admit_with_stop`] with the request's flag. A pause that begins
+    /// between the lock and the admission set the flag, so it answers
+    /// `Aborted` too.
+    pub async fn admit(&self, name: &'static str) -> Result<Running, Refusal> {
+        match self.pause.admit(name, Some(self.stop.clone())).await {
+            Err(refusal) if refusal.code == Some("DAEMON_PAUSED") && self.stopped() => Err(aborted()),
+            other => other,
+        }
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        let mut inner = self.pause.coord.lock();
+        inner.requests.retain(|w| w.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &self.stop)));
     }
 }
 
@@ -521,6 +612,11 @@ pub async fn admit(name: &'static str) -> Result<Running, Refusal> {
 /// (`runSharedOperation(name, signal, ...)`).
 pub async fn admit_with_stop(name: &'static str, stop: &Arc<AtomicBool>) -> Result<Running, Refusal> {
     PAUSE.admit(name, Some(stop.clone())).await
+}
+
+/// A new [`Request`], registered before its project lock.
+pub fn request() -> Request {
+    PAUSE.request()
 }
 
 /// `pausedReason`, `None` while active.
@@ -777,6 +873,54 @@ mod tests {
         assert!(!late.is_finished());
         pause.settled.send_replace(true);
         assert!(late.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_pause_aborts_the_requests_waiting_for_their_project_lock() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let holder = pause.request();
+        let held = holder.project_lock("/r6-3l/lock-wait").await.unwrap();
+        let op = holder.admit("index-project").await.unwrap();
+        let waiting = tokio::spawn(async move {
+            let request = pause.request();
+            request.project_lock("/r6-3l/lock-wait").await.map(drop)
+        });
+        settle().await;
+        assert!(!waiting.is_finished());
+        assert!(pause.begin("test"));
+        assert!(holder.stop().load(Ordering::SeqCst));
+        // The waiter ends at once, while the lock is still held.
+        assert_eq!(waiting.await.unwrap().err().unwrap().response(), json!({"ok": false, "error": "Aborted"}));
+        // A request registered after the pause waits for the lock and is
+        // refused paused at admission.
+        let late = tokio::spawn(async move {
+            let request = pause.request();
+            let _lock = request.project_lock("/r6-3l/lock-wait").await?;
+            request.admit("remove-project").await.map(drop)
+        });
+        settle().await;
+        assert!(!late.is_finished());
+        drop((op, held));
+        assert_eq!(late.await.unwrap().err().unwrap().code, Some("DAEMON_PAUSED"));
+        assert_eq!(c.lock().requests.len(), 1);
+        drop(holder);
+        assert!(c.lock().requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_request_stopped_before_or_as_its_lock_comes_is_aborted() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let before = pause.request();
+        let locked = pause.request();
+        let _lock = locked.project_lock("/r6-3l/as-it-comes").await.unwrap();
+        assert!(pause.begin("test"));
+        // Registered before the pause, the lock free: KeyedMutex refuses it.
+        assert_eq!(before.project_lock("/r6-3l/free").await.err().unwrap(), Refusal::plain("Aborted"));
+        // The lock already held when the pause began: admission answers the
+        // abort, not the pause.
+        assert_eq!(locked.admit("add-project").await.err().unwrap(), Refusal::plain("Aborted"));
     }
 
     #[tokio::test]

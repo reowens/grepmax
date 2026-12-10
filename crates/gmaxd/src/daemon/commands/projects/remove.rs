@@ -14,10 +14,19 @@ use std::path::Path;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// The `remove` stream: the project lock, a shared `remove-project`
-/// operation, then the removal and its `done` line.
+/// operation, then the removal and its `done` line. A pause that begins
+/// before the lock comes answers `Aborted`; once running, the removal ends
+/// as Node's does, which never reads its signal.
 pub async fn run(ctx: Ctx, root: String, tx: UnboundedSender<Value>) {
-    let _lock = ops::project_lock(&root).await;
-    let _op = match ops::admit("remove-project").await {
+    let request = ops::request();
+    let _lock = match request.project_lock(&root).await {
+        Ok(lock) => lock,
+        Err(refusal) => {
+            let _ = tx.send(done(refusal.response()));
+            return;
+        }
+    };
+    let _op = match request.admit("remove-project").await {
         Ok(op) => op,
         Err(refusal) => {
             let _ = tx.send(done(refusal.response()));
