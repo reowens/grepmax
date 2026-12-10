@@ -181,6 +181,29 @@ pub fn decompress(stored: &[u8], dict: &[u8]) -> Result<Option<Vec<u8>>> {
     Ok(Some(out))
 }
 
+/// lmdb-js `compression: true` on write (`Compression::compress`, start
+/// offset 0): a value of [`COMPRESSION_THRESHOLD`] bytes or more, or one
+/// whose first byte is 250 or above, is stored as 254 and a 24-bit length
+/// (255 and a 48-bit length from 16 MiB) then its LZ4 block against the
+/// dictionary, trimmed to a multiple of 8 bytes; any other value as it is.
+pub fn compress(value: &[u8], dict: &[u8]) -> Result<Vec<u8>> {
+    if value.len() < COMPRESSION_THRESHOLD && value.first().is_none_or(|&b| b < 250) {
+        return Ok(value.to_vec());
+    }
+    let block = lmdb_js_sys::lz4_compress(&dict[..dict.len() & !7], value)
+        .ok_or_else(|| anyhow!("lz4 could not compress a value of {} bytes", value.len()))?;
+    let n = value.len() as u64;
+    let mut out = if n >= 0x100_0000 {
+        let mut h = vec![255, 0];
+        h.extend_from_slice(&n.to_be_bytes()[2..]);
+        h
+    } else {
+        vec![254, (n >> 16) as u8, (n >> 8) as u8, n as u8]
+    };
+    out.extend_from_slice(&block);
+    Ok(out)
+}
+
 /// msgpackr's encoder for a flat object with `useRecords` on and no shared
 /// structures: each `pack` starts its record ids at 0x40, so every value
 /// carries its own definition, `d4 72 40`, the field names as an array, then

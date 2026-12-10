@@ -126,11 +126,12 @@ fn a_missing_cache_does_not_open_read_only() {
 }
 
 #[test]
-fn a_value_needing_compression_is_refused() {
+fn a_long_value_is_stored_compressed() {
     let c = open("compress");
     let e = MetaEntry::indexed("h", 1.5, 1.0, 1.0, true, Some(&"g".repeat(1100)));
-    assert!(c.put("/r/a.ts", &e, false).is_err());
-    assert_eq!(c.get("/r/a.ts").unwrap(), None);
+    c.put("/r/a.ts", &e, false).unwrap();
+    assert_eq!(c.raw("/r/a.ts").unwrap().unwrap()[0], 254);
+    assert_eq!(c.get("/r/a.ts").unwrap(), Some(e));
 }
 
 #[test]

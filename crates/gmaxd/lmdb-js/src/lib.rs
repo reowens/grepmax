@@ -74,3 +74,43 @@ unsafe extern "C" {
     pub fn mdb_cursor_close(cursor: *mut MDB_cursor);
     pub fn mdb_cursor_get(cursor: *mut MDB_cursor, key: *mut MDB_val, data: *mut MDB_val, op: c_int) -> c_int;
 }
+
+unsafe extern "C" {
+    fn lmdbjs_lz4_bound(size: c_int) -> c_int;
+    fn lmdbjs_lz4_compress(
+        dict: *const c_char,
+        dict_size: c_int,
+        src: *const c_char,
+        src_size: c_int,
+        dst: *mut c_char,
+        dst_capacity: c_int,
+    ) -> c_int;
+}
+
+/// lmdb-js's LZ4 block compression of `src` against `dict`, with its own
+/// copy of LZ4 and acceleration 1: the bytes `Compression::compress` writes
+/// after its header. `None` when LZ4 cannot compress it.
+pub fn lz4_compress(dict: &[u8], src: &[u8]) -> Option<Vec<u8>> {
+    let src_size = c_int::try_from(src.len()).ok()?;
+    let dict_size = c_int::try_from(dict.len()).ok()?;
+    let bound = unsafe { lmdbjs_lz4_bound(src_size) };
+    if bound <= 0 {
+        return None;
+    }
+    let mut out = vec![0u8; bound as usize];
+    let written = unsafe {
+        lmdbjs_lz4_compress(
+            dict.as_ptr().cast(),
+            dict_size,
+            src.as_ptr().cast(),
+            src_size,
+            out.as_mut_ptr().cast(),
+            bound,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    out.truncate(written as usize);
+    Some(out)
+}
