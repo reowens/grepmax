@@ -31,6 +31,8 @@ struct State {
     gone: bool,
     /// The running queue's batch control, once the watcher has one.
     control: Option<Arc<BatchControl>>,
+    /// The daemon is stopping the watcher.
+    closed: bool,
 }
 
 #[derive(Default)]
@@ -59,6 +61,16 @@ impl WriteHold {
         s.requested = Some(grace_ms);
         if let Some(control) = &s.control {
             control.pause(grace_ms);
+        }
+    }
+
+    /// `processor.close()`, before the watcher is told to stop: a running
+    /// batch is cancelled now and no batch starts after it.
+    pub fn close(&self) {
+        let mut s = self.lock();
+        s.closed = true;
+        if let Some(control) = &s.control {
+            control.close();
         }
     }
 
@@ -92,6 +104,9 @@ impl WriteHold {
         let mut s = self.lock();
         if let Some(grace) = s.requested {
             control.pause(grace);
+        }
+        if s.closed {
+            control.close();
         }
         s.control = Some(control);
     }
@@ -129,6 +144,21 @@ mod tests {
         assert_eq!(hold.requested(), Some(0));
         hold.release();
         assert_eq!(hold.requested(), None);
+    }
+
+    #[test]
+    fn a_close_cancels_the_batch_before_or_after_attach() {
+        let hold = WriteHold::new(None);
+        let control = BatchControl::new(system_clock());
+        hold.attach(control.clone());
+        control.begin_batch(60_000);
+        hold.close();
+        assert_eq!(control.aborted(), Some(AbortReason::Cancelled));
+        let early = WriteHold::new(None);
+        early.close();
+        let control = BatchControl::new(system_clock());
+        early.attach(control.clone());
+        assert!(control.is_closed());
     }
 
     #[test]

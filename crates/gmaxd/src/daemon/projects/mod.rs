@@ -256,8 +256,8 @@ impl Projects {
         Ok(())
     }
 
-    /// `WatcherManager.unwatchProject`: stop the root's watcher after its
-    /// current batch and wait for it. Its recovery evidence and queue go;
+    /// `WatcherManager.unwatchProject`: cancel the root's running batch, stop
+    /// its watcher and wait for it. Its recovery evidence and queue go;
     /// its counters stay.
     pub fn unwatch(&self, root: &str) -> Result<()> {
         let _op = self.ops.lock().unwrap_or_else(|e| e.into_inner());
@@ -355,7 +355,7 @@ impl Projects {
         *self.held.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let all: Vec<(String, Watched)> = self.watched.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
         for (_, w) in &all {
-            w.stop.store(true, Ordering::SeqCst);
+            close(w);
         }
         let mut first_err = None;
         for (root, w) in all {
@@ -486,8 +486,15 @@ impl Projects {
     }
 }
 
-fn join(root: &str, w: Watched) -> Result<()> {
+/// `processor.close()` then the stop: the running batch is cancelled, its
+/// unfinished files requeued, as Node's unwatch and shutdown cancel it.
+fn close(w: &Watched) {
+    w.hold.close();
     w.stop.store(true, Ordering::SeqCst);
+}
+
+fn join(root: &str, w: Watched) -> Result<()> {
+    close(&w);
     match w.thread.join() {
         Ok(result) => result,
         Err(_) => Err(anyhow!("the watcher thread for {root} panicked")),
