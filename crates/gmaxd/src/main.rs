@@ -145,6 +145,10 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         on_commit,
     ));
     walk::watch::cli::install_stop_handler();
+    // The daemon owns the store (`markIndexOwner`), and its maintenance loop
+    // starts by checking the path and id indexes.
+    write::index_check::own(&store_dir, || daemon::commands::indexing::ops::paused_reason().is_none());
+    write::index_check::start(&store_dir).await;
     // `serve --watch --root`: that root is watched for the daemon's life,
     // registered or not, before the store opens, since its watcher creates
     // the table in a store that has none.
@@ -257,6 +261,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     daemon::commands::llm::shutdown().await;
     let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
+    // `VectorDB.close()` waits up to 10 s for a running index check.
+    let closing = store_dir.clone();
+    tokio::task::spawn_blocking(move || write::index_check::close(&closing, std::time::Duration::from_secs(10))).await?;
     eprintln!("[gmaxd] {}", process_usage());
     watched.and(stopped)
 }

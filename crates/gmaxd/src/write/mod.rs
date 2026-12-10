@@ -7,6 +7,7 @@
 //!
 //! Not here: the store lease (`src/lease/`) and MetaCache writes (`src/meta/`).
 
+pub mod index_check;
 pub mod replay;
 pub mod rows;
 pub mod table;
