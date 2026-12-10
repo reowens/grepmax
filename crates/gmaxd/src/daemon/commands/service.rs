@@ -51,7 +51,7 @@ fn ping(server: &crate::Server) -> Value {
     let paused = crate::daemon::commands::indexing::ops::paused_reason().is_some();
     m.insert("resourceGeneration".into(), if paused { Value::Null } else { json!(1) });
     m.insert("rebuildPending".into(), json!(rebuild_pending(&generation.home)));
-    let migrations = generation.migrating_projects();
+    let migrations = crate::daemon::migration::status(&generation.home);
     if !migrations.is_empty() {
         m.insert("embeddingMigrations".into(), Value::Array(migrations));
     }

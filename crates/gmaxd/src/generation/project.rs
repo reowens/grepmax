@@ -81,9 +81,10 @@ impl ProjectGeneration {
         Ok(())
     }
 
-    /// `embeddingMigrationStatus`: each registered project migrating to
-    /// this generation in place. gmaxd keeps no migration progress, so the
-    /// counts are null, as Node answers before a project's first batch. A
+    /// `embeddingMigrationStatus` with no counts: each registered project
+    /// migrating to this generation in place, its counts null, as Node
+    /// answers before a project's first count. A daemon answers from
+    /// `crate::daemon::migration`; this is its answer without a tracker. A
     /// registry that cannot be read lists none.
     pub fn migrating_projects(&self) -> Vec<Value> {
         let Ok(projects) = load_registry(&self.home) else { return Vec::new() };

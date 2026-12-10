@@ -2,10 +2,11 @@
 //! (`src/lib/output/index-state-footer.ts`), which a search answers with.
 //!
 //! Differs from Node: gmaxd has no full index in flight (`indexProgress`),
-//! no embedding migration progress, no polling fallback and
-//! no terminal-failure or coverage-gap tracking, so `degraded` is only an
-//! incomplete catch-up scan's (`degradedRoots`), `watcherMode` is `native`
-//! and `migration` never appears.
+//! no polling fallback and no terminal-failure or coverage-gap tracking in
+//! the health, so `degraded` is only an incomplete catch-up scan's
+//! (`degradedRoots`) and `watcherMode` is `native`. An in-place embedding
+//! migration's progress comes from `crate::daemon::migration`
+//! ([`with_migration`]).
 
 use super::health::{HealthState, progress_json};
 use crate::walk::watch::queue::Progress;
@@ -50,6 +51,29 @@ pub fn index_state(health: Option<HealthState>, watched: bool, status: Option<&s
     Value::Object(m)
 }
 
+/// `indexState`'s migration part: a migrating root answers a mix of old
+/// and new rows, flagged partial like the initial index. Its last counted
+/// progress sits after `pendingFiles`, whenever there is one (paused too);
+/// while files are left the root is indexing and `pendingFiles` is at least
+/// the files left. Applied before [`paused`].
+pub fn with_migration(state: &mut Value, migration: Option<crate::daemon::migration::Progress>) {
+    let (Some(p), Value::Object(m)) = (migration, state) else { return };
+    if p.files_left > 0 {
+        let pending = m.get("pendingFiles").and_then(Value::as_u64).unwrap_or(0);
+        m.insert("pendingFiles".into(), json!(pending.max(p.files_left as u64)));
+        m.insert("indexing".into(), json!(true));
+    }
+    let mut out = Map::new();
+    for (k, v) in std::mem::take(m) {
+        let after = k == "pendingFiles";
+        out.insert(k, v);
+        if after {
+            out.insert("migration".into(), p.to_json());
+        }
+    }
+    *m = out;
+}
+
 /// A paused daemon's index state: nothing indexing, pending or verifying,
 /// and no queue (`this.pausedReason == null && ...` in `indexState`).
 pub fn paused(state: &mut Value) {
@@ -84,7 +108,12 @@ pub fn footer(state: &Value) -> Option<String> {
         let reason = state.get("watcherReason").and_then(Value::as_str).unwrap_or("coverage incomplete");
         issues.push(format!("watcher degraded: {reason}"));
     }
-    if flag("catchupRunning") {
+    // A migration re-embeds through the catch-up scan, so its own line, with
+    // files done and left, stands for the catch-up while files are left.
+    let migration = state.get("migration");
+    let mig = |k: &str| migration.and_then(|m| m.get(k)).and_then(Value::as_f64).unwrap_or(0.0);
+    let migrating = mig("filesLeft") > 0.0;
+    if flag("catchupRunning") && !migrating {
         issues.push("reconciling filesystem changes".into());
     }
     if !issues.is_empty() {
@@ -101,6 +130,15 @@ pub fn footer(state: &Value) -> Option<String> {
     let pending = num("pendingFiles");
     if flag("verifying") {
         return Some(format!("[index: verifying ~{pending} files · coverage not yet verified]"));
+    }
+    if migration.is_some() && migrating {
+        let failed = mig("filesFailed");
+        let failed = if failed != 0.0 { format!(" · {failed} failed") } else { String::new() };
+        return Some(format!(
+            "[index: migrating embeddings · {} files done · {} left{failed} · results may be incomplete — retry for full coverage]",
+            mig("filesDone"),
+            mig("filesLeft")
+        ));
     }
     let mut parts = vec!["index: syncing".to_string()];
     if pending > 0.0 {
