@@ -38,6 +38,18 @@ impl StoreSlot {
         Ok(store)
     }
 
+    /// Opens the store afresh and serves it whatever version it is at: after
+    /// a rebuild drops and recreates the table its versions start again, so
+    /// a commit's reopen would keep the dropped table's handle. A new
+    /// session too, so nothing cached from the dropped table is read. On a
+    /// blocking thread, as [`Self::after_commit`].
+    pub fn replace(&self, handle: &tokio::runtime::Handle) -> Result<()> {
+        let _serial = self.reopen.lock().unwrap_or_else(|e| e.into_inner());
+        let store = Arc::new(handle.block_on(Store::open(&self.dir))?);
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = Some(store);
+        Ok(())
+    }
+
     /// After a commit, on the watcher's thread.
     pub fn after_commit(&self, handle: &tokio::runtime::Handle) {
         let _serial = self.reopen.lock().unwrap_or_else(|e| e.into_inner());

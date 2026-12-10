@@ -11,6 +11,7 @@ pub mod fts;
 pub mod index;
 pub mod ops;
 pub mod optimize;
+pub mod repair;
 
 use crate::daemon::{Cmd, Reply};
 use futures::future::BoxFuture;
@@ -70,7 +71,8 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
                         "code": "REBUILD_PROTOCOL_REQUIRED",
                     })));
                 }
-                None
+                let ctx = Ctx::of(server);
+                Some(stream(move |tx| repair::repair_rebuild(ctx, tx)))
             }
             "index" => {
                 let root = crate::js_string(cmd.get("root"));
