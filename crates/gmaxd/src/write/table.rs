@@ -5,10 +5,14 @@
 //! `mergeInsert("id").whenMatchedUpdateAll()` patch), `getStoredRows` and
 //! `ensureScalarIndex` for `id_idx` and `path_idx`.
 //!
-//! Left to other parts of the daemon: the store lease, the write gate and
-//! maintenance bookkeeping (`markWriteCommitted`), and the disk-pressure check
-//! `insertBatch` runs first (`ensureDiskOk`).
+//! Each write is counted as `withWriteGate` counts it, so the daemon's path
+//! and id index check runs when the last one drains (`index_check`).
+//!
+//! Left to other parts of the daemon: the store lease, the write gate's
+//! refusals and maintenance bookkeeping (`markWriteCommitted`), and the
+//! disk-pressure check `insertBatch` runs first (`ensureDiskOk`).
 
+use super::index_check;
 use super::rows::{Embedding, Record, RowPosition, StoredFileRows, StoredRow, kept_row_key_of};
 use crate::embed::{VECTOR_DIM, reuse_key};
 use anyhow::{Context, Result, anyhow, bail};
@@ -25,6 +29,7 @@ use lancedb::index::Index;
 use lancedb::index::scalar::BTreeIndexBuilder;
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub const TABLE_NAME: &str = "chunks";
 /// `CONFIG.COLBERT_DIM`.
@@ -196,12 +201,13 @@ pub(crate) fn is_missing_table(e: &lancedb::Error) -> bool {
 pub struct WriteTable {
     pub db: lancedb::Connection,
     pub vector_dim: i32,
+    dir: String,
 }
 
 impl WriteTable {
     pub async fn connect(dir: &str) -> Result<Self> {
         let db = lancedb::connect(dir).execute().await.context("connect")?;
-        Ok(Self { db, vector_dim: VECTOR_DIM as i32 })
+        Ok(Self { db, vector_dim: VECTOR_DIM as i32, dir: dir.to_string() })
     }
 
     /// `seedRow()`: the row a new table is created with and that is deleted
@@ -253,6 +259,7 @@ impl WriteTable {
     /// and delete that row; an existing table is validated and gains the
     /// additive columns it lacks.
     pub async fn ensure_table(&self) -> Result<Table> {
+        let _write = index_check::write(&self.dir);
         let table = match self.db.open_table(TABLE_NAME).execute().await {
             Ok(t) => t,
             Err(e) if is_missing_table(&e) => {
@@ -314,6 +321,7 @@ impl WriteTable {
                 );
             }
         }
+        let _write = index_check::write(&self.dir);
         let table = self.ensure_table().await?;
         let schema = table.schema().await?;
         let batch = records_batch(&schema, records)?;
@@ -361,6 +369,7 @@ impl WriteTable {
                 unique.push(p);
             }
         }
+        let _write = index_check::write(&self.dir);
         let Some(table) = self.open_existing().await? else { return Ok(()) };
         for slice in unique.chunks(DELETE_BATCH) {
             let values = slice.iter().map(|p| format!("'{}'", escape_sql(p))).collect::<Vec<_>>().join(",");
@@ -395,6 +404,7 @@ impl WriteTable {
     #[allow(dead_code)]
     pub async fn delete_paths_with_prefix(&self, prefix: &str) -> Result<()> {
         let dir = if prefix.ends_with('/') { prefix.to_string() } else { format!("{prefix}/") };
+        let _write = index_check::write(&self.dir);
         let Some(table) = self.open_existing().await? else { return Ok(()) };
         table.delete(path_starts_with(&dir).as_str()).await?;
         Ok(())
@@ -408,6 +418,7 @@ impl WriteTable {
         if patches.is_empty() {
             return Ok(true);
         }
+        let _write = index_check::write(&self.dir);
         let Some(table) = self.open_existing().await? else { return Ok(false) };
         let indexed = table.list_indices().await?.iter().any(|i| i.columns.len() == 1 && i.columns[0] == "id");
         if !indexed {
@@ -512,27 +523,37 @@ impl WriteTable {
     /// of its indexed rows is replaced; an index on the column under another
     /// name is left alone. Answers built, refreshed, current or skipped.
     pub async fn ensure_scalar_index(&self, column: &str, name: &str) -> Result<&'static str> {
-        let Some(table) = self.open_existing().await? else { return Ok("skipped") };
+        index_check::checked(&self.dir);
+        Ok(self.scalar_index(column, name).await?.0)
+    }
+
+    /// The body of `ensureScalarIndex` inside its write gate: the outcome,
+    /// the unindexed rows of the index it replaced and the build's time.
+    pub(crate) async fn scalar_index(&self, column: &str, name: &str) -> Result<(&'static str, u64, Duration)> {
+        let _write = index_check::write(&self.dir);
+        let Some(table) = self.open_existing().await? else { return Ok(("skipped", 0, Duration::ZERO)) };
         let indices = table.list_indices().await?;
         let existing = indices.iter().find(|i| i.name == name || i.columns.iter().any(|c| c == column));
+        let mut unindexed = 0;
         if let Some(e) = existing {
             if e.name != name {
-                return Ok("current");
+                return Ok(("current", 0, Duration::ZERO));
             }
             let stats = table.index_stats(&e.name).await?;
-            let unindexed = stats.as_ref().map_or(0, |s| s.num_unindexed_rows);
+            unindexed = stats.as_ref().map_or(0, |s| s.num_unindexed_rows) as u64;
             let indexed = stats.as_ref().map_or(0, |s| s.num_indexed_rows);
             if unindexed as f64 <= 0.2 * (indexed.max(1) as f64) {
-                return Ok("current");
+                return Ok(("current", 0, Duration::ZERO));
             }
         }
+        let start = Instant::now();
         table
             .create_index(&[column], Index::BTree(BTreeIndexBuilder::default()))
             .name(name.to_string())
             .replace(true)
             .execute()
             .await?;
-        Ok(if existing.is_some() { "refreshed" } else { "built" })
+        Ok((if existing.is_some() { "refreshed" } else { "built" }, unindexed, start.elapsed()))
     }
 }
 

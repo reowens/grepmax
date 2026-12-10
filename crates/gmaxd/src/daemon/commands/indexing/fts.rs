@@ -112,6 +112,7 @@ fn build_missing(store_dir: &str, handle: &tokio::runtime::Handle) -> Result<(&'
 }
 
 async fn build_on_table(store_dir: &str) -> Result<(&'static str, u64)> {
+    let _write = crate::write::index_check::write(store_dir);
     let start = Instant::now();
     let db = WriteTable::connect(store_dir).await?;
     let Some(table) = db.open_existing().await? else { bail!("no indexed table to build an FTS index on") };
