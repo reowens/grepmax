@@ -104,3 +104,38 @@ impl MetaStore for MetaCache {
         }
     }
 }
+
+/// The daemon's 1 handle, shared by every project's processor: LMDB allows
+/// 1 environment per file per process, and each write is its own
+/// transaction, so the processors' writes serialize on LMDB's writer lock.
+impl MetaStore for std::sync::Arc<MetaCache> {
+    fn lmdb(&self) -> Option<&MetaCache> {
+        Some(self)
+    }
+
+    fn get(&self, path: &str) -> Option<port::MetaEntry> {
+        MetaStore::get(self.as_ref(), path)
+    }
+
+    fn put(&mut self, path: &str, entry: port::MetaEntry, rows_updated: bool) {
+        if let Err(err) = MetaCache::put(self, path, &from_port(&entry), rows_updated) {
+            panic!("MetaCache write of {path} failed: {err:#}");
+        }
+    }
+
+    fn delete(&mut self, path: &str) {
+        if let Err(err) = MetaCache::delete(self, path) {
+            panic!("MetaCache delete of {path} failed: {err:#}");
+        }
+    }
+
+    fn delete_prefix(&mut self, prefix: &str) {
+        if let Err(err) = MetaCache::delete_prefix(self, prefix) {
+            panic!("MetaCache delete of {prefix}* failed: {err:#}");
+        }
+    }
+
+    fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
+        MetaStore::keys_with_prefix(self.as_ref(), prefix)
+    }
+}

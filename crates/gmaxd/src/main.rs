@@ -120,6 +120,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let watch = args.iter().any(|(k, v)| k == "watch" && v != "0");
     let started = Instant::now();
     let embedder = Arc::new(embed::Embedder::new(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?))?);
+    let watch_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let watcher = if watch {
         let root = paths::resolve(&std::env::current_dir()?.to_string_lossy(), &one(args, "root")?);
         if !roots.contains(&root) {
@@ -127,14 +128,16 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         }
         walk::watch::cli::install_stop_handler();
         Some(serve_watch::spawn(serve_watch::WatchOptions {
-            root,
+            root: root.clone(),
             store_dir: walk::node_path::resolve(&store_dir),
-            meta_path: one(args, "meta")?,
+            meta: Arc::new(index::cli::open_meta(&one(args, "meta")?)?),
             generation_mark: Some(match args.iter().find(|(k, _)| k == "generation-mark") {
                 Some((_, v)) => v.clone(),
                 None => generation::configured_mark(&generation::default_home())?,
             }),
             embedder: embedder.clone(),
+            stop: watch_stop.clone(),
+            health: Arc::new(daemon::projects::health::ProjectHealth::new(&root)),
         })?)
     } else {
         None
@@ -157,24 +160,25 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let listener = UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
     eprintln!("[gmaxd] listening on {} after {} ms", socket.display(), started.elapsed().as_millis());
     let server = Arc::new(Server { store: std::sync::RwLock::new(Arc::new(store)), encoder, roots, started });
-    if let Some(w) = &watcher {
+    let mut watch_thread = None;
+    if let Some(w) = watcher {
         let (server, handle, dir) = (server.clone(), tokio::runtime::Handle::current(), store_dir.clone());
-        w.start(Box::new(move || {
+        watch_thread = Some(w.start(Box::new(move || {
             let current = server.store();
             match handle.block_on(current.reopen(&dir)) {
                 Ok(next) => *server.store.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next),
                 Err(e) => eprintln!("[gmaxd] store reopen after a commit failed: {e:#}"),
             }
-        }))?;
+        }))?);
     }
     let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
     loop {
         tokio::select! {
             _ = stop_rx.recv() => break,
-            _ = tick.tick(), if watcher.is_some() => {
-                let stopped = walk::watch::cli::STOP.load(std::sync::atomic::Ordering::SeqCst);
-                if stopped || watcher.as_ref().is_some_and(|w| w.thread.is_finished()) {
+            _ = tick.tick(), if watch_thread.is_some() => {
+                let stopped = walk::watch::cli::SIGNALLED.load(std::sync::atomic::Ordering::SeqCst);
+                if stopped || watch_thread.as_ref().is_some_and(|t| t.is_finished()) {
                     break;
                 }
             }
@@ -192,10 +196,10 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     drop(listener);
     let _ = std::fs::remove_file(&socket);
-    let watched = match watcher {
-        Some(w) => {
-            walk::watch::cli::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
-            match tokio::task::spawn_blocking(move || w.thread.join()).await? {
+    let watched = match watch_thread {
+        Some(thread) => {
+            watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            match tokio::task::spawn_blocking(move || thread.join()).await? {
                 Ok(result) => result,
                 Err(_) => Err(anyhow!("the watcher thread panicked")),
             }

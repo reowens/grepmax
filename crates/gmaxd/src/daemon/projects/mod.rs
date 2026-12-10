@@ -1,0 +1,333 @@
+//! Several projects in 1 daemon: which projects are watched, why, and how
+//! each one is doing.
+//!
+//! - [`leases`]: `watch-leases.ts`, who wants which project watched.
+//! - [`health`]: `WatcherManager.health(root)`, shared with the daemon.
+//! - [`Projects`]: the daemon's side of `WatcherManager` and of `Daemon`'s
+//!   `watchProject`, `requestWatch`, `releaseWatch`, `sweepWatchLeases` and
+//!   startup step 8. Each watched project runs its own watcher thread
+//!   (`crate::serve_watch`) with its own stop flag; every thread writes
+//!   through 1 MetaCache handle, opened from `<home>/cache/meta.lmdb` (or a
+//!   given path) on first use, which the index command reuses.
+//!
+//! The IPC commands (`watch`, `unwatch`, `status`) are not here; they call
+//! these methods. Methods that start or stop a watcher block until it is
+//! ready or joined, so an async caller runs them on a blocking thread.
+
+pub mod health;
+pub mod leases;
+
+use crate::embed::Embedder;
+use crate::generation::project::ProjectGeneration;
+use crate::generation::registry::load_registry;
+use crate::meta::MetaCache;
+use crate::serve_watch::{self, OnCommit};
+use anyhow::{Result, anyhow};
+use health::ProjectHealth;
+use leases::{LeaseRequest, WatchLease, WatchLeases};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+/// `GMAX_WATCH_ALL=1`: every indexed project is watched for the daemon's
+/// whole life, leases or not.
+pub fn watch_all() -> bool {
+    std::env::var("GMAX_WATCH_ALL").as_deref() == Ok("1")
+}
+
+/// `HEARTBEAT_INTERVAL_MS`: how often the daemon sweeps dead leases.
+pub const SWEEP_INTERVAL_MS: u64 = 60 * 1000;
+
+pub struct ProjectsConfig {
+    /// `PATHS.globalRoot`: the registry, the leases file and the cache.
+    pub home: PathBuf,
+    pub store_dir: String,
+    /// The MetaCache file; `<home>/cache/meta.lmdb` when `None`.
+    pub meta_path: Option<String>,
+    /// The mark written on each entry; the configured generation's when `None`.
+    pub generation_mark: Option<String>,
+    pub embedder: Arc<Embedder>,
+    /// `null` for a daemon whose leases live only in memory.
+    pub leases_file: Option<PathBuf>,
+}
+
+/// Called on a watcher thread after each committed write.
+pub type CommitHook = Arc<dyn Fn() + Send + Sync>;
+
+struct Watched {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Result<()>>,
+}
+
+pub struct Projects {
+    config: ProjectsConfig,
+    on_commit: CommitHook,
+    meta: Mutex<Option<Arc<MetaCache>>>,
+    /// `processors`: the roots with a running watcher.
+    watched: Mutex<HashMap<String, Watched>>,
+    /// Health per root, kept across an unwatch as Node keeps its counters.
+    health: Mutex<HashMap<String, Arc<ProjectHealth>>>,
+    leases: Mutex<WatchLeases>,
+    /// Serializes watch and unwatch, as `pendingOps` keeps 1 per root.
+    ops: Mutex<()>,
+}
+
+impl Projects {
+    pub fn new(config: ProjectsConfig, on_commit: CommitHook) -> Self {
+        let leases = Mutex::new(WatchLeases::new(config.leases_file.clone()));
+        Projects {
+            config,
+            on_commit,
+            meta: Mutex::new(None),
+            watched: Mutex::new(HashMap::new()),
+            health: Mutex::new(HashMap::new()),
+            leases,
+            ops: Mutex::new(()),
+        }
+    }
+
+    pub fn home(&self) -> &std::path::Path {
+        &self.config.home
+    }
+
+    /// The daemon's MetaCache, opened on first use.
+    pub fn meta(&self) -> Result<Arc<MetaCache>> {
+        let mut meta = self.meta.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(m) = meta.as_ref() {
+            return Ok(m.clone());
+        }
+        let path = match &self.config.meta_path {
+            Some(p) => p.clone(),
+            None => self.config.home.join("cache").join("meta.lmdb").to_string_lossy().into_owned(),
+        };
+        let opened = Arc::new(crate::index::cli::open_meta(&path)?);
+        *meta = Some(opened.clone());
+        Ok(opened)
+    }
+
+    fn generation_mark(&self) -> Result<String> {
+        match &self.config.generation_mark {
+            Some(m) => Ok(m.clone()),
+            None => crate::generation::configured_mark(&self.config.home),
+        }
+    }
+
+    fn health_of(&self, root: &str) -> Arc<ProjectHealth> {
+        let mut all = self.health.lock().unwrap_or_else(|e| e.into_inner());
+        all.entry(root.to_string()).or_insert_with(|| Arc::new(ProjectHealth::new(root))).clone()
+    }
+
+    pub fn is_watched(&self, root: &str) -> bool {
+        self.watched.lock().unwrap_or_else(|e| e.into_inner()).contains_key(root)
+    }
+
+    pub fn watched_roots(&self) -> Vec<String> {
+        let mut roots: Vec<String> = self.watched.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect();
+        roots.sort();
+        roots
+    }
+
+    /// The root's health, if it was ever watched in this daemon.
+    pub fn health(&self, root: &str) -> Option<Value> {
+        self.health.lock().unwrap_or_else(|e| e.into_inner()).get(root).map(|h| h.to_json())
+    }
+
+    /// The root's shared health handle, if it was ever watched.
+    pub fn health_handle(&self, root: &str) -> Option<Arc<ProjectHealth>> {
+        self.health.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned()
+    }
+
+    /// `WatcherManager.watchProject`: start the root's watcher if it has
+    /// none, and return once its store is ready. An indexed project on a
+    /// stale generation is refused (`watchProjectWithinOperation`), on the
+    /// watcher thread.
+    pub fn watch(&self, root: &str) -> Result<()> {
+        let _op = self.ops.lock().unwrap_or_else(|e| e.into_inner());
+        self.reap();
+        if self.is_watched(root) {
+            return Ok(());
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let health = self.health_of(root);
+        let watcher = serve_watch::spawn(serve_watch::WatchOptions {
+            root: root.to_string(),
+            store_dir: self.config.store_dir.clone(),
+            meta: self.meta()?,
+            generation_mark: Some(self.generation_mark()?),
+            embedder: self.config.embedder.clone(),
+            stop: stop.clone(),
+            health,
+        })?;
+        let hook = self.on_commit.clone();
+        let on_commit: OnCommit = Box::new(move || hook());
+        let thread = watcher.start(on_commit)?;
+        self.watched.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string(), Watched { stop, thread });
+        eprintln!("[daemon] Watching {root}");
+        Ok(())
+    }
+
+    /// `WatcherManager.unwatchProject`: stop the root's watcher after its
+    /// current batch and wait for it. Its recovery evidence and queue go;
+    /// its counters stay.
+    pub fn unwatch(&self, root: &str) -> Result<()> {
+        let _op = self.ops.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = self.watched.lock().unwrap_or_else(|e| e.into_inner()).remove(root) else {
+            return Ok(());
+        };
+        let joined = join(root, w);
+        if let Some(h) = self.health_handle(root) {
+            h.unwatched();
+        }
+        eprintln!("[daemon] Unwatched {root}");
+        joined
+    }
+
+    /// Drops the watchers whose thread ended on its own (an error), so a
+    /// later watch starts afresh. Returns their roots and outcomes.
+    pub fn reap(&self) -> Vec<(String, Result<()>)> {
+        let ended: Vec<String> = {
+            let watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+            watched.iter().filter(|(_, w)| w.thread.is_finished()).map(|(r, _)| r.clone()).collect()
+        };
+        let mut out = Vec::new();
+        for root in ended {
+            if let Some(w) = self.watched.lock().unwrap_or_else(|e| e.into_inner()).remove(&root) {
+                let result = join(&root, w);
+                if let Err(e) = &result {
+                    eprintln!("[daemon] watcher for {root} ended: {e:#}");
+                }
+                if let Some(h) = self.health_handle(&root) {
+                    h.unwatched();
+                }
+                out.push((root, result));
+            }
+        }
+        out
+    }
+
+    /// Stops every watcher and waits for them all, so the last handle on the
+    /// MetaCache drops and its closing sync runs.
+    pub fn stop_all(&self) -> Result<()> {
+        let all: Vec<(String, Watched)> = self.watched.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
+        for (_, w) in &all {
+            w.stop.store(true, Ordering::SeqCst);
+        }
+        let mut first_err = None;
+        for (root, w) in all {
+            if let Err(e) = join(&root, w) {
+                first_err.get_or_insert(e);
+            }
+        }
+        *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        first_err.map_or(Ok(()), Err)
+    }
+
+    /// `shouldWatch(root)`.
+    pub fn should_watch(&self, root: &str) -> bool {
+        watch_all() || self.leases.lock().unwrap_or_else(|e| e.into_inner()).is_wanted(root)
+    }
+
+    /// `Daemon.watchProject`: watched only while something wants it.
+    pub fn watch_if_wanted(&self, root: &str) -> Result<()> {
+        if !self.should_watch(root) {
+            return Ok(());
+        }
+        ProjectGeneration::embedder(self.config.home.clone()).refuse_stale_watch(root)?;
+        self.watch(root)
+    }
+
+    /// `requestWatch`: take or renew the lease, then watch the root.
+    pub fn request_watch(&self, root: &str, lease: &LeaseRequest) -> Result<()> {
+        self.leases.lock().unwrap_or_else(|e| e.into_inner()).acquire(root, lease);
+        if self.is_watched(root) {
+            return Ok(());
+        }
+        self.watch_if_wanted(root)
+    }
+
+    /// `releaseWatch`: drop the holder's lease (every lease when `None`) and
+    /// unwatch once nothing wants the root.
+    pub fn release_watch(&self, root: &str, holder: Option<&str>) -> Result<()> {
+        self.leases.lock().unwrap_or_else(|e| e.into_inner()).release(root, holder);
+        if self.should_watch(root) || !self.is_watched(root) {
+            return Ok(());
+        }
+        self.unwatch(root)
+    }
+
+    /// `leaseForCli`: a short lease for a CLI add or index.
+    pub fn lease_for_cli(&self, root: &str) {
+        let req = LeaseRequest { holder: "cli".into(), ttl_ms: leases::DEFAULT_LEASE_TTL_MS, ..Default::default() };
+        self.leases.lock().unwrap_or_else(|e| e.into_inner()).acquire(root, &req);
+    }
+
+    /// `listWatchLeases`.
+    pub fn list_leases(&self) -> Vec<WatchLease> {
+        self.leases.lock().unwrap_or_else(|e| e.into_inner()).list()
+    }
+
+    /// `sweepWatchLeases`: unwatch the projects whose last lease expired or
+    /// whose holder exited. Returns the roots unwatched.
+    pub fn sweep(&self) -> Vec<String> {
+        if watch_all() {
+            return Vec::new();
+        }
+        let dropped = self.leases.lock().unwrap_or_else(|e| e.into_inner()).sweep();
+        let mut out = Vec::new();
+        for root in dropped {
+            if !self.is_watched(&root) || self.should_watch(&root) {
+                continue;
+            }
+            eprintln!("[daemon] No session holds {} any more \u{2014} unwatching", crate::walk::node_path::basename(&root));
+            match self.unwatch(&root) {
+                Ok(()) => out.push(root),
+                Err(e) => eprintln!("[daemon] Failed to unwatch {}: {e:#}", crate::walk::node_path::basename(&root)),
+            }
+        }
+        out
+    }
+
+    /// Startup step 8: load the leases, then watch every registered project
+    /// that is `indexed` and wanted, skipping a root that is not there.
+    /// A project that fails to watch is logged and skipped. Returns the roots
+    /// watched.
+    pub fn watch_leased(&self) -> Result<Vec<String>> {
+        let all = load_registry(&self.config.home)?;
+        self.leases.lock().unwrap_or_else(|e| e.into_inner()).load();
+        let indexed: Vec<String> = all
+            .iter()
+            .filter(|p| p.status.as_deref() == Some("indexed") && self.should_watch(&p.root))
+            .map(|p| p.root.clone())
+            .collect();
+        eprintln!(
+            "[daemon] Watching {} of {} registered projects{}",
+            indexed.len(),
+            all.len(),
+            if watch_all() { " (GMAX_WATCH_ALL=1)" } else { " (leased by active sessions)" }
+        );
+        let mut watched = Vec::new();
+        for root in indexed {
+            if !std::path::Path::new(&root).exists() {
+                eprintln!("[daemon] Skipping {} \u{2014} the folder is not there", crate::walk::node_path::basename(&root));
+                continue;
+            }
+            match self.watch_if_wanted(&root) {
+                Ok(()) => watched.push(root),
+                Err(e) => eprintln!("[daemon] Failed to watch {}: {e:#}", crate::walk::node_path::basename(&root)),
+            }
+        }
+        Ok(watched)
+    }
+}
+
+fn join(root: &str, w: Watched) -> Result<()> {
+    w.stop.store(true, Ordering::SeqCst);
+    match w.thread.join() {
+        Ok(result) => result,
+        Err(_) => Err(anyhow!("the watcher thread for {root} panicked")),
+    }
+}
+
