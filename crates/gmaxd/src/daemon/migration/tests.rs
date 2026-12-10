@@ -183,6 +183,12 @@ fn a_migration_to_a_generation_gmaxd_does_not_embed_is_refused_before_anything_i
     assert_eq!(m.refresh("/r/s").unwrap(), None);
     assert_eq!(m.snapshot("/r/s"), None);
     assert_eq!(m.status(), Vec::<Value>::new());
+    // ping's answer without a tracker lists neither: /r/s is refused and
+    // /r/a, which would migrate to the small tier, is stale under the
+    // configured standard tier.
+    assert_eq!(untracked_status(&h, Some(&standard)), Vec::<Value>::new());
+    let small = embedder_generation();
+    assert_eq!(untracked_status(&h, Some(&small)), vec![json!({"root": "/r/a", "filesDone": null, "filesLeft": null, "filesFailed": null})]);
     // The small project is stale under a standard config: not migrating, not refused.
     assert_eq!(m.refresh("/r/a").unwrap(), None);
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
@@ -255,4 +261,15 @@ fn the_index_state_carries_the_migration_after_pending_files_and_the_footer_says
     let before = s.clone();
     with_migration(&mut s, None);
     assert_eq!(s, before);
+}
+
+/// Node's agent footer for 12 index states around a migration
+/// (`check/migration/footer-cases.ts`, from `formatIndexStateFooter`).
+#[test]
+fn the_footer_equals_nodes_around_a_migration() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!("../../../check/migration/footer-node.json")).unwrap();
+    assert_eq!(cases.len(), 12);
+    for c in cases {
+        assert_eq!(footer(&c["state"]), c["footer"].as_str().map(str::to_string), "{}", c["name"]);
+    }
 }

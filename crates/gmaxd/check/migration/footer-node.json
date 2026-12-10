@@ -1,0 +1,225 @@
+[
+ {
+  "name": "before the first count",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 200,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": true,
+   "overflowCount": 0
+  },
+  "footer": "[index: reconciling filesystem changes · results may be incomplete · retry after reconciliation]"
+ },
+ {
+  "name": "first count, catch-up running",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 200,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": true,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 0,
+    "filesLeft": 200,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: migrating embeddings · 0 files done · 200 left · results may be incomplete — retry for full coverage]"
+ },
+ {
+  "name": "files left",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 150,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 50,
+    "filesLeft": 150,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: migrating embeddings · 50 files done · 150 left · results may be incomplete — retry for full coverage]"
+ },
+ {
+  "name": "files left, 2 failed",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 148,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 50,
+    "filesLeft": 148,
+    "filesFailed": 2
+   }
+  },
+  "footer": "[index: migrating embeddings · 50 files done · 148 left · 2 failed · results may be incomplete — retry for full coverage]"
+ },
+ {
+  "name": "catch-up running, 0 left",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 0,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": true,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 200,
+    "filesLeft": 0,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: reconciling filesystem changes · results may be incomplete · retry after reconciliation]"
+ },
+ {
+  "name": "0 left, a batch running",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 3,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 200,
+    "filesLeft": 0,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: syncing · ~3 files pending · results may be incomplete — retry for full coverage]"
+ },
+ {
+  "name": "0 left, idle",
+  "state": {
+   "indexing": false,
+   "pendingFiles": 0,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 200,
+    "filesLeft": 0,
+    "filesFailed": 0
+   }
+  },
+  "footer": null
+ },
+ {
+  "name": "files left, 1 file failed terminally",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 200,
+   "verifying": false,
+   "failedFiles": 1,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 50,
+    "filesLeft": 150,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: 1 files failed · results may be incomplete · inspect gmax watch status; retry after recovery]"
+ },
+ {
+  "name": "files left, degraded",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 200,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": true,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 50,
+    "filesLeft": 150,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: reconciliation incomplete · results may be incomplete · inspect gmax watch status; retry after recovery]"
+ },
+ {
+  "name": "files left, verifying",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 200,
+   "verifying": true,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 50,
+    "filesLeft": 150,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: verifying ~200 files · coverage not yet verified]"
+ },
+ {
+  "name": "files left, polling",
+  "state": {
+   "indexing": true,
+   "pendingFiles": 200,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "polling",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 50,
+    "filesLeft": 150,
+    "filesFailed": 0
+   }
+  },
+  "footer": "[index: polling; changes may lag up to 5min · results may be incomplete · retry after reconciliation]"
+ },
+ {
+  "name": "files left, not indexing",
+  "state": {
+   "indexing": false,
+   "pendingFiles": 200,
+   "verifying": false,
+   "failedFiles": 0,
+   "degraded": false,
+   "watcherMode": "native",
+   "catchupRunning": false,
+   "overflowCount": 0,
+   "migration": {
+    "filesDone": 50,
+    "filesLeft": 150,
+    "filesFailed": 0
+   }
+  },
+  "footer": null
+ }
+]
