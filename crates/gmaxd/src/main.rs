@@ -130,6 +130,12 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // `start()`: a quarantine or a critical reading refuses startup; a
     // warning starts the daemon paused.
     let start_paused = daemon::pressure::startup()?;
+    // The watcher store, and `assertStandaloneWatchersStopped()` before any
+    // resource opens.
+    let watchers = Arc::new(daemon::watcher_store::WatcherStore::open(&home)?);
+    if start_paused.is_none() {
+        watchers.assert_standalone_watchers_stopped()?;
+    }
     // The models run as the pool's workers run them, on the pool's threads.
     let onnx_threads = daemon::commands::projects::host::pool_onnx_threads(&home);
     let embedder = Arc::new(embed::Embedder::with_threads(
@@ -151,6 +157,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             generation_mark: opt("generation-mark"),
             embedder: embedder.clone(),
             leases_file: Some(home.join("watch-leases.json")),
+            watchers: Some(watchers.clone()),
         },
         on_commit,
     ));
@@ -222,6 +229,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             daemon::commands::projects::service::pause(&server, &json!({"reason": reason}).as_object().cloned().unwrap_or_default());
         }
     }
+    // Startup step 7: the daemon's own entry in the watcher store.
+    watchers.register_daemon()?;
     // Startup step 8, while the socket answers: the registered projects some
     // session still holds a lease on.
     let registered = daemon::pending::snapshot(&server.home);
@@ -260,6 +269,13 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                 }
             }
             _ = sweep.tick() => {
+                // `heartbeat(process.pid)`: every entry of this daemon.
+                let w = watchers.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = w.heartbeat() {
+                        eprintln!("[daemon] watcher store heartbeat failed: {e:#}");
+                    }
+                });
                 // HEARTBEAT_INTERVAL_MS: unwatch the projects no live lease wants.
                 if sweeping.as_ref().is_none_or(|t| t.is_finished()) {
                     let p = projects.clone();
@@ -293,6 +309,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     daemon::commands::llm::shutdown().await;
     let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
+    // Each root left the watcher store as its watcher stopped; then the daemon's own entry.
+    watchers.unregister_daemon();
     // `VectorDB.close()` waits up to 10 s for a running index check.
     let closing = store_dir.clone();
     tokio::task::spawn_blocking(move || write::index_check::close(&closing, std::time::Duration::from_secs(10))).await?;

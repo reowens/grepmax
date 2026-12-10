@@ -23,6 +23,7 @@ use crate::generation::project::ProjectGeneration;
 use crate::generation::registry::load_registry;
 use crate::meta::MetaCache;
 use crate::serve_watch::{self, OnCommit};
+use crate::daemon::watcher_store::WatcherStore;
 use crate::walk::watch::hold::WriteHold;
 use anyhow::{Result, anyhow};
 use health::ProjectHealth;
@@ -54,6 +55,8 @@ pub struct ProjectsConfig {
     pub embedder: Arc<Embedder>,
     /// `null` for a daemon whose leases live only in memory.
     pub leases_file: Option<PathBuf>,
+    /// The watcher store each watch registers in and an unwatch clears.
+    pub watchers: Option<Arc<WatcherStore>>,
 }
 
 /// Called on a watcher thread after each committed write.
@@ -105,6 +108,18 @@ impl Projects {
 
     pub fn home(&self) -> &std::path::Path {
         &self.config.home
+    }
+
+    /// The daemon's watcher store, if it keeps one.
+    pub fn watcher_store(&self) -> Option<&Arc<WatcherStore>> {
+        self.config.watchers.as_ref()
+    }
+
+    /// `unregisterWatcherByRoot(root)`, once the root's watcher has ended.
+    fn unregister(&self, root: &str) {
+        if let Some(store) = &self.config.watchers {
+            store.unregister_root(root);
+        }
     }
 
     /// The daemon's MetaCache, opened on first use.
@@ -226,6 +241,7 @@ impl Projects {
                 stop: stop.clone(),
                 health: health.clone(),
                 hold: hold.clone(),
+                store: self.config.watchers.clone(),
             })?;
             let hook = self.on_commit.clone();
             let on_commit: OnCommit = Box::new(move || hook());
@@ -255,6 +271,7 @@ impl Projects {
         if let Some(h) = self.health_handle(root) {
             h.unwatched();
         }
+        self.unregister(root);
         eprintln!("[daemon] Unwatched {root}");
         joined
     }
@@ -276,6 +293,7 @@ impl Projects {
                 if let Some(h) = self.health_handle(&root) {
                     h.unwatched();
                 }
+                self.unregister(&root);
                 out.push((root, result));
             }
         }
@@ -350,6 +368,7 @@ impl Projects {
             if let Some(h) = self.health_handle(&root) {
                 h.unwatched();
             }
+            self.unregister(&root);
         }
         *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = None;
         first_err.map_or(Ok(()), Err)

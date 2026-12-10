@@ -1,0 +1,392 @@
+//! The watcher store (`src/lib/utils/watcher-store.ts`): `<home>/cache/
+//! watchers.lmdb`, 1 entry per watched project keyed by its root, and the
+//! daemon's own entry under `__daemon__`. Values are what lmdb-js 3.5.12
+//! writes with `compression: true`: msgpackr records, the fields in the order
+//! each of Node's call sites spreads them, so Node's CLI (`gmax status`,
+//! `gmax watch status`, `gmax index`, the MCP doctor) and a later Node
+//! daemon read what `gmaxd` wrote, and `gmaxd` reads what Node wrote.
+//!
+//! - [`WatcherStore`]: `registerWatcher`, `heartbeat`, `unregisterWatcherByRoot`,
+//!   `registerDaemon`, `unregisterDaemon` and `listWatchers`, and the daemon's
+//!   `assertStandaloneWatchersStopped`.
+//! - [`Recorder`]: the `WatcherManager` call sites that register a watcher
+//!   (the processor's `onActivity`, `onBatchSettled`, `onTerminalFailure` and
+//!   `onPathSuccess`, the registration after subscribing, and `catchupScan`'s
+//!   after a complete or incomplete scan), as the observer of 1 watch.
+//!
+//! Differs from Node: lmdb-js queues each put and remove into its next batched
+//! transaction; a [`Recorder`] writes the last registration of each step's
+//! events in 1 transaction, the same entry Node's batch ends with. A value of
+//! 1000 bytes or more (a root path near 900 bytes) needs lmdb-js's LZ4
+//! compression, which is not ported: it is not written and an error is logged.
+//! `registerWatcher`'s removal of a dead entry before its put is left out, as
+//! the put replaces it. `isRootDegraded`'s coverage gaps are not tracked (nor
+//! by `status`'s `degraded`), and there is no poll mode to register.
+
+mod decode;
+
+use crate::daemon::projects::health::ProjectHealth;
+use crate::meta::codec::{self, JsValue};
+use crate::meta::env::Env;
+use crate::walk::watch::cli::{StoreEvent, WatchObserver};
+use crate::walk::watch::queue::Progress;
+use crate::walk::watch::recovery::{ScanOutcome, WatcherRecoveryState};
+use anyhow::{Result, bail};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// `DAEMON_KEY`.
+pub const DAEMON_KEY: &str = "__daemon__";
+
+/// `HEARTBEAT_STALE_MS`: an entry whose heartbeat is older is not alive.
+const HEARTBEAT_STALE_MS: f64 = 5.0 * 60.0 * 1000.0;
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
+}
+
+/// `process.kill(pid, 0)` succeeds, or fails for a reason other than ESRCH.
+fn pid_may_exist(pid: f64) -> bool {
+    if !(pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64) {
+        return true;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// `isProcessRunning(pid)`: `process.kill(pid, 0)` throws for any error.
+fn process_running(pid: f64) -> bool {
+    pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+}
+
+/// 1 decoded entry: its key and its fields in stored order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WatcherInfo {
+    pub key: String,
+    pub fields: Vec<(String, JsValue)>,
+}
+
+impl WatcherInfo {
+    fn number(&self, name: &str) -> Option<f64> {
+        self.fields.iter().find(|(k, _)| k == name).and_then(|(_, v)| match v {
+            JsValue::Number(n) => Some(*n),
+            _ => None,
+        })
+    }
+
+    pub fn pid(&self) -> Option<f64> {
+        self.number("pid")
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        self.fields.iter().find(|(k, _)| k == "status").and_then(|(_, v)| match v {
+            JsValue::Str(s) => Some(s.as_str()),
+            _ => None,
+        })
+    }
+
+    /// `isAlive(info)`: the process runs and its heartbeat, if any, is fresh.
+    fn alive(&self) -> bool {
+        if !self.pid().is_some_and(process_running) {
+            return false;
+        }
+        !matches!(self.number("lastHeartbeat"), Some(t) if t != 0.0 && now_ms() - t > HEARTBEAT_STALE_MS)
+    }
+}
+
+/// The fields of 1 `registerWatcher` call, in the order its call site lists
+/// them; `registerWatcher` sets `lastHeartbeat` again in place.
+pub struct Registration<'a> {
+    pub root: &'a str,
+    pub status: &'static str,
+    pub last_error: Option<String>,
+    /// `onTerminalFailure` lists `lastError` before `lastHeartbeat`; every
+    /// other site after it.
+    pub error_first: bool,
+    pub last_reindex: Option<f64>,
+}
+
+pub struct WatcherStore {
+    env: Env,
+    path: PathBuf,
+    pid: f64,
+}
+
+impl WatcherStore {
+    /// `getDb()`: `<home>/cache/watchers.lmdb`, its folder made first. Opened
+    /// whatever the daemon's containment or disk state, as Node opens it.
+    pub fn open(home: &Path) -> Result<Self> {
+        let dir = home.join("cache");
+        std::fs::create_dir_all(&dir)?;
+        Self::open_at(&dir.join("watchers.lmdb"), std::process::id() as f64)
+    }
+
+    /// The store at `path`, writing entries for `pid`.
+    pub fn open_at(path: &Path, pid: f64) -> Result<Self> {
+        Ok(WatcherStore { env: Env::open(path, false)?, path: path.to_path_buf(), pid })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn encode(&self, key: &str, fields: &[(String, JsValue)]) -> Result<(Vec<u8>, Vec<u8>)> {
+        let value = codec::encode_record(fields);
+        if value.len() >= codec::COMPRESSION_THRESHOLD {
+            bail!("watcher store value of {} bytes needs lmdb-js compression, which gmaxd does not write", value.len());
+        }
+        Ok((codec::encode_key(key)?, value))
+    }
+
+    fn put(&self, key: &str, fields: &[(String, JsValue)]) -> Result<()> {
+        let (k, v) = self.encode(key, fields)?;
+        self.env.write(|t| t.put(&k, &v))
+    }
+
+    fn remove(&self, key: &str) -> Result<()> {
+        let k = codec::encode_key(key)?;
+        self.env.write(|t| t.del(&k).map(|_| ()))
+    }
+
+    /// The fields `registerWatcher(info)` stores for this process.
+    pub fn fields(&self, r: &Registration, now: f64) -> Vec<(String, JsValue)> {
+        let mut f = vec![
+            ("pid".to_string(), JsValue::Number(self.pid)),
+            ("projectRoot".to_string(), JsValue::Str(r.root.to_string())),
+            ("startTime".to_string(), JsValue::Number(now)),
+            ("status".to_string(), JsValue::Str(r.status.to_string())),
+        ];
+        let error = r.last_error.clone().map(|e| ("lastError".to_string(), JsValue::Str(e)));
+        if r.error_first {
+            f.extend(error.clone());
+        }
+        f.push(("lastHeartbeat".to_string(), JsValue::Number(now)));
+        if let Some(t) = r.last_reindex {
+            f.push(("lastReindex".to_string(), JsValue::Number(t)));
+        }
+        if !r.error_first {
+            f.extend(error);
+        }
+        f
+    }
+
+    /// `registerWatcher(info)`.
+    pub fn register(&self, r: &Registration) -> Result<()> {
+        self.put(r.root, &self.fields(r, now_ms()))
+    }
+
+    /// `unregisterWatcherByRoot(root)`: errors are swallowed, as Node's are.
+    pub fn unregister_root(&self, root: &str) {
+        let _ = self.remove(root);
+    }
+
+    /// `registerDaemon(pid)`.
+    pub fn register_daemon(&self) -> Result<()> {
+        let now = now_ms();
+        let fields = vec![
+            ("pid".to_string(), JsValue::Number(self.pid)),
+            ("projectRoot".to_string(), JsValue::Str(DAEMON_KEY.to_string())),
+            ("startTime".to_string(), JsValue::Number(now)),
+            ("status".to_string(), JsValue::Str("watching".to_string())),
+            ("lastHeartbeat".to_string(), JsValue::Number(now)),
+        ];
+        self.put(DAEMON_KEY, &fields)
+    }
+
+    /// `unregisterDaemon()`: errors are swallowed.
+    pub fn unregister_daemon(&self) {
+        let _ = self.remove(DAEMON_KEY);
+    }
+
+    /// `heartbeat(pid)`: every entry of this process gets `lastHeartbeat`
+    /// set to now, in place (appended if it had none), in 1 transaction.
+    pub fn heartbeat(&self) -> Result<()> {
+        let now = now_ms();
+        self.env.write(|t| {
+            let mut puts = Vec::new();
+            t.range(None, |k, v| {
+                let Some(mut info) = decode::entry(k, v) else { return Ok(true) };
+                if !decode::complete(v) || info.pid() != Some(self.pid) {
+                    return Ok(true);
+                }
+                match info.fields.iter_mut().find(|(n, _)| n == "lastHeartbeat") {
+                    Some((_, value)) => *value = JsValue::Number(now),
+                    None => info.fields.push(("lastHeartbeat".to_string(), JsValue::Number(now))),
+                }
+                puts.push(info);
+                Ok(true)
+            })?;
+            for info in puts {
+                match self.encode(&info.key, &info.fields) {
+                    Ok((k, v)) => t.put(&k, &v)?,
+                    Err(e) => eprintln!("[daemon] watcher store heartbeat skipped {}: {e:#}", info.key),
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Every entry but the daemon's, in key order; an entry whose value
+    /// cannot be read at all is left out.
+    fn entries(&self) -> Result<Vec<WatcherInfo>> {
+        self.env.read(|t| {
+            let mut out = Vec::new();
+            t.range(None, |k, v| {
+                if let Some(info) = decode::entry(k, v).filter(|i| i.key != DAEMON_KEY) {
+                    out.push(info);
+                }
+                Ok(true)
+            })?;
+            Ok(out)
+        })
+    }
+
+    /// `listWatchers({ includeStale })`: without `include_stale`, the dead
+    /// entries are removed and left out.
+    pub fn list(&self, include_stale: bool) -> Result<Vec<WatcherInfo>> {
+        let all = self.entries()?;
+        if include_stale {
+            return Ok(all);
+        }
+        let (alive, dead): (Vec<_>, Vec<_>) = all.into_iter().partition(WatcherInfo::alive);
+        for info in dead {
+            let _ = self.remove(&info.key);
+        }
+        Ok(alive)
+    }
+
+    /// `assertStandaloneWatchersStopped()` for a daemon that is not paused:
+    /// any registered watcher whose PID is not a safe positive integer, or
+    /// whose process may exist (only ESRCH proves it gone), refuses startup.
+    pub fn assert_standalone_watchers_stopped(&self) -> Result<()> {
+        let pids: Vec<String> = self
+            .list(true)?
+            .into_iter()
+            .filter(|w| w.pid().is_none_or(pid_may_exist))
+            // `Array.join` prints a missing pid as nothing.
+            .map(|w| w.pid().map_or_else(String::new, js_number))
+            .collect();
+        if !pids.is_empty() {
+            bail!(
+                "Standalone watchers are still registered (PIDs: {}); startup refused. Stop the owned watchers explicitly before starting the daemon.",
+                pids.join(", ")
+            );
+        }
+        Ok(())
+    }
+}
+
+/// A number as JS prints it in a template string.
+fn js_number(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e21 { format!("{}", n as i64) } else { format!("{n}") }
+}
+
+/// What 1 watch keeps for its registrations: `terminalFailures.get(root)`
+/// and the `lastReindexAt` of `watchProject`, both gone with the watch.
+#[derive(Default)]
+struct WatchState {
+    terminal_failures: HashSet<String>,
+    last_reindex_at: Option<f64>,
+}
+
+/// The observer of 1 watched project: its health, as before, and its
+/// registrations in the watcher store.
+pub struct Recorder {
+    health: Arc<ProjectHealth>,
+    store: Arc<WatcherStore>,
+    state: Mutex<WatchState>,
+}
+
+impl Recorder {
+    pub fn new(health: Arc<ProjectHealth>, store: Arc<WatcherStore>) -> Self {
+        Recorder { health, store, state: Mutex::new(WatchState::default()) }
+    }
+
+    /// The registration 1 event makes, if any, after updating the watch's
+    /// state. `isRootDegraded`: an incomplete last scan or a file that
+    /// exhausted its retries.
+    fn registration(&self, event: StoreEvent) -> Option<(&'static str, Option<String>, bool, Option<f64>)> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let degraded = |s: &WatchState| self.health.snapshot().degraded || !s.terminal_failures.is_empty();
+        let exhausted = |n: usize| format!("{n} file(s) exhausted automatic retries");
+        match event {
+            StoreEvent::Subscribed { busy } => Some((if busy { "syncing" } else { "watching" }, None, false, None)),
+            StoreEvent::Activity => Some((if degraded(&s) { "degraded" } else { "syncing" }, None, false, None)),
+            StoreEvent::Reindex => {
+                s.last_reindex_at = Some(now_ms());
+                None
+            }
+            StoreEvent::BatchSettled { pending } => {
+                let status = if degraded(&s) {
+                    "degraded"
+                } else if pending > 0 {
+                    "syncing"
+                } else {
+                    "watching"
+                };
+                Some((status, None, false, s.last_reindex_at))
+            }
+            StoreEvent::TerminalFailure(path) => {
+                s.terminal_failures.insert(path);
+                Some(("degraded", Some(exhausted(s.terminal_failures.len())), true, None))
+            }
+            StoreEvent::PathSuccess(path) => {
+                if !s.terminal_failures.remove(&path) {
+                    return None;
+                }
+                Some((if degraded(&s) { "degraded" } else { "watching" }, None, false, None))
+            }
+            StoreEvent::Scanned { complete: false, errors } => {
+                Some(("degraded", Some(format!("{errors} scan path(s) incomplete")), false, None))
+            }
+            StoreEvent::Scanned { complete: true, .. } => {
+                let failed = s.terminal_failures.len();
+                let status = if degraded(&s) { "degraded" } else { "watching" };
+                Some((status, (failed > 0).then(|| exhausted(failed)), false, None))
+            }
+        }
+    }
+}
+
+impl WatchObserver for Recorder {
+    fn batch(&self, line: Value) {
+        self.health.batch(line);
+    }
+    fn catchup_started(&self) {
+        self.health.catchup_started();
+    }
+    fn catchup_finished(&self, outcome: ScanOutcome, started_ms: u64, ended_ms: u64) {
+        self.health.catchup_finished(outcome, started_ms, ended_ms);
+    }
+    fn catchup_settled(&self) {
+        self.health.catchup_settled();
+    }
+    fn watcher_error(&self) {
+        self.health.watcher_error();
+    }
+    fn publish(&self, recovery: WatcherRecoveryState, progress: Progress) {
+        self.health.publish(recovery, progress);
+    }
+
+    /// Each event in turn; the last registration among them is written, in
+    /// 1 transaction, as lmdb-js commits the puts of 1 turn together.
+    fn store(&self, events: Vec<StoreEvent>) {
+        let mut last = None;
+        for event in events {
+            if let Some(r) = self.registration(event) {
+                last = Some(r);
+            }
+        }
+        let Some((status, last_error, error_first, last_reindex)) = last else { return };
+        let root = self.health.root().to_string();
+        let r = Registration { root: &root, status, last_error, error_first, last_reindex };
+        if let Err(e) = self.store.register(&r) {
+            eprintln!("[daemon] watcher store write for {root} failed: {e:#}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
