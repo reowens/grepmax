@@ -165,7 +165,13 @@ struct Owner<'a> {
     rx: Receiver<Delivery>,
     reconcile_requested: bool,
     reconcile_retry_at: Option<Instant>,
+    /// The incomplete scans retried in the catch-up run in progress
+    /// (`incompleteRetries`, a local of `runCatchup`'s run and of
+    /// `startWatcher`'s `reconcile`): a new run starts at 0.
     incomplete_retries: u32,
+    /// A catch-up run is in progress, from its first scan until it settles:
+    /// while it waits between scans (`catchups.has(root)` in Node).
+    run_open: bool,
     gap_scan_at: Option<Instant>,
     last_reconcile_start: Option<Instant>,
     gap_generation: u64,
@@ -191,6 +197,7 @@ impl Owner<'_> {
         let Some(hold) = self.hold else { return Ok(()) };
         match (hold.requested(), self.holding) {
             (Some(grace), false) => {
+                self.end_run_for_hold();
                 queue.pause_for(grace);
                 if let Err(e) = proc.hold_writes() {
                     eprintln!("[{}] Write hold could not release the store lease: {e:#}", self.tag);
@@ -216,6 +223,24 @@ impl Owner<'_> {
         self.observer.publish(self.sub.recovery.snapshot(), queue.progress());
     }
 
+    /// The catch-up run ends: the next one starts with its retries at 0.
+    fn settle_run(&mut self) {
+        self.incomplete_retries = 0;
+        self.reconcile_retry_at = None;
+        self.run_open = false;
+        self.observer.catchup_settled();
+    }
+
+    /// `pauseAll` aborts a run waiting between its scans (its retry delay
+    /// is `abortableDelay`) and remembers the root (`pausedCatchups`), so
+    /// `resumePaused` starts a new run at once.
+    fn end_run_for_hold(&mut self) {
+        if self.run_open {
+            self.reconcile_requested = true;
+            self.settle_run();
+        }
+    }
+
     /// The scan ends aborted: nothing more is queued, as `reconcileProject`
     /// returns `null` on `aborted()`.
     /// A scan a write hold interrupted runs again once the hold ends
@@ -226,7 +251,7 @@ impl Owner<'_> {
         }
         self.sub.recovery.finish_scan(scan, ScanOutcome::Aborted);
         self.observer.catchup_finished(ScanOutcome::Aborted, started_ms, now_ms());
-        self.observer.catchup_settled();
+        self.settle_run();
         eprintln!("[{}] catch-up aborted", self.tag);
         true
     }
@@ -343,11 +368,12 @@ impl Owner<'_> {
                 eprintln!("[{}] Reconciliation failed: {e}", self.tag);
                 self.sub.recovery.attempt_failed(false, false);
                 self.reconcile_requested = false;
-                self.observer.catchup_settled();
+                self.settle_run();
                 return true;
             }
         }
         self.reconcile_requested = false;
+        self.run_open = true;
         self.last_reconcile_start = Some(Instant::now());
         let observed_gap_generation = self.gap_generation;
         let scan = self.sub.recovery.begin_scan();
@@ -442,7 +468,10 @@ impl Owner<'_> {
         self.notices(queue);
         let mut retry = false;
         let outcome = if !state.root_complete || !state.errors.is_empty() {
-            eprintln!("[{}] Reconciliation incomplete at {} path(s)", self.tag, state.errors.len());
+            // `startWatcher` prints it; `catchupScan` prints nothing.
+            if !throttled {
+                eprintln!("[{}] Reconciliation incomplete at {} path(s)", self.tag, state.errors.len());
+            }
             if self.incomplete_retries < 3 {
                 self.incomplete_retries += 1;
                 self.reconcile_retry_at = Some(Instant::now() + Duration::from_millis(1000 << (self.incomplete_retries - 1)));
@@ -458,8 +487,10 @@ impl Owner<'_> {
         };
         self.sub.recovery.finish_scan(scan, outcome);
         self.observer.catchup_finished(outcome, started_ms, now_ms());
-        if !retry {
-            self.observer.catchup_settled();
+        // The run goes on while a retry waits or a trigger asked for another
+        // scan during this one (`active.dirty`).
+        if !retry && !self.reconcile_requested {
+            self.settle_run();
         }
         self.publish(queue);
         eprintln!(
@@ -566,6 +597,7 @@ pub fn run_held<P: WatchProcessor>(
         reconcile_requested: false,
         reconcile_retry_at: None,
         incomplete_retries: 0,
+        run_open: false,
         gap_scan_at: None,
         last_reconcile_start: None,
         gap_generation: 0,
@@ -591,7 +623,9 @@ pub fn run_held<P: WatchProcessor>(
             owner.reconcile_retry_at = None;
             owner.reconcile_requested = true;
         }
-        if owner.reconcile_requested && !owner.sub.busy() && !owner.holding {
+        // A trigger during a retry's delay joins the run: the retry's scan
+        // takes it (`active.dirty` is set while `abortableDelay` runs on).
+        if owner.reconcile_requested && owner.reconcile_retry_at.is_none() && !owner.sub.busy() && !owner.holding {
             owner.reconcile(&mut queue, proc);
         }
         owner.fire_if_due(&mut queue, proc);
@@ -759,6 +793,78 @@ mod tests {
         until("the held watcher to stop", 3_000, || thread.is_finished());
         thread.join().unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A watched root with an unreadable folder, the watcher's thread and
+    /// its observer; `None` when run as root, which reads any folder.
+    fn start_locked(name: &str, hold: Option<Arc<WriteHold>>) -> Option<(String, Arc<Mutex<Seen>>, Arc<AtomicBool>, std::thread::JoinHandle<Result<()>>)> {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return None;
+        }
+        let dir = std::env::temp_dir().join(format!("gmaxd-locked-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("locked")).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        std::fs::write(format!("{root}/a.ts"), "export const a = 1;\n").unwrap();
+        std::fs::write(format!("{root}/locked/b.ts"), "export const b = 2;\n").unwrap();
+        std::fs::set_permissions(dir.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (r, s, st) = (root.clone(), seen.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            let policy = Rc::new(ProjectFilePolicy::new(&r));
+            let mut proc = Counted(DryProcessor::new(policy.clone()), s.clone());
+            run_held(&r, policy, &mut proc, &st, &Observed(s), hold.as_deref())
+        });
+        Some((root, seen, stop, thread))
+    }
+
+    fn remove_locked(root: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(format!("{root}/locked"), std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `runCatchup`: an incomplete scan is retried 3 times, 1, 2 and 4 s
+    /// apart, and the count belongs to the run, so a later run (here a
+    /// policy file's) is retried again.
+    #[test]
+    fn each_catch_up_run_retries_an_incomplete_scan_3_times() {
+        let Some((root, seen, stop, thread)) = start_locked("retries", None) else { return };
+        let started = Instant::now();
+        until("the first run to settle", 15_000, || seen.lock().unwrap().settled == 1);
+        let took = started.elapsed();
+        assert_eq!(seen.lock().unwrap().catchups, 4);
+        assert!(took >= Duration::from_millis(6_500), "retries 1, 2 and 4 s apart, settled after {took:?}");
+        std::fs::write(format!("{root}/.gitignore"), "*.log\n").unwrap();
+        until("a second run's retry", 10_000, || seen.lock().unwrap().catchups >= 6);
+        stop.store(true, Ordering::SeqCst);
+        thread.join().unwrap().unwrap();
+        remove_locked(&root);
+    }
+
+    /// `pauseAll` during an incomplete scan's retry delay ends the run, and
+    /// `resumePaused` starts a new one at once with its own 3 retries.
+    #[test]
+    fn a_hold_during_a_retry_delay_ends_the_run_and_the_release_starts_one() {
+        let hold = WriteHold::new(None);
+        let Some((root, seen, stop, thread)) = start_locked("hold", Some(hold.clone())) else { return };
+        until("the first incomplete scan", 10_000, || seen.lock().unwrap().catchups == 1);
+        hold.request(0);
+        until("the hold", 5_000, || hold.held());
+        std::thread::sleep(Duration::from_millis(1_500));
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!((s.catchups, s.settled), (1, 1), "the run ended and its retry never ran");
+        }
+        hold.release();
+        until("the new run's first scan", 3_000, || seen.lock().unwrap().catchups == 2);
+        until("the new run to settle", 15_000, || seen.lock().unwrap().settled == 2);
+        assert_eq!(seen.lock().unwrap().catchups, 5);
+        stop.store(true, Ordering::SeqCst);
+        thread.join().unwrap().unwrap();
+        remove_locked(&root);
     }
 
     /// A watcher started while writes are held starts held: its first
