@@ -170,6 +170,29 @@ impl Projects {
         self.health.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned()
     }
 
+    /// How many of the root's catch-up runs have settled so far; taken
+    /// before a watch, it is the mark [`Projects::wait_catchups`] waits past.
+    pub fn settled_catchups(&self, root: &str) -> u64 {
+        self.health_handle(root).map_or(0, |h| h.snapshot().settled_catchups)
+    }
+
+    /// `catchupAll(roots)`: blocks until each root's catch-up run has settled
+    /// past its mark, its watcher has gone, or the daemon pauses or stops.
+    /// Node runs the roots one after another; their watchers here scan side
+    /// by side.
+    pub fn wait_catchups(&self, marks: &[(String, u64)]) {
+        for (root, mark) in marks {
+            while self.settled_catchups(root) <= *mark
+                && self.is_watched(root)
+                && !self.paused.load(Ordering::SeqCst)
+                && !crate::daemon::pressure::stopping()
+            {
+                self.reap();
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+
     /// `WatcherManager.watchProject`: start the root's watcher if it has
     /// none, and return once its store is ready. An indexed project on a
     /// stale generation is refused (`watchProjectWithinOperation`), on the

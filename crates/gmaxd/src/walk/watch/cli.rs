@@ -120,6 +120,9 @@ pub trait WatchObserver {
     fn catchup_started(&self) {}
     /// A catch-up scan ended; `started_ms` and `ended_ms` are wall-clock ms.
     fn catchup_finished(&self, _outcome: ScanOutcome, _started_ms: u64, _ended_ms: u64) {}
+    /// A catch-up run ended with no retry to follow (`runCatchup` settles):
+    /// complete, aborted, failed, or incomplete after its 3 retries.
+    fn catchup_settled(&self) {}
     /// The subscription reported an error (`onError`).
     fn watcher_error(&self) {}
     /// The recovery evidence and the queue's progress, after each step.
@@ -168,6 +171,7 @@ impl Owner<'_> {
     fn abort_scan(&mut self, scan: WatcherScan, started_ms: u64) -> bool {
         self.sub.recovery.finish_scan(scan, ScanOutcome::Aborted);
         self.observer.catchup_finished(ScanOutcome::Aborted, started_ms, now_ms());
+        self.observer.catchup_settled();
         eprintln!("[{}] catch-up aborted", self.tag);
         true
     }
@@ -284,6 +288,7 @@ impl Owner<'_> {
                 eprintln!("[{}] Reconciliation failed: {e}", self.tag);
                 self.sub.recovery.attempt_failed(false, false);
                 self.reconcile_requested = false;
+                self.observer.catchup_settled();
                 return true;
             }
         }
@@ -380,11 +385,13 @@ impl Owner<'_> {
             }
         }
         self.notices(queue);
+        let mut retry = false;
         let outcome = if !state.root_complete || !state.errors.is_empty() {
             eprintln!("[{}] Reconciliation incomplete at {} path(s)", self.tag, state.errors.len());
             if self.incomplete_retries < 3 {
                 self.incomplete_retries += 1;
                 self.reconcile_retry_at = Some(Instant::now() + Duration::from_millis(1000 << (self.incomplete_retries - 1)));
+                retry = true;
             }
             ScanOutcome::Incomplete
         } else {
@@ -396,6 +403,9 @@ impl Owner<'_> {
         };
         self.sub.recovery.finish_scan(scan, outcome);
         self.observer.catchup_finished(outcome, started_ms, now_ms());
+        if !retry {
+            self.observer.catchup_settled();
+        }
         self.publish(queue);
         eprintln!(
             "[{}] catch-up {:?}: {} files walked, {} folders watched",
