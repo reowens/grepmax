@@ -189,7 +189,7 @@ fn fields_of(schema: &Schema, names: &[&str]) -> Result<Vec<FieldRef>> {
         .collect()
 }
 
-fn is_missing_table(e: &lancedb::Error) -> bool {
+pub(crate) fn is_missing_table(e: &lancedb::Error) -> bool {
     matches!(e, lancedb::Error::TableNotFound { .. })
 }
 

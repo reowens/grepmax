@@ -45,6 +45,9 @@ pub struct Reindex {
     pub dry_run: bool,
     /// `rewatch`: watch the root again afterwards if something wants it.
     pub rewatch: bool,
+    /// Whether the sync takes its own shared store lease; false when the
+    /// caller already holds the exclusive one (`repair-v2`).
+    pub shared_lease: bool,
     pub stop: Arc<AtomicBool>,
     pub on_progress: OnProgress,
 }
@@ -79,7 +82,8 @@ fn run_sync(projects: &Projects, job: Reindex) -> Result<Synced> {
         on_progress: Some(job.on_progress),
         stop: Some(job.stop),
     };
-    let mut lease = StoreLease::acquire_shared(Options::new(&store).role("gmaxd index"))?;
+    let mut lease =
+        if job.shared_lease { Some(StoreLease::acquire_shared(Options::new(&store).role("gmaxd index"))?) } else { None };
     let outcome = (|| {
         let mut meta = projects.meta()?;
         let worker = EmbedWorker { embedder: projects.embedder() };
@@ -96,7 +100,7 @@ fn run_sync(projects: &Projects, job: Reindex) -> Result<Synced> {
             Ok::<_, anyhow::Error>(Synced { result, expectation, chunk_count })
         })
     })();
-    let released = lease.release();
+    let released = lease.as_mut().map_or(Ok(()), StoreLease::release);
     let synced = outcome?;
     released?;
     Ok(synced)
@@ -154,7 +158,7 @@ pub async fn index_project(ctx: Ctx, root: String, reset: bool, dry_run: bool, t
             "filePath": info.file_path,
         })));
     });
-    let job = Reindex { root: root.clone(), reset, dry_run, rewatch: true, stop, on_progress };
+    let job = Reindex { root: root.clone(), reset, dry_run, rewatch: true, shared_lease: true, stop, on_progress };
     let projects = ctx.projects.clone();
     let slot = ctx.slot.clone();
     let handle = tokio::runtime::Handle::current();
