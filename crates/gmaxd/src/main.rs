@@ -217,6 +217,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     // Startup step 8, while the socket answers: the registered projects some
     // session still holds a lease on.
+    let registered = daemon::pending::snapshot(&server.home);
     let step8 = {
         let p = projects.clone();
         tokio::task::spawn_blocking(move || {
@@ -225,6 +226,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             }
         })
     };
+    // Step 8b, after step 8: the projects left pending or in error.
+    let step8 = daemon::pending::after_watching(daemon::commands::indexing::Ctx::of(&server), registered, step8);
     let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
     let sweep_every = std::time::Duration::from_millis(daemon::projects::SWEEP_INTERVAL_MS);
@@ -272,7 +275,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     drop(listener);
     let _ = std::fs::remove_file(&socket);
+    daemon::pending::shutdown().await;
     let _ = step8.await;
+    daemon::pending::shutdown().await;
     if let Some(t) = sweeping {
         let _ = t.await;
     }

@@ -260,7 +260,9 @@ async fn sync_and_stamp(
         if let Some(p) = previous {
             register_project(&ctx.home, p)?;
         }
+        crate::daemon::pending::schedule_retry(ctx, root);
     } else {
+        crate::daemon::pending::clear_retry(root);
         let name = get_project(&ctx.home, root)?.map_or_else(|| basename(root).to_string(), |p| p.name);
         let embed_mode = active("embedMode").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
         stamp_project_full_sync(
