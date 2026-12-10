@@ -36,9 +36,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 const USAGE: &str = "usage:
-  gmaxd serve --store <dir with chunks.lance> --socket <path> --project-root <root>...
+  gmaxd serve --store <dir with chunks.lance> --socket <path>
               --models <models dir> --ort-lib <libonnxruntime.so>
-              [--watch 1 --root <dir> --meta <meta.lmdb> [--generation-mark <mark>]]
+              [--meta <meta.lmdb>] [--generation-mark <mark>] [--watch 1 --root <dir>]
+              (the projects come from the registry in GMAX_HOME; --project-root is ignored)
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
              --baseline-off <json> --baseline-on <json> --out <dir>
   gmaxd walk --root <dir>
@@ -55,11 +56,15 @@ const USAGE: &str = "usage:
   gmaxd meta dump|reencode|copy|apply|watch|reconcile ...";
 
 struct Server {
-    /// The store searches read; `serve --watch` replaces it after each
-    /// committed write, and each request reads 1 snapshot.
-    store: std::sync::RwLock<Arc<store::Store>>,
+    /// The store searches read; a watcher's commit replaces it, and each
+    /// request reads 1 snapshot.
+    store: Arc<daemon::store_slot::StoreSlot>,
     encoder: encode::Encoder,
-    roots: Vec<String>,
+    /// `PATHS.globalRoot`: the registry each request reads.
+    home: PathBuf,
+    /// `activeGeneration`, resolved once at start.
+    generation: generation::Generation,
+    projects: Arc<daemon::projects::Projects>,
     started: Instant,
 }
 
@@ -109,47 +114,60 @@ fn main() -> Result<()> {
 
 impl Server {
     fn store(&self) -> Arc<store::Store> {
-        self.store.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.store.get().expect("the store opens before the socket listens")
     }
 }
 
 async fn serve(args: &[(String, String)]) -> Result<()> {
     let store_dir = one(args, "store")?;
     let socket = PathBuf::from(one(args, "socket")?);
-    let mut roots: Vec<String> = args.iter().filter(|(k, _)| k == "project-root").map(|(_, v)| v.clone()).collect();
+    let opt = |key: &str| args.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let watch = args.iter().any(|(k, v)| k == "watch" && v != "0");
     let started = Instant::now();
+    let home = generation::default_home();
     let embedder = Arc::new(embed::Embedder::new(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?))?);
-    let watch_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let watcher = if watch {
-        let root = paths::resolve(&std::env::current_dir()?.to_string_lossy(), &one(args, "root")?);
-        if !roots.contains(&root) {
-            roots.push(root.clone());
-        }
-        walk::watch::cli::install_stop_handler();
-        Some(serve_watch::spawn(serve_watch::WatchOptions {
-            root: root.clone(),
+    let slot = Arc::new(daemon::store_slot::StoreSlot::new(&store_dir));
+    let on_commit: daemon::projects::CommitHook = {
+        let (slot, handle) = (slot.clone(), tokio::runtime::Handle::current());
+        Arc::new(move || slot.after_commit(&handle))
+    };
+    let projects = Arc::new(daemon::projects::Projects::new(
+        daemon::projects::ProjectsConfig {
+            home: home.clone(),
             store_dir: walk::node_path::resolve(&store_dir),
-            meta: Arc::new(index::cli::open_meta(&one(args, "meta")?)?),
-            generation_mark: Some(match args.iter().find(|(k, _)| k == "generation-mark") {
-                Some((_, v)) => v.clone(),
-                None => generation::configured_mark(&generation::default_home())?,
-            }),
+            meta_path: opt("meta"),
+            generation_mark: opt("generation-mark"),
             embedder: embedder.clone(),
-            stop: watch_stop.clone(),
-            health: Arc::new(daemon::projects::health::ProjectHealth::new(&root)),
-        })?)
+            leases_file: Some(home.join("watch-leases.json")),
+        },
+        on_commit,
+    ));
+    walk::watch::cli::install_stop_handler();
+    // `serve --watch --root`: that root is watched for the daemon's life,
+    // registered or not, before the store opens, since its watcher creates
+    // the table in a store that has none.
+    let watch_root = if watch {
+        let root = paths::resolve(&std::env::current_dir()?.to_string_lossy(), &one(args, "root")?);
+        let p = projects.clone();
+        let r = root.clone();
+        tokio::task::spawn_blocking(move || p.watch(&r)).await??;
+        Some(root)
     } else {
         None
     };
-    if roots.is_empty() {
-        bail!("at least one --project-root is required");
-    }
-    let store = store::Store::open(&store_dir).await?;
+    let store = match slot.open().await {
+        Ok(s) => s,
+        Err(e) => {
+            let p = projects.clone();
+            let _ = tokio::task::spawn_blocking(move || p.stop_all()).await;
+            return Err(e);
+        }
+    };
     eprintln!(
         "[gmaxd] store version {} rows {} fts {} doc_status {} indices {:?}",
         store.version, store.rows, store.fts_available, store.has_doc_status, store.indices
     );
+    drop(store);
     let encoder = encode::Encoder::on(embedder);
     if socket.exists() {
         if UnixStream::connect(&socket).await.is_ok() {
@@ -159,27 +177,53 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     let listener = UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
     eprintln!("[gmaxd] listening on {} after {} ms", socket.display(), started.elapsed().as_millis());
-    let server = Arc::new(Server { store: std::sync::RwLock::new(Arc::new(store)), encoder, roots, started });
-    let mut watch_thread = None;
-    if let Some(w) = watcher {
-        let (server, handle, dir) = (server.clone(), tokio::runtime::Handle::current(), store_dir.clone());
-        watch_thread = Some(w.start(Box::new(move || {
-            let current = server.store();
-            match handle.block_on(current.reopen(&dir)) {
-                Ok(next) => *server.store.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(next),
-                Err(e) => eprintln!("[gmaxd] store reopen after a commit failed: {e:#}"),
+    let server = Arc::new(Server {
+        store: slot,
+        encoder,
+        home,
+        generation: generation::embedder_generation(),
+        projects: projects.clone(),
+        started,
+    });
+    // Startup step 8, while the socket answers: the registered projects some
+    // session still holds a lease on.
+    let step8 = {
+        let p = projects.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = p.watch_leased() {
+                eprintln!("[daemon] Failed to watch the leased projects: {e:#}");
             }
-        }))?);
-    }
+        })
+    };
     let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
+    let sweep_every = std::time::Duration::from_millis(daemon::projects::SWEEP_INTERVAL_MS);
+    let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + sweep_every, sweep_every);
+    let mut sweeping: Option<tokio::task::JoinHandle<()>> = None;
+    let mut watched: Result<()> = Ok(());
     loop {
         tokio::select! {
             _ = stop_rx.recv() => break,
-            _ = tick.tick(), if watch_thread.is_some() => {
-                let stopped = walk::watch::cli::SIGNALLED.load(std::sync::atomic::Ordering::SeqCst);
-                if stopped || watch_thread.as_ref().is_some_and(|t| t.is_finished()) {
+            _ = tick.tick() => {
+                if walk::watch::cli::SIGNALLED.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
+                }
+                let mut ended = false;
+                for (root, outcome) in projects.reap() {
+                    if watch_root.as_deref() == Some(root.as_str()) {
+                        watched = outcome;
+                        ended = true;
+                    }
+                }
+                if ended || watch_root.as_deref().is_some_and(|r| !projects.is_watched(r)) {
+                    break;
+                }
+            }
+            _ = sweep.tick() => {
+                // HEARTBEAT_INTERVAL_MS: unwatch the projects no live lease wants.
+                if sweeping.as_ref().is_none_or(|t| t.is_finished()) {
+                    let p = projects.clone();
+                    sweeping = Some(tokio::task::spawn_blocking(move || { p.sweep(); }));
                 }
             }
             accepted = listener.accept() => {
@@ -196,18 +240,13 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     drop(listener);
     let _ = std::fs::remove_file(&socket);
-    let watched = match watch_thread {
-        Some(thread) => {
-            watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            match tokio::task::spawn_blocking(move || thread.join()).await? {
-                Ok(result) => result,
-                Err(_) => Err(anyhow!("the watcher thread panicked")),
-            }
-        }
-        None => Ok(()),
-    };
+    let _ = step8.await;
+    if let Some(t) = sweeping {
+        let _ = t.await;
+    }
+    let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
     eprintln!("[gmaxd] {}", process_usage());
-    watched
+    watched.and(stopped)
 }
 
 /// Peak resident memory and CPU time of this process, from /proc.
@@ -323,7 +362,9 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
     }
     let filters = cmd.get("filters").filter(|f| f.is_object());
     let project_roots = filters.and_then(|f| f.get("projectRoots"));
-    let eligible = |r: &str| server.roots.iter().any(|x| x == r);
+    let entries = generation::registry::load_registry(&server.home)?;
+    let readable = daemon::eligibility::readable(&entries);
+    let eligible = |r: &str| readable.contains(&r);
     if is_v2 {
         let Some(list) = project_roots.and_then(|v| v.as_array()).filter(|l| !l.is_empty()) else {
             return err("missing projectRoots");
@@ -359,7 +400,18 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
         }
         _ => None,
     };
-    if !eligible(&project_root) {
+    // handleDaemonSearch: the stale refusal over every root searched, then
+    // "not watched", each from the registry read again.
+    let entries = generation::registry::load_registry(&server.home)?;
+    let candidates: Vec<&str> = match project_roots.and_then(|v| v.as_array()) {
+        Some(list) if is_v2 => list.iter().filter_map(|v| v.as_str()).collect(),
+        _ => vec![project_root.as_str()],
+    };
+    if daemon::eligibility::stale_embedding(&entries, &candidates, &server.generation)? {
+        return Ok(json!({"ok": false, "error": "stale_embedding", "hint": daemon::eligibility::STALE_EMBEDDING_HINT}));
+    }
+    let status = daemon::eligibility::status(&entries, &project_root);
+    if daemon::eligibility::not_watched(server.projects.is_watched(&project_root), status) {
         return Ok(json!({"ok": false, "error": "project not watched", "hint": format!("run: gmax add {project_root}")}));
     }
     let diagnostics = cmd.get("diagnostics") == Some(&Value::Bool(true));
@@ -415,23 +467,20 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
             resp.insert("diagnostics".into(), d);
         }
     }
-    // A read-only daemon has no watcher or index queue: the answer is Node's
-    // `indexState` for an indexed project no session watches, where
-    // `WatcherManager.health` leaves out the reconcile, catch-up and recovery
-    // fields and `progress.queue` is absent.
-    resp.insert(
-        "indexState".into(),
-        json!({
-            "indexing": false,
-            "pendingFiles": 0,
-            "verifying": false,
-            "failedFiles": 0,
-            "degraded": false,
-            "watcherMode": "native",
-            "catchupRunning": false,
-            "overflowCount": 0,
-        }),
-    );
+    // Each root's `indexState`, read after the search as Node reads it; the
+    // other roots of a cross-project search add a warning when not settled
+    // (`response.warnings ??= []`, so a new list lands after `indexState`).
+    let entries = generation::registry::load_registry(&server.home)?;
+    let state = |r: &str| server.projects.index_state(r, daemon::eligibility::status(&entries, r));
+    resp.insert("indexState".into(), state(&project_root));
+    for root in candidates.iter().filter(|r| **r != project_root) {
+        if let Some(health) = daemon::projects::index_state::footer(&state(root)) {
+            let list = resp.entry("warnings").or_insert_with(|| json!([]));
+            if let Value::Array(items) = list {
+                items.push(json!(format!("{root}: {health}")));
+            }
+        }
+    }
     let mut skeletons = None;
     if let Some(paths) = skeleton_paths {
         let mut found = Map::new();
