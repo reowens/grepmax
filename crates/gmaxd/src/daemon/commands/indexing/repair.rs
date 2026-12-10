@@ -60,10 +60,10 @@ impl Flags {
     }
 
     /// `throwIfPreDropCancelled`: a stop throws its reason, the pause's
-    /// error or `daemon is closing`.
+    /// `DaemonPausedError` or `OperationClosedError`.
     fn check(&self) -> Result<()> {
         if self.stop.load(Ordering::SeqCst) {
-            bail!(ops::abort_reason().message);
+            return Err(ops::abort_reason().into());
         }
         if !self.dropped() && self.client_gone.load(Ordering::SeqCst) {
             bail!("client disconnected");
@@ -114,9 +114,24 @@ fn target_generation(home: &Path) -> Result<Generation> {
     Ok(target)
 }
 
-/// `String(error)` for an `Error`.
+/// `String(error)`: the error's name, then its message; a coordinator
+/// refusal keeps its class's name.
 fn js_error(e: &anyhow::Error) -> String {
-    format!("Error: {e:#}")
+    let name = match e.downcast_ref::<ops::Refusal>().and_then(|r| r.code) {
+        Some("DAEMON_PAUSED") => "DaemonPausedError",
+        Some("DAEMON_CLOSING") => "OperationClosedError",
+        Some("DAEMON_BUSY") => "OperationBusyError",
+        _ => "Error",
+    };
+    format!("{name}: {e:#}")
+}
+
+/// `GMAX_REPAIR_PREDROP_DELAY_MS`, a test hook: how long a rebuild waits
+/// between its `prepare` line and the drop, where Node destroys its old
+/// worker pool, so a check can land a pause before the drop. Unset, none.
+fn predrop_delay() -> Option<Duration> {
+    let ms = std::env::var("GMAX_REPAIR_PREDROP_DELAY_MS").ok()?.parse::<u64>().ok()?;
+    (ms > 0).then(|| Duration::from_millis(ms))
 }
 
 fn str_field<'a>(e: &'a RawEntry, k: &str) -> Option<&'a str> {
@@ -190,13 +205,20 @@ async fn run(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags) -> Value {
             // and only the recovery after the reservation puts them back.
             if !dropped && !shutdown && (restored || ops::paused_reason().is_none()) {
                 let failed = restore_watchers(ctx, &desired, false).await;
-                if let Some(watch_error) = failed.into_iter().next() {
+                let watch_error = match failed.into_iter().next() {
+                    Some(failure) => Some(format!("Error: {}", failure["error"].as_str().unwrap_or_default())),
+                    // On a paused daemon the restored watchers come back, but
+                    // `catchupAll`'s first `watch-catchup` is refused paused.
+                    None => match ops::paused_reason() {
+                        Some(reason) if !desired.is_empty() => {
+                            Some(js_error(&anyhow::Error::new(ops::Refusal::paused(&reason))))
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(watch_error) = watch_error {
                     shutdown = true;
-                    message = format!(
-                        "Pre-drop rebuild watcher restoration failed: {}; Error: {}",
-                        js_error(&error),
-                        watch_error["error"].as_str().unwrap_or_default()
-                    );
+                    message = format!("Pre-drop rebuild watcher restoration failed: {}; {watch_error}", js_error(&error));
                 }
             }
             if dropped || shutdown {
@@ -341,6 +363,10 @@ async fn rebuild(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags, target: 
         "rebuildId": reservation.rebuild_id,
         "projects": reservation.reserved.len(),
     })));
+    if let Some(delay) = predrop_delay() {
+        eprintln!("[hook] predrop delay {}ms before the drop", delay.as_millis());
+        tokio::time::sleep(delay).await;
+    }
     let rebuilt = match drop_and_recreate(ctx, flags, &lease, &store_dir, &reservation).await {
         Ok(()) => index_all(ctx, tx, flags, target, &reservation).await,
         Err(e) => Err(e),
@@ -496,7 +522,7 @@ async fn index_all(
     let mut failures = Vec::new();
     for project in &reservation.reserved {
         if flags.stop.load(Ordering::SeqCst) {
-            bail!(ops::abort_reason().message);
+            return Err(ops::abort_reason().into());
         }
         let root = str_field(project, "root").unwrap_or_default().to_string();
         let name = str_field(project, "name").map(str::to_string);
@@ -608,6 +634,15 @@ mod tests {
         assert!(f.check().is_ok());
         f.stop.store(true, Ordering::SeqCst);
         assert!(f.check().is_err());
+    }
+
+    #[test]
+    fn a_coordinator_refusal_keeps_its_class_name() {
+        let paused = anyhow::Error::new(ops::Refusal::paused("why"));
+        assert_eq!(js_error(&paused), "DaemonPausedError: gmax is serving bounded reads; indexing and heavy work are paused: why");
+        assert_eq!(format!("{paused:#}"), "gmax is serving bounded reads; indexing and heavy work are paused: why");
+        assert_eq!(js_error(&anyhow::Error::new(ops::Refusal::closed())), "OperationClosedError: daemon is closing");
+        assert_eq!(js_error(&anyhow!("lease lost")), "Error: lease lost");
     }
 
     #[test]
