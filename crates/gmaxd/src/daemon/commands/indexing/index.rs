@@ -186,6 +186,7 @@ pub async fn index_project(ctx: Ctx, root: String, reset: bool, dry_run: bool, t
         }
     };
     let _ = tx.send(done(answer));
+    crate::write::index_check::resume(ctx.projects.store_dir());
 }
 
 /// The stamp after a clean full sync, then the `done` fields.

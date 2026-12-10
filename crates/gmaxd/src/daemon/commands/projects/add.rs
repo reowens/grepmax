@@ -221,6 +221,7 @@ async fn add_locked(
             eprintln!("[daemon] Could not restore watcher after add: {e:#}");
         }
     }
+    crate::write::index_check::resume(ctx.projects.store_dir());
     answer
 }
 
