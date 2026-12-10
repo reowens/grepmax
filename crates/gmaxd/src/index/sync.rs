@@ -22,6 +22,10 @@
 //! - A stop is [`SyncOptions::stop`], Node's abort signal: it is asked at
 //!   Node's `throwIfSyncAborted` points, between files and between the
 //!   worker's rows, and the run then ends with [`SyncAborted`].
+//! - A dry run ([`SyncOptions::dry_run`]) follows `dryRun`'s branches: no
+//!   coherence pass and no cached paths, so no stale cleanup; files the
+//!   MetaCache knows are cache hits and every other file counts as indexed;
+//!   no row, cache or delete is written.
 
 use super::coherence::{CURRENT_META_HASH_VERSION, Reconciliation, is_file_cached, reconcile_meta_entry};
 use super::meta_port::{MetaEntry, MetaStore};
@@ -49,6 +53,8 @@ pub const BATCH_LIMIT: usize = 2000;
 pub struct SyncOptions {
     pub project_root: String,
     pub reset: bool,
+    /// `dryRun`: walk and classify every file, write nothing.
+    pub dry_run: bool,
     /// `embeddingGenerationMark(generation)` written on each entry.
     pub generation_mark: Option<String>,
     /// The generation and registry `initialSync` checks the project against:
@@ -149,6 +155,7 @@ pub async fn distinct_paths_for_prefix(db: &WriteTable, prefix: &str) -> Result<
 
 struct Syncer<'a> {
     db: &'a WriteTable,
+    dry_run: bool,
     on_progress: Option<&'a (dyn Fn(&SyncProgress) + Send + Sync)>,
     stop: Option<&'a AtomicBool>,
     /// `abortObserved`: a worker step ended by the stop.
@@ -255,6 +262,11 @@ impl Syncer<'_> {
             }
         }
         self.check_abort().map_err(|e| e.to_string())?;
+        if self.dry_run {
+            // `flushBatch(..., dryRun)` returns before any write.
+            self.result.flushes += 1;
+            return Ok(());
+        }
         let written = write_rows(self.db, RowWrite { records, ..Default::default() }, &deletes).await;
         if let Err(e) = written {
             let msg = format!("{e:#}");
@@ -394,11 +406,13 @@ impl Syncer<'_> {
             generation: mark.map(str::to_string),
         };
         if result.should_delete {
-            self.pending_deletes.insert(abs_path.to_string());
-            self.pending_meta.insert(abs_path.to_string(), entry);
-            self.pending_meta_deletes.shift_remove(abs_path);
-            let r = self.flush(false).await;
-            flushed(r)?;
+            if !self.dry_run {
+                self.pending_deletes.insert(abs_path.to_string());
+                self.pending_meta.insert(abs_path.to_string(), entry);
+                self.pending_meta_deletes.shift_remove(abs_path);
+                let r = self.flush(false).await;
+                flushed(r)?;
+            }
             self.result.processed += 1;
             self.seen.insert(abs_path.to_string());
             self.progress(rel_path);
@@ -409,8 +423,17 @@ impl Syncer<'_> {
             && cached.as_ref().is_some_and(|c| c.hash == result.hash)
             && vector_paths.contains(abs_path) == has_vectors
         {
-            self.meta.put(abs_path, entry, false);
+            if !self.dry_run {
+                self.meta.put(abs_path, entry, false);
+            }
             self.result.processed += 1;
+            self.seen.insert(abs_path.to_string());
+            self.progress(rel_path);
+            return Ok(());
+        }
+        if self.dry_run {
+            self.result.processed += 1;
+            self.result.indexed += 1;
             self.seen.insert(abs_path.to_string());
             self.progress(rel_path);
             return Ok(());
@@ -446,7 +469,7 @@ impl Syncer<'_> {
                 FileStatus::Indexable(stat) => {
                     if !final_pass {
                         self.mark_unstable(candidate);
-                    } else {
+                    } else if !self.dry_run {
                         let cached = self.meta.get(candidate);
                         let current = cached.is_some_and(|c| {
                             c.mtime_ms == crate::walk::content::mtime_ms(&stat) && c.size == stat.len()
@@ -484,12 +507,18 @@ pub async fn initial_sync(
     eprintln!("[index] Root: {resolved_root}");
     let policy = ProjectFilePolicy::with_options(&resolved_root, &["**/.git/**", "**/.gmax/**"], None);
 
-    let project_keys = meta.keys_with_prefix(&root_prefix);
-    eprintln!("[index] Cached files: {}", project_keys.len());
-    let vector_paths = distinct_paths_for_prefix(db, &root_prefix).await?;
+    let dry_run = options.dry_run;
+    // A dry run reads neither store: no coherence, no stamps, nothing stale.
+    let project_keys = if dry_run { Default::default() } else { meta.keys_with_prefix(&root_prefix) };
+    if !dry_run {
+        eprintln!("[index] Cached files: {}", project_keys.len());
+    }
+    let vector_paths =
+        if dry_run { IndexSet::new() } else { distinct_paths_for_prefix(db, &root_prefix).await? };
     let mut state = WalkState::default();
     // `mc instanceof MetaCache && !reset`; there is no abort signal here.
-    if !options.reset
+    if !dry_run
+        && !options.reset
         && let Some(lmdb) = meta.lmdb()
         && let Err(e) = refresh_markdown_doc_status(
             &policy,
@@ -538,10 +567,11 @@ pub async fn initial_sync(
         );
     }
     let force_reprocess = options.reset;
-    let cached_paths = meta.keys_with_prefix(&root_prefix);
+    let cached_paths = if dry_run { Default::default() } else { meta.keys_with_prefix(&root_prefix) };
 
     let mut s = Syncer {
         db,
+        dry_run,
         on_progress: options.on_progress.as_deref(),
         stop,
         abort_observed: false,
@@ -606,7 +636,7 @@ pub async fn initial_sync(
     let mut stale: Vec<String> = Vec::new();
     for slice in candidates.chunks(50) {
         let authoritative = s.classify_slice(slice, false)?;
-        if !authoritative.is_empty() && !s.should_skip_cleanup {
+        if !dry_run && !authoritative.is_empty() && !s.should_skip_cleanup {
             s.check_abort()?;
             db.delete_paths(&authoritative).await?;
             for c in &authoritative {
@@ -631,7 +661,7 @@ pub async fn initial_sync(
     let mut final_deletes = 0usize;
     for slice in final_candidates.chunks(50) {
         let authoritative = s.classify_slice(slice, true)?;
-        if !authoritative.is_empty() {
+        if !dry_run && !authoritative.is_empty() {
             s.check_abort()?;
             db.delete_paths(&authoritative).await?;
             for c in &authoritative {
@@ -643,7 +673,7 @@ pub async fn initial_sync(
 
     // Node's FTS rebuild, contained here as it is there; its progress line
     // and the check after it stay.
-    if s.result.indexed > 0 || !stale.is_empty() || final_deletes > 0 {
+    if !dry_run && (s.result.indexed > 0 || !stale.is_empty() || final_deletes > 0) {
         s.progress("Creating FTS index...");
         s.check_abort()?;
     }
@@ -652,7 +682,7 @@ pub async fn initial_sync(
     s.result.final_policy_deletes = final_deletes;
     s.result.scan_errors = s.state.errors.len();
     s.result.degraded = !s.state.root_complete || !s.state.errors.is_empty() || s.result.failed_files > 0;
-    if !s.result.degraded {
+    if !dry_run && !s.result.degraded {
         s.check_abort()?;
     }
     Ok(s.result)
