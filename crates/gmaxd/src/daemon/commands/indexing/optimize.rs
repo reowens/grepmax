@@ -9,12 +9,18 @@
 //! (`openVersionCleanupReadWindow`), other shared work waits, watching is
 //! refused busy.
 //!
-//! Differs from Node: every watcher stops while the pass quiesces and starts
-//! again after it, since each holds a shared store lease and cleanup takes
-//! the exclusive one with a 750 ms timeout (Node pauses its watchers' writes
-//! and keeps their subscriptions); a restarted watcher runs its catch-up
-//! walk. The prune's read window opens only when the served store is at the
-//! version the prune keeps (Node closes and reopens its handles there).
+//! The quiesce holds every watcher's writes and keeps its subscription
+//! (`watcherManager.pauseAll(0)`): events keep queuing, a running batch is
+//! cancelled and a running catch-up aborted. After the pass the watchers
+//! resume (`resumePaused`), and only a root whose catch-up the hold
+//! interrupted or that asked for one meanwhile walks again; a daemon paused
+//! or stopping meanwhile keeps its watchers detached (`quiesceAll`).
+//!
+//! Differs from Node: each held watcher releases its own shared store lease
+//! for the cleanup's exclusive one and takes it back on resume (Node's 1
+//! `VectorDB` upgrades its lease). The prune's read window opens only when
+//! the served store is at the version the prune keeps (Node closes and
+//! reopens its handles there).
 
 use super::{Ctx, ops};
 use crate::daemon::commands::indexing::ops::Refusal;
@@ -100,37 +106,34 @@ async fn version_cleanup(ctx: Ctx) -> Result<Value, Refusal> {
     }
     heavy()?;
     let gate = ops::exclusive("version-cleanup", true, Some(cleanup_read))?;
-    let mut roots = Vec::new();
-    let outcome = exclusive_pass(&ctx, &gate, &mut roots).await;
+    let mut paused_watchers = false;
+    let outcome = exclusive_pass(&ctx, &gate, &mut paused_watchers).await;
     drop(gate);
+    // `finally`: the watchers resume, or stay detached on a daemon paused
+    // meanwhile.
     let projects = ctx.projects.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        for root in &roots {
-            if let Err(e) = projects.watch(root) {
-                eprintln!("[daemon] Failed to re-watch {root} after version cleanup: {e:#}");
+    if paused_watchers && projects.is_held() {
+        let _ = tokio::task::spawn_blocking(move || {
+            if crate::daemon::pressure::stopping() {
+                return;
             }
-        }
-    })
-    .await;
+            if ops::paused_reason().is_none() {
+                projects.resume_paused();
+            } else {
+                projects.quiesce_all();
+            }
+        })
+        .await;
+    }
     outcome
 }
 
-/// The quiesce (every watcher stopped, `roots` the ones that were watched)
-/// and the pass.
-async fn exclusive_pass(ctx: &Ctx, gate: &ops::Exclusive, roots: &mut Vec<String>) -> Result<Value, Refusal> {
+/// The quiesce (every watcher's writes held) and the pass.
+async fn exclusive_pass(ctx: &Ctx, gate: &ops::Exclusive, paused_watchers: &mut bool) -> Result<Value, Refusal> {
     heavy()?;
+    *paused_watchers = true;
     let projects = ctx.projects.clone();
-    *roots = tokio::task::spawn_blocking(move || {
-        let roots = projects.watched_roots();
-        for root in &roots {
-            if let Err(e) = projects.unwatch(root) {
-                eprintln!("[daemon] Failed to unwatch {root} for version cleanup: {e:#}");
-            }
-        }
-        roots
-    })
-    .await
-    .map_err(|e| Refusal::plain(&e.to_string()))?;
+    tokio::task::spawn_blocking(move || projects.pause_all(0)).await.map_err(|e| Refusal::plain(&e.to_string()))?;
     gate.enter().await;
     heavy()?;
     let store_dir = ctx.projects.store_dir().to_string();

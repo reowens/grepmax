@@ -139,6 +139,7 @@ mod tests {
             overflow_count: 1,
             recovery: Some(crate::walk::watch::recovery::WatcherRecoveryTracker::default().snapshot()),
             progress: Some(Progress { pending_files: 3, failed_files: 2, ..Default::default() }),
+            settled_catchups: 0,
         };
         let s = index_state(Some(health), true, Some("indexed"));
         let keys: Vec<&str> = s.as_object().unwrap().keys().map(String::as_str).collect();
