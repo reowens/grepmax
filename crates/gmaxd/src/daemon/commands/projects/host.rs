@@ -216,7 +216,7 @@ fn cgroupv1_cpu(cgroup: &[u8], slurp: &dyn Fn(&[u8], usize) -> Option<Vec<u8>>) 
 }
 
 /// `os.cpus().length || 1`.
-fn core_count() -> usize {
+pub fn core_count() -> usize {
     std::fs::read_to_string("/proc/cpuinfo")
         .ok()
         .map(|t| t.lines().filter(|l| l.starts_with("processor")).count())

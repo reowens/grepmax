@@ -82,7 +82,7 @@ fn rust_answers(argv: &[String]) -> bool {
 
 /// Node's CLI with the same arguments: `GMAX_NODE` (default `node`) running
 /// `GMAX_NODE_ENTRY` (default the installed package's `dist/bin.js`).
-fn node_fallback(argv: &[String]) -> i32 {
+pub(crate) fn node_fallback(argv: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
     let node = std::env::var("GMAX_NODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "node".into());
     let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {

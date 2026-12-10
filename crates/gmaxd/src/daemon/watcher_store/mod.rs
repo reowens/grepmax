@@ -87,7 +87,7 @@ impl WatcherInfo {
     }
 
     /// `isAlive(info)`: the process runs and its heartbeat, if any, is fresh.
-    fn alive(&self) -> bool {
+    pub fn alive(&self) -> bool {
         if !self.pid().is_some_and(process_running) {
             return false;
         }

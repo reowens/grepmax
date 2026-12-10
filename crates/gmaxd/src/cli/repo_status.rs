@@ -5,7 +5,7 @@
 use super::home::cwd;
 use crate::walk::node_path;
 use serde_json::{Map, Value, json};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -20,23 +20,25 @@ fn env_set(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-/// `readJson`: `Err(true)` for ENOENT, `Err(false)` for anything else.
-fn read_json(file: &str) -> Result<Value, bool> {
-    let mut f = std::fs::File::open(file).map_err(|e| e.kind() == ErrorKind::NotFound)?;
-    let md = f.metadata().map_err(|_| false)?;
+/// `readJson(file)`: `Err((true, _))` for ENOENT, else `Err((false, message))`
+/// with the message Node's throw carries.
+fn read_json(file: &str) -> Result<Value, (bool, String)> {
+    let mut f = std::fs::File::open(file).map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, super::out::node_fs_error(&e, "open", file, None)))?;
+    let md = f.metadata().map_err(|e| (false, super::out::node_fs_error(&e, "fstat", file, None)))?;
     if !md.is_file() || md.len() > MAX_METADATA_BYTES {
-        return Err(false);
+        return Err((false, "metadata unavailable".into()));
     }
     let mut buf = Vec::new();
-    (&mut f).take(MAX_METADATA_BYTES + 1).read_to_end(&mut buf).map_err(|_| false)?;
+    (&mut f).take(MAX_METADATA_BYTES + 1).read_to_end(&mut buf).map_err(|e| (false, super::out::node_fs_error(&e, "read", file, None)))?;
     if buf.len() as u64 > MAX_METADATA_BYTES {
-        return Err(false);
+        return Err((false, "metadata too large".into()));
     }
-    serde_json::from_str(&String::from_utf8_lossy(&buf)).map_err(|_| false)
+    let text = String::from_utf8_lossy(&buf);
+    serde_json::from_str(&text).map_err(|_| (false, crate::js_json::parse_error(&text).unwrap_or_else(|| "Unexpected end of JSON input".into())))
 }
 
 pub fn canonical(dir: &str) -> String {
-    std::fs::canonicalize(dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| node_path::resolve(dir))
+    std::fs::canonicalize(dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| crate::paths::resolve(&super::home::cwd(), dir))
 }
 
 fn within(root: &str, dir: &str) -> bool {
@@ -48,7 +50,8 @@ fn js_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-fn repo_root_for(dir: &str) -> String {
+/// `repoRootFor(dir)`.
+pub fn repo_root_for(dir: &str) -> String {
     let mut current = dir.to_string();
     loop {
         if Path::new(&node_path::join(&current, ".git")).exists() {
@@ -62,29 +65,30 @@ fn repo_root_for(dir: &str) -> String {
     }
 }
 
-/// `selectedHome(cwd)`. `Err` is a throw.
-pub fn selected_home(cwd: &str) -> Result<String, ()> {
-    if let Some(h) = env_set("GMAX_HOME") {
+/// `selectedHome(cwd)`, with its throw's message.
+pub fn selected_home(dir: &str) -> Result<String, String> {
+    if let Some(h) = std::env::var("GMAX_HOME").ok().filter(|v| !v.is_empty()) {
         return Ok(node_path::resolve(&h));
     }
-    let primary = primary_home();
+    let primary = format!("{}/.gmax", std::env::var("HOME").unwrap_or_default());
     let routes = match read_json(&node_path::join(&primary, "stores.json")) {
         Ok(v) => v,
-        Err(true) => return Ok(primary),
-        Err(false) => return Err(()),
+        Err((true, _)) => return Ok(primary),
+        Err((false, m)) => return Err(m),
     };
-    let stores = routes.get("stores").and_then(Value::as_array).ok_or(())?;
+    let invalid = || "invalid store routes".to_string();
+    let stores = routes.get("stores").and_then(Value::as_array).ok_or_else(invalid)?;
     let mut entries: Vec<(&str, &str)> = vec![];
     for s in stores {
         let prefix = s.get("prefix").and_then(Value::as_str).filter(|p| p.starts_with('/'));
         let home = s.get("home").and_then(Value::as_str).filter(|p| p.starts_with('/'));
         match (prefix, home) {
             (Some(p), Some(h)) => entries.push((p, h)),
-            _ => return Err(()),
+            _ => return Err(invalid()),
         }
     }
-    let mut matches: Vec<(&str, &str)> = entries.into_iter().filter(|(p, _)| within(&canonical(p), cwd)).collect();
-    matches.sort_by_key(|(p, _)| std::cmp::Reverse(js_len(&canonical(p))));
+    let mut matches: Vec<(&str, &str)> = entries.into_iter().filter(|(p, _)| within(&canonical(p), dir)).collect();
+    matches.sort_by_key(|(p, _)| std::cmp::Reverse(canonical(p).encode_utf16().count()));
     Ok(matches.first().map(|(_, h)| h.to_string()).unwrap_or(primary))
 }
 
@@ -170,12 +174,12 @@ pub fn read_repo_status(dir: Option<&str>) -> Map<String, Value> {
     }
     let projects = match read_json(&node_path::join(&home, "projects.json")) {
         Ok(v) => v,
-        Err(true) => {
+        Err((true, _)) => {
             r.insert("indexState".into(), json!("not_registered"));
             r.insert("declined".into(), json!(is_declined(&home, &cwd)));
             return r;
         }
-        Err(false) => {
+        Err((false, _)) => {
             r.insert("indexState".into(), json!("metadata_unavailable"));
             return r;
         }

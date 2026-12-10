@@ -71,8 +71,30 @@ pub fn json_stringify(v: &Value) -> String {
     }
 }
 
+/// Node's message for a failed `fs` call: `CODE: description, syscall 'path'`
+/// (libuv's `uv_strerror` text), with ` -> 'dest'` for a rename.
+pub fn node_fs_error(e: &std::io::Error, syscall: &str, path: &str, dest: Option<&str>) -> String {
+    let (code, text) = match e.raw_os_error() {
+        Some(libc::EACCES) => ("EACCES", "permission denied"),
+        Some(libc::EPERM) => ("EPERM", "operation not permitted"),
+        Some(libc::ENOENT) => ("ENOENT", "no such file or directory"),
+        Some(libc::ENOTDIR) => ("ENOTDIR", "not a directory"),
+        Some(libc::EISDIR) => ("EISDIR", "illegal operation on a directory"),
+        Some(libc::EEXIST) => ("EEXIST", "file already exists"),
+        Some(libc::EROFS) => ("EROFS", "read-only file system"),
+        Some(libc::ENOSPC) => ("ENOSPC", "no space left on device"),
+        Some(libc::ELOOP) => ("ELOOP", "too many symbolic links encountered"),
+        Some(libc::ENAMETOOLONG) => ("ENAMETOOLONG", "name too long"),
+        _ => return e.to_string(),
+    };
+    match dest {
+        Some(d) => format!("{code}: {text}, {syscall} '{path}' -> '{d}'"),
+        None => format!("{code}: {text}, {syscall} '{path}'"),
+    }
+}
+
 /// `Number.prototype.toString()`: shortest round trip, exponent outside
-/// 1e-7 < |v| < 1e21.
+/// 1e-6 <= |v| < 1e21.
 pub fn js_number(v: f64) -> String {
     if v.is_nan() {
         return "NaN".into();
@@ -84,7 +106,7 @@ pub fn js_number(v: f64) -> String {
         return "0".into();
     }
     let abs = v.abs();
-    if (1e-7..1e21).contains(&abs) {
+    if (1e-6..1e21).contains(&abs) {
         let s = format!("{v}");
         return s;
     }
@@ -177,6 +199,10 @@ mod tests {
         assert_eq!(js_number(0.1), "0.1");
         assert_eq!(js_number(1e21), "1e+21");
         assert_eq!(js_number(1.5e-8), "1.5e-8");
+        assert_eq!(js_number(1e-6), "0.000001");
+        assert_eq!(js_number(9.99e-7), "9.99e-7");
+        assert_eq!(js_number(-2e-7), "-2e-7");
+        assert_eq!(js_number(1e20), "100000000000000000000");
         assert_eq!(to_fixed(1.005, 1), "1.0");
         assert_eq!(to_fixed(2.5, 0), "3");
         assert_eq!(to_fixed(0.05, 1), "0.1");

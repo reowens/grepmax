@@ -1,0 +1,264 @@
+#!/usr/bin/env node
+// R6-4d's acceptance harness, after ../differ.mjs: each case runs through
+// Node's CLI (dist/bin.js, built from this checkout) and through the Rust
+// binary called as `gmax`, each on a fresh copy of the same scratch tree at
+// the same absolute path, and compares stdout, stderr, the exit code and
+// every file the run left in the tree (projects.json, config.json,
+// declined.json, .gmax.json markers, installer outputs, stub-call logs).
+//
+//   node crates/gmaxd/check/cli/admin/differ.mjs --rust <gmaxd> --out <dir> [--only <substring>]
+//
+// The environment is an allowlist (PATH with stubs first, LANG, HOME and the
+// GMAX_* set here), so no inherited XDG, Claude or Codex variable reaches a
+// command. Stubs for systemctl, claude, codex, droid, opencode and gmax log
+// their argv into the tree. The Rust side runs with GMAX_NODE pointing at a
+// wrapper that logs every hand-off to Node; a case of a ported command that
+// hands off fails unless the case expects it.
+import { spawn, spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as path from "node:path";
+import { cases as allCases } from "./cases.mjs";
+
+const args = Object.fromEntries(
+  process.argv.slice(2).reduce((acc, a, i, all) => {
+    if (a.startsWith("--")) acc.push([a.slice(2), all[i + 1]]);
+    return acc;
+  }, []),
+);
+const GMAX = path.resolve(new URL("../../../../..", import.meta.url).pathname);
+const RUST = path.resolve(args.rust ?? "");
+const OUT = path.resolve(args.out ?? "");
+const FIXTURE = "/tmp/gmax-ipc-contract";
+const ORT_LIB = path.join(GMAX, "node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1");
+if (!fs.existsSync(RUST) || !args.out) {
+  console.error("usage: differ.mjs --rust <gmaxd> --out <dir> [--only <s>]");
+  process.exit(2);
+}
+if (!OUT.startsWith("/tmp/")) {
+  console.error("refusing: --out must be under /tmp");
+  process.exit(2);
+}
+const NODE_ENTRY = path.join(GMAX, "dist", "bin.js");
+const VERSION = JSON.parse(fs.readFileSync(path.join(GMAX, "package.json"), "utf8")).version;
+
+fs.rmSync(OUT, { recursive: true, force: true });
+const W = path.join(OUT, "w");
+const bin = path.join(OUT, "bin");
+const stubs = path.join(OUT, "stubs");
+const nodeCalls = path.join(OUT, "node-calls.log");
+for (const d of [bin, stubs]) fs.mkdirSync(d, { recursive: true });
+fs.symlinkSync(RUST, path.join(bin, "gmax"));
+fs.writeFileSync(
+  path.join(bin, "node-logged"),
+  `#!/bin/sh\nprintf '%s\\n' "$*" >> '${nodeCalls}'\nexec '${process.execPath}' "$@"\n`,
+  { mode: 0o755 },
+);
+for (const name of ["systemctl", "claude", "codex", "droid", "opencode", "gmax", "launchctl", "journalctl"]) {
+  fs.writeFileSync(
+    path.join(stubs, name),
+    `#!/bin/sh\nprintf '%s %s\\n' '${name}' "$*" >> '${W}/stub-calls.log'\n${name === "systemctl" ? "exit 1" : "exit 0"}\n`,
+    { mode: 0o755 },
+  );
+}
+
+const ctx = { W, FIXTURE, RUST, ORT_LIB, VERSION, home: path.join(W, "home"), data: path.join(W, "data") };
+
+function baseEnv(c) {
+  const env = {
+    PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+    LANG: process.env.LANG ?? "C.UTF-8",
+    HOME: ctx.home,
+    GMAX_HOME: ctx.data,
+    GMAX_EMBED_MODE: "cpu",
+    GMAX_WORKER_THREADS: "1",
+    GMAX_LLM_MODEL: path.join(OUT, "no-model.gguf"),
+    GMAX_LLM_BINARY: path.join(OUT, "no-llama-server"),
+    GMAX_LLM_PORT: "9",
+    GMAX_BOUNDED_FIRST_DELAY_MS: "3600000",
+    GMAX_NODE_ENTRY: NODE_ENTRY,
+    ...(c.env ?? {}),
+  };
+  if (c.unsetGmaxHome) delete env.GMAX_HOME;
+  for (const [k, v] of Object.entries(env)) if (v === undefined) delete env[k];
+  return env;
+}
+
+// --- The tree ---------------------------------------------------------------
+
+function fresh(c) {
+  if (fs.existsSync(W)) spawnSync("chmod", ["-R", "u+rwx", W]);
+  fs.rmSync(W, { recursive: true, force: true });
+  for (const d of [ctx.home, path.join(ctx.home, ".gmax"), ctx.data, path.join(W, "neutral")]) fs.mkdirSync(d, { recursive: true });
+  fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(ctx.home, ".gmax", "models"));
+  fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "grammars"), path.join(ctx.home, ".gmax", "grammars"));
+  c.setup?.(ctx);
+}
+
+const SKIP_DIRS = new Set([".cache", "lancedb", "lancedb.lease", "cache", "models", "grammars", "node_modules"]);
+function snapshot() {
+  const files = {};
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        files[path.relative(W, p)] = `-> ${fs.readlinkSync(p)}`;
+      } else if (e.isDirectory()) {
+        if (SKIP_DIRS.has(e.name)) {
+          files[`${path.relative(W, p)}/`] = "<dir>";
+          continue;
+        }
+        files[`${path.relative(W, p)}/`] = `<dir ${(fs.statSync(p).mode & 0o777).toString(8)}>`;
+        walk(p);
+      } else if (e.isSocket()) {
+        files[path.relative(W, p)] = "<socket>";
+      } else {
+        const mode = (fs.statSync(p).mode & 0o777).toString(8);
+        files[path.relative(W, p)] = `[${mode}] ${normalize(fs.readFileSync(p, "utf8"))}`;
+      }
+    }
+  };
+  walk(W);
+  return files;
+}
+
+const NORMALIZE = [
+  [/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z/g, "<iso>"],
+  [/"(pid|ppid)":\d+/g, '"$1":<pid>'],
+  [/"at":\d+(\.\d+)?/g, '"at":<now>'],
+  [/"since":\d+(\.\d+)?/g, '"since":<since>'],
+  [/"startTime":\d+/g, '"startTime":<now>'],
+  [/"expiresAt":\d+/g, '"expiresAt":<now>'],
+  [/\.spawn-probe-\d+/g, ".spawn-probe-<pid>"],
+  [/\.\d+\.tmp\b/g, ".<pid>.tmp"],
+];
+function normalize(s) {
+  return NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s);
+}
+
+// --- Daemon ---------------------------------------------------------------
+
+function ping(socket) {
+  return new Promise((resolve) => {
+    const s = net.createConnection({ path: socket });
+    let buf = "";
+    const done = (v) => {
+      s.destroy();
+      resolve(v);
+    };
+    s.setTimeout(2000, () => done(null));
+    s.on("connect", () => s.write('{"cmd":"ping"}\n'));
+    s.on("data", (d) => {
+      buf += d;
+      const nl = buf.indexOf("\n");
+      if (nl >= 0) done(JSON.parse(buf.slice(0, nl)));
+    });
+    s.on("error", () => done(null));
+  });
+}
+
+async function startDaemon(c) {
+  const log = fs.openSync(path.join(OUT, "daemon.log"), "a");
+  const child = spawn(
+    RUST,
+    [
+      "serve", "--store", path.join(ctx.data, "lancedb"), "--socket", path.join(ctx.data, "daemon.sock"),
+      "--models", path.join(ctx.home, ".gmax", "models"), "--ort-lib", ORT_LIB,
+      "--meta", path.join(ctx.data, "cache", "meta.lmdb"), "--control", "1", "--daemon-version", c.daemonVersion ?? VERSION,
+    ],
+    { cwd: OUT, env: baseEnv(c), stdio: ["ignore", log, log] },
+  );
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const r = await ping(path.join(ctx.data, "daemon.sock"));
+    if (r?.ok && r.ready !== false) return child;
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  child.kill("SIGTERM");
+  throw new Error(`daemon did not become ready; see ${path.join(OUT, "daemon.log")}`);
+}
+
+async function stopDaemon(child) {
+  if (!child || child.exitCode !== null) return;
+  const exited = new Promise((res) => child.once("exit", res));
+  child.kill("SIGTERM");
+  await Promise.race([exited, new Promise((res) => setTimeout(res, 20_000))]);
+}
+
+// A daemon the command itself started (spawn_daemon) is stopped by its pid
+// file, only when it is a process this run's tree owns.
+function stopSpawnedDaemon() {
+  try {
+    const pid = Number.parseInt(fs.readFileSync(path.join(ctx.data, "daemon.pid"), "utf8"), 10);
+    if (pid > 0) {
+      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
+      if (cmdline.includes(W)) process.kill(pid, "SIGTERM");
+    }
+  } catch {}
+}
+
+// --- Running ----------------------------------------------------------------
+
+function cwdOf(c) {
+  if (c.cwdAbs) return path.join(FIXTURE, "repo");
+  return c.cwd ? path.join(W, c.cwd) : path.join(W, "neutral");
+}
+
+async function runSide(which, c) {
+  fresh(c);
+  const daemon = c.daemon ? await startDaemon(c) : null;
+  fs.rmSync(nodeCalls, { force: true });
+  const command = which === "node" ? process.execPath : path.join(bin, "gmax");
+  const argv = (which === "node" ? [NODE_ENTRY] : []).concat(c.argv.map((a) => a.replaceAll("<W>", W)));
+  const env = baseEnv(c);
+  if (which === "rust") env.GMAX_NODE = path.join(bin, "node-logged");
+  const r = spawnSync(command, argv, { cwd: cwdOf(c), env, encoding: "utf8", timeout: 120_000, input: c.stdin ?? "" });
+  await stopDaemon(daemon);
+  stopSpawnedDaemon();
+  const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];
+  const files = c.noFiles ? {} : snapshot();
+  return {
+    stdout: normalize((r.stdout ?? "").replaceAll(W, "<W>")),
+    stderr: normalize((r.stderr ?? "").replaceAll(W, "<W>")),
+    code: r.status,
+    signal: r.signal,
+    files,
+    handoffs,
+  };
+}
+
+function diffFiles(a, b) {
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+  return keys.filter((k) => a[k] !== b[k]).map((k) => ({ file: k, node: a[k] ?? "<absent>", rust: b[k] ?? "<absent>" }));
+}
+
+const results = [];
+for (const c of allCases(ctx)) {
+  const label = `${c.name}: gmax ${c.argv.join(" ")}`;
+  if (args.only && !label.includes(args.only)) continue;
+  let node, rust;
+  try {
+    node = await runSide("node", c);
+    rust = await runSide("rust", c);
+  } catch (e) {
+    results.push({ label, same: false, outSame: false, filesSame: false, error: String(e) });
+    console.log(`DIFF  ${label}  harness(${e.message})`);
+    continue;
+  }
+  const expected = c.handoffs ?? [];
+  const unexpected = rust.handoffs.filter((h) => !expected.some((e) => h.includes(e)));
+  const fileDiffs = diffFiles(node.files, rust.files);
+  const stderrSame = c.uncaught
+    ? rust.stderr.split("\n").filter(Boolean).every((line) => node.stderr.split("\n").includes(line))
+    : node.stderr === rust.stderr;
+  const outSame = node.stdout === rust.stdout && stderrSame && node.code === rust.code;
+  const same = outSame && fileDiffs.length === 0 && unexpected.length === 0;
+  results.push({ label, same, outSame, filesSame: fileDiffs.length === 0, unexpected, fileDiffs, node: { ...node, files: undefined }, rust: { ...rust, files: undefined } });
+  const why = [!outSame && `out(exit node=${node.code} rust=${rust.code})`, fileDiffs.length && `files(${fileDiffs.map((d) => d.file).join(",")})`, unexpected.length && `node-handoff(${unexpected.join(" | ")})`].filter(Boolean).join(" ");
+  console.log(`${same ? "same" : "DIFF"}  ${label}${same ? "" : `  ${why}`}`);
+}
+fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
+const diff = results.filter((r) => !r.same).length;
+const fileCases = results.filter((r) => r.filesSame).length;
+console.log(`\n${results.length - diff} of ${results.length} cases byte-equal (output ${results.filter((r) => r.outSame).length}, files ${fileCases}); results in ${path.join(OUT, "results.json")}`);
+process.exit(diff ? 1 : 0);

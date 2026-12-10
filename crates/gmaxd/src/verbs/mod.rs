@@ -65,14 +65,16 @@ pub type VerbResult = std::result::Result<Value, VerbError>;
 pub struct Ctx<'a> {
     pub store: &'a Store,
     /// The gmax home whose registry names the projects this daemon serves,
-    /// read on each check (`listProjects()` minus `error`).
-    pub home: &'a std::path::Path,
+    /// read on each check (`listProjects()` minus `error`); `None` for the
+    /// CLI's in-process read, which Node runs with no registry check.
+    pub home: Option<&'a std::path::Path>,
 }
 
 impl Ctx<'_> {
     /// Whether `root` is a registered project whose status is not `error`.
     pub fn readable(&self, root: &str) -> Result<bool, VerbError> {
-        let entries = crate::generation::registry::load_registry(self.home)?;
+        let Some(home) = self.home else { return Ok(true) };
+        let entries = crate::generation::registry::load_registry(home)?;
         Ok(crate::daemon::eligibility::readable(&entries).contains(&root))
     }
 }

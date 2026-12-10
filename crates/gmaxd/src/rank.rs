@@ -79,9 +79,9 @@ pub fn artifact_preference(query: &str) -> Preference {
     }
 }
 
-/// `String.prototype.trim`: JavaScript also trims U+FEFF.
+/// `String.prototype.trim`: JavaScript also trims U+FEFF and keeps U+0085.
 pub fn js_trim(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')
+    s.trim_matches(|c: char| c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
 /// `asSymbolQuery`.
@@ -290,6 +290,12 @@ pub fn js_parse_float(s: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trims_as_javascript_does() {
+        assert_eq!(js_trim("\u{FEFF}\u{3000} a \u{2028}\t"), "a");
+        assert_eq!(js_trim("\u{85}a\u{85}"), "\u{85}a\u{85}");
+    }
 
     #[test]
     fn preference_matches_js_cases() {
