@@ -445,6 +445,7 @@ pub fn clear_declined(dir: &str, home: &Path) -> Result<usize> {
 }
 
 pub mod cli;
+pub mod rebuild;
 
 #[cfg(test)]
 mod tests;
