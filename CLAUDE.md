@@ -449,7 +449,20 @@ pointed at the new binary and a restart. The cutover procedure, checks and rollb
 
 **Maintenance it runs** (`crates/gmaxd/src/daemon/maintenance/`): every 60 s it asks version
 cleanup (Node's loop: every 1 min, or 5 min once no eligible versions remain, with Node's failure
-backoff), then the full-text refresh. Bounded deleted-row maintenance is not ported.
+backoff), then bounded deleted-row maintenance, then the full-text refresh.
+
+**Bounded deleted-row maintenance** (`maintenance/bounded.rs`, driver `src/maint/bounded.rs`)
+runs Node's qualified helper from the grepmax install that holds `--ort-lib`
+(`dist/vendor/maintenance`; `--bounded-helper` or `GMAX_BOUNDED_HELPER_DIR` overrides it), 1
+helper run per pass, on Node's timing: 10 min after start (`GMAX_BOUNDED_FIRST_DELAY_MS`
+overrides it), 1 min after a completed pass, refusals backing off from 10 min to 24 h, and never
+while version cleanup is due. A pass holds the watchers, queues reads for its second or so, and
+holds the exclusive store lease with the helper as its child, stopped at 90 s. A pass that fails
+is recovered at once while the watchers are still held, and a receipt left pending is recovered
+at startup before any watcher starts; a recovery that fails stops the loop until the next
+restart, logged as `Bounded maintenance stopped:`. `gmaxd maint --store <dir> --bounded <helper
+dir>` and `--bounded-recover <helper dir>` run 1 pass by hand under the same lease rules as
+below.
 
 **The full-text refresh**, which Node's daemon lacks (`maintenance/fts.rs`): every 10 min it reads
 how many rows sit outside `content_idx`. At 5,000 or more it runs the exclusive `fts-refresh`
@@ -464,7 +477,7 @@ attempt left `uncertain`, which a person inspects and acknowledges with
 skipped. `GMAX_FTS_REFRESH_MIN_ROWS` and `GMAX_FTS_REFRESH_INTERVAL_MS` override the threshold and
 interval.
 
-**A manual store write under a unit** (`gmaxd maint --fts-refresh`, `--cleanup`) needs the
+**A manual store write under a unit** (`gmaxd maint --fts-refresh`, `--cleanup`, `--bounded`) needs the
 exclusive store lease, so the daemon has to be stopped. A stopped unit does not stay stopped: any
 client that finds no daemon starts the unit again (`src/lib/utils/service-startup.ts`), and the
 autostart markers that would prevent it also refuse store writes. Hold the stop with

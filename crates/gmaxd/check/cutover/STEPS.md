@@ -148,7 +148,7 @@ Put the unmask and start in an `EXIT` trap so a failed step never leaves the uni
 
 ## What gmaxd does not do yet
 
-- Bounded deleted-row maintenance (`startBoundedCleanupLoop`) is not ported; version cleanup and the full-text refresh are.
+- Bounded deleted-row maintenance runs through Node's helper as Node's loop does, and recovers a failed pass before the watchers resume and a pending receipt at startup (`CLAUDE.md` § The Rust daemon).
 - The in-place embedding migration is ported from `160f582e` (R6-3r) and not yet checked against Node here (check 1 above).
 - Idle shutdown, log rotation and proper-lockfile's `onCompromised` are ported under `--control 1` from `cffa3661` (R6-3s). The unit sets `GMAX_DAEMON_IDLE_TIMEOUT_MS=0`, which turns idle shutdown off on both sides.
 - A client running a grepmax older than the switch restarts the daemon into Node on a version mismatch. Under the unit the CLI only prints the restart command, so this does not apply on the P3.
