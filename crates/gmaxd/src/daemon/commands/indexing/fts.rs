@@ -55,7 +55,7 @@ fn error(e: impl std::fmt::Display) -> Value {
 
 /// The `fts-build` answer.
 pub async fn fts_build(server: &crate::Server) -> Value {
-    if server.store.get().is_none() {
+    if server.store.get().is_none() || ops::paused_reason().is_some() {
         return error("daemon resources not ready");
     }
     let pending = match load_registry(&server.home) {
@@ -65,7 +65,10 @@ pub async fn fts_build(server: &crate::Server) -> Value {
     if ops::any_active(ops::BULK_INDEX_OPERATIONS) || pending > 0 {
         return error(format!("projects are still being indexed ({pending} pending); retry when they finish"));
     }
-    let _op = ops::shared("fts-build").await;
+    let _op = match ops::admit("fts-build").await {
+        Ok(op) => op,
+        Err(refusal) => return refusal.response(),
+    };
     let store_dir = server.projects.store_dir().to_string();
     let built = tokio::task::spawn_blocking({
         let store_dir = store_dir.clone();

@@ -50,6 +50,9 @@ async fn version_cleanup(ctx: &Ctx) -> anyhow::Result<Value> {
     if ctx.slot.get().is_none() {
         anyhow::bail!("daemon resources not ready");
     }
+    if ops::paused_reason().is_some() {
+        anyhow::bail!("daemon resources not ready for version cleanup");
+    }
     const DEFERRED: &str = "project or full-text indexing is active; version cleanup deferred without closing reads";
     if ops::any_active(ops::MAINTENANCE_DEFERRING_OPERATIONS) {
         return Ok(skipped(DEFERRED));

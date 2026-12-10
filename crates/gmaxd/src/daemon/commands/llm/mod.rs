@@ -63,21 +63,23 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
             "review" => review(server, cmd),
             "llm-start" => match existing() {
                 None => not_initialized(),
-                Some(llm) => match {
-                    let _op = ops::shared("llm-start").await;
-                    llm.start().await
-                } {
-                    Ok(()) => with_status(llm.status()),
-                    Err(e) => json!({"ok": false, "error": e.to_string()}),
+                Some(llm) => match ops::admit("llm-start").await {
+                    Err(refusal) => refusal.response(),
+                    Ok(_op) => match llm.start().await {
+                        Ok(()) => with_status(llm.status()),
+                        Err(e) => json!({"ok": false, "error": e.to_string()}),
+                    },
                 },
             },
             "llm-stop" => match existing() {
                 None => not_initialized(),
-                Some(llm) => {
-                    let _op = ops::shared("llm-stop").await;
-                    llm.stop().await;
-                    json!({"ok": true})
-                }
+                Some(llm) => match ops::admit("llm-stop").await {
+                    Err(refusal) => refusal.response(),
+                    Ok(_op) => {
+                        llm.stop().await;
+                        json!({"ok": true})
+                    }
+                },
             },
             "llm-status" => match existing() {
                 None => not_initialized(),
@@ -113,7 +115,10 @@ fn summarize(server: &crate::Server, cmd: &Cmd) -> Reply {
 /// The `done` line, once the lock and the operation are held.
 async fn summarize_done(root: &str, ready: impl FnOnce() -> bool) -> Value {
     let _lock = ops::project_lock(root).await;
-    let _op = ops::shared("summarize-project").await;
+    let _op = match ops::admit("summarize-project").await {
+        Ok(op) => op,
+        Err(refusal) => return refusal.response(),
+    };
     if !ready() {
         return json!({"ok": false, "error": "daemon resources not ready"});
     }
@@ -132,7 +137,13 @@ fn review(server: &crate::Server, cmd: &Cmd) -> Value {
     let slot = server.store.clone();
     let home = server.home.clone();
     tokio::spawn(async move {
-        let _op = ops::shared("review").await;
+        let _op = match ops::admit("review").await {
+            Ok(op) => op,
+            Err(refusal) => {
+                eprintln!("[review] {refusal}");
+                return;
+            }
+        };
         let Some(llm) = existing() else {
             eprintln!("[review] daemon not initialized, skipping");
             return;

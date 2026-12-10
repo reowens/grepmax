@@ -138,7 +138,13 @@ pub async fn index_project(ctx: Ctx, root: String, reset: bool, dry_run: bool, t
     let stop = Arc::new(AtomicBool::new(false));
     stop_on_close(tx.downgrade(), stop.clone());
     let _lock = ops::project_lock(&root).await;
-    let _op = ops::shared("index-project").await;
+    let _op = match ops::admit("index-project").await {
+        Ok(op) => op,
+        Err(refusal) => {
+            let _ = tx.send(done(refusal.response()));
+            return;
+        }
+    };
     if ctx.slot.get().is_none() {
         let _ = tx.send(done(json!({"ok": false, "error": "daemon resources not ready"})));
         return;
