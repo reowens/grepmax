@@ -173,7 +173,9 @@ impl Projects {
     pub fn watch(&self, root: &str) -> Result<()> {
         let _op = self.ops.lock().unwrap_or_else(|e| e.into_inner());
         self.reap();
-        if self.is_watched(root) {
+        // `watchProjectWithinOperation`: a paused daemon watches nothing,
+        // whichever operation asks (a re-watch after optimize or repair).
+        if self.paused.load(Ordering::SeqCst) || self.is_watched(root) {
             return Ok(());
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -255,6 +257,9 @@ impl Projects {
         for (root, w) in all {
             if let Err(e) = join(&root, w) {
                 first_err.get_or_insert(e);
+            }
+            if let Some(h) = self.health_handle(&root) {
+                h.unwatched();
             }
         }
         *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = None;
