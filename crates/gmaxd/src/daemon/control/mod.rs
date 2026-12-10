@@ -166,8 +166,9 @@ impl Control {
     }
 
     /// Whether this daemon still owns the home's control state: false after
-    /// its lock was compromised, so its shutdown leaves the socket, the pid,
-    /// the lock and the watcher store's daemon entry to their new owner.
+    /// its lock was compromised, so its shutdown writes no draining marker
+    /// and leaves `daemon.pid`, the lock and the watcher store's daemon entry
+    /// to their new owner.
     pub fn owns(&self) -> bool {
         self.owned.load(Ordering::SeqCst)
     }

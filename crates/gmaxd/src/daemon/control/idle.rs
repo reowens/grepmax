@@ -6,7 +6,8 @@
 //! events, sync progress, a started model server and a review touch it;
 //! `ping` and `status` do not.
 
-use crate::daemon::commands::llm::js::{number_string, string_to_number};
+use crate::daemon::commands::llm::js::string_to_number;
+use crate::generation::js_number_string;
 use crate::lease::now_ms;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -49,7 +50,7 @@ pub fn check(timeout: f64, now: i64, paused: bool, maintenance: bool) -> Option<
 /// `Idle for ${Math.round(IDLE_TIMEOUT_MS / 60_000)} minutes, shutting down`;
 /// the timeout is positive, where `round` and `Math.round` agree.
 pub fn line(timeout: f64) -> String {
-    format!("[daemon] Idle for {} minutes, shutting down", number_string((timeout / 60_000.0).round()))
+    format!("[daemon] Idle for {} minutes, shutting down", js_number_string((timeout / 60_000.0).round()))
 }
 
 #[cfg(test)]

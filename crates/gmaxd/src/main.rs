@@ -352,12 +352,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     if let Some(c) = &control {
         c.begin_shutdown();
     }
-    // A compromised lock leaves the socket and the watcher store's daemon
-    // entry to the daemon that owns the home now.
+    // The socket goes whoever owns the home now, as Node's `server.close()`
+    // unlinks it; a compromised lock leaves the watcher store's daemon entry
+    // to the new owner.
+    let _ = std::fs::remove_file(&socket);
     let owns = control.as_ref().is_none_or(|c| c.owns());
-    if owns {
-        let _ = std::fs::remove_file(&socket);
-    }
     // Shutdown's aborts: every operation's and request's stop flag, and the
     // project locks closed, whichever way the loop ended.
     daemon::commands::indexing::ops::close();
