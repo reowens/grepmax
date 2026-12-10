@@ -383,6 +383,12 @@ impl Queue {
         self.control.pause_reason().is_some()
     }
 
+    /// `closed`: this queue's own close, or the daemon's through the shared
+    /// control ([`BatchControl::close`]) while the batch runs.
+    fn is_closed(&self) -> bool {
+        self.closed || self.control.is_closed()
+    }
+
     /// The batch's abort reason, logged the first time it is seen, as Node's
     /// timers log when they fire.
     fn observe_abort(&mut self) -> Option<AbortReason> {
@@ -411,7 +417,7 @@ impl Queue {
         options: EventOptions,
         meta_has: &dyn Fn(&str) -> bool,
     ) -> HandleResult {
-        if self.closed {
+        if self.is_closed() {
             return HandleResult::Dropped;
         }
         let Some(normalized) = self.policy.normalize_event_path(abs_path) else { return HandleResult::Dropped };
@@ -529,7 +535,7 @@ impl Queue {
 
     /// `scheduleBatch`.
     fn schedule_batch(&mut self, delay_ms: u64) {
-        if self.closed || self.paused() {
+        if self.is_closed() || self.paused() {
             return;
         }
         if !self.active_batch && self.debounce_due.is_none() {
@@ -545,7 +551,7 @@ impl Queue {
             self.debounce_due = None;
             return;
         }
-        if self.closed || self.paused() {
+        if self.is_closed() || self.paused() {
             return;
         }
         let now = self.now();
@@ -617,7 +623,7 @@ impl Queue {
 
     /// `processBatch`.
     fn process_batch<P: FileProcessor>(&mut self, proc: &mut P, drain: &mut dyn FnMut(&mut Queue, &P)) -> Option<BatchReport> {
-        if self.closed || self.paused() || self.processing || self.pending.is_empty() {
+        if self.is_closed() || self.paused() || self.processing || self.pending.is_empty() {
             return None;
         }
         let disk_critical = proc.disk_pressure_critical();
@@ -732,13 +738,13 @@ impl Queue {
             }
         }
         self.active_work = HashMap::new();
-        if !self.closed && !self.pending.is_empty() {
+        if !self.is_closed() && !self.pending.is_empty() {
             if backoff_override > 0 {
                 self.batch_not_before = self.batch_not_before.max(self.now() + backoff_override);
             }
             self.schedule_pending_batch(if backoff_override > 0 { 0 } else { DEBOUNCE_MS });
         }
-        if !self.closed {
+        if !self.is_closed() {
             self.notices.push(Notice::BatchSettled);
         }
         Some(BatchReport {

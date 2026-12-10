@@ -118,6 +118,8 @@ pub struct BatchControl {
     grace_at: AtomicU64,
     grace_ms: AtomicU64,
     active: AtomicBool,
+    /// The daemon closed the queue from another thread.
+    closed: AtomicBool,
 }
 
 impl BatchControl {
@@ -130,6 +132,7 @@ impl BatchControl {
             grace_at: AtomicU64::new(0),
             grace_ms: AtomicU64::new(0),
             active: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -159,6 +162,21 @@ impl BatchControl {
             self.grace_ms.store(grace_ms, Ordering::SeqCst);
             self.grace_at.store(self.now() + grace_ms, Ordering::SeqCst);
         }
+    }
+
+    /// `close()` from the daemon's side: no batch starts after it and a
+    /// running one is cancelled now, its unfinished files requeued, as
+    /// `currentBatchAc?.abort()` does. A batch that begins as this runs sees
+    /// the close in [`BatchControl::begin_batch`].
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        if self.active.load(Ordering::SeqCst) {
+            self.abort_with(AbortReason::Cancelled);
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Clears the pause; whether there was one.
@@ -198,6 +216,9 @@ impl BatchControl {
         self.grace_at.store(0, Ordering::SeqCst);
         self.arm_watchdog(timeout_ms);
         self.active.store(true, Ordering::SeqCst);
+        if self.closed.load(Ordering::SeqCst) {
+            self.abort_with(AbortReason::Cancelled);
+        }
     }
 
     /// `armBatchTimeout`: a file settled.
@@ -265,5 +286,19 @@ mod tests {
         c.end_batch();
         c.begin_batch(500);
         assert_eq!(c.aborted(), None, "a new batch starts clean");
+    }
+
+    #[test]
+    fn a_close_cancels_the_running_batch_and_any_that_begins_after() {
+        let c = BatchControl::new(system_clock());
+        c.close();
+        assert_eq!(c.aborted(), None, "no batch was running");
+        c.begin_batch(500);
+        assert_eq!(c.aborted(), Some(AbortReason::Cancelled));
+        let running = BatchControl::new(system_clock());
+        running.begin_batch(500);
+        running.close();
+        assert_eq!(running.aborted(), Some(AbortReason::Cancelled));
+        assert!(running.is_closed());
     }
 }
