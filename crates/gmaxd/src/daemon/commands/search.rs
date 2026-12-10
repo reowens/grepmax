@@ -1,7 +1,7 @@
 //! `search` and `search-v2` (`handleDaemonSearch`), answered by
 //! `crate::handle_search` as a shared operation. A paused daemon admits it
-//! as Node's `keyword-search` paused read but still runs the full search:
-//! `searchPausedIndex` (full text only, at most 20 results) is not ported.
+//! as Node's `keyword-search` paused read, and `handle_search` answers it
+//! from the full-text index alone (`crate::daemon::paused::search`).
 
 use crate::daemon::commands::indexing::ops;
 use crate::daemon::{Cmd, Reply};
