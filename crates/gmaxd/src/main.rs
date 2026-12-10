@@ -4,6 +4,16 @@
 //! `gate` replays a query set over that socket and compares the top results
 //! with a baseline from `src/eval-search-baseline.ts`.
 
+// Every line `serve` prints goes through `stamp` (Node's timestamped output).
+macro_rules! println {
+    () => { $crate::stamp::out(format_args!("")) };
+    ($($t:tt)*) => { $crate::stamp::out(format_args!($($t)*)) };
+}
+macro_rules! eprintln {
+    () => { $crate::stamp::err(format_args!("")) };
+    ($($t:tt)*) => { $crate::stamp::err(format_args!($($t)*)) };
+}
+
 mod answer;
 mod chunk;
 mod daemon;
@@ -22,6 +32,7 @@ mod rank;
 mod search;
 mod seed;
 mod serve_watch;
+mod stamp;
 mod store;
 mod verbs;
 mod walk;
@@ -129,6 +140,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let opt = |key: &str| args.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let watch = args.iter().any(|(k, v)| k == "watch" && v != "0");
     let started = Instant::now();
+    stamp::install();
     // `lastActivity` starts with the daemon.
     daemon::control::idle::touch();
     let home = generation::default_home();
@@ -349,6 +361,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         }
     }
     drop(listener);
+    println!("[daemon] Shutting down...");
+    let mut stage = stamp::Stages::start();
     if let Some(c) = &control {
         c.begin_shutdown();
     }
@@ -359,6 +373,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let owns = control.as_ref().is_none_or(|c| c.owns());
     // Shutdown's aborts: every operation's and request's stop flag, and the
     // project locks closed, whichever way the loop ended.
+    stage.mark("operation drain");
     daemon::commands::indexing::ops::close();
     daemon::pending::shutdown().await;
     let _ = step8.await;
@@ -366,7 +381,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     if let Some(t) = sweeping {
         let _ = t.await;
     }
+    stage.mark("LLM server stop");
     daemon::commands::llm::shutdown().await;
+    stage.mark("watcher quiesce");
     let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
     daemon::migration::close();
     // Each root left the watcher store as its watcher stopped; then the daemon's own entry.
@@ -374,12 +391,15 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         watchers.unregister_daemon();
     }
     // `VectorDB.close()` waits up to 10 s for a running index check.
+    stage.mark("store close");
     let closing = store_dir.clone();
     tokio::task::spawn_blocking(move || write::index_check::close(&closing, std::time::Duration::from_secs(10))).await?;
     eprintln!("[gmaxd] {}", process_usage());
     if let Some(c) = &control {
         c.finish();
     }
+    stage.mark("complete");
+    println!("[daemon] Shutdown complete");
     // `this.shutdown().finally(() => process.exit(0))`.
     if compromised {
         std::process::exit(0);

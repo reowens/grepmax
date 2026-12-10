@@ -127,11 +127,7 @@ impl WatchObserver for ProjectHealth {
         if let Value::Object(m) = &mut line {
             m.insert("root".into(), json!(self.root));
         }
-        use std::io::Write;
-        let stdout = std::io::stdout();
-        let mut out = stdout.lock();
-        let _ = writeln!(out, "{line}");
-        let _ = out.flush();
+        println!("{line}");
     }
 
     fn catchup_started(&self) {
