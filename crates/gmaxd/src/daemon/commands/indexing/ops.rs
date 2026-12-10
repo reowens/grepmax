@@ -15,22 +15,31 @@
 //! makes the coordinator `exclusive`; dropping the [`Exclusive`] opens it
 //! again and resumes every waiter.
 //!
+//! Every admitted operation, shared or exclusive, has an id and may carry a
+//! stop flag (its abort signal; [`admit_with_stop`]). `abortAndDrain` is
+//! [`begin_pause`] and [`drain_pause`]: the pause sets the flags of the
+//! operations admitted before it and waits for exactly those to end.
+//!
 //! Differs from Node: no closing or closed state (the connection loop stops
-//! accepting once `shutdown` arrives), no abort signals, no reader drain
-//! deadline and no protected maintenance read window (gmaxd runs no bounded
-//! maintenance).
+//! accepting once `shutdown` arrives), no reader drain deadline and no
+//! protected maintenance read window (gmaxd runs no bounded maintenance).
+//! Only `index`, `add` and `ensure-project` pass a stop flag; the other
+//! operations a pause drains are waited for, not stopped.
 //!
 //! The paused service lives here too (`pausedReason`, `pausedReadGate`,
 //! `pausePromise`): [`admit`] is `Daemon.runSharedOperation`, which refuses
-//! anything but a paused read while paused. [`shared`] does not check the
-//! pause; its callers that Node refuses while paused move to [`admit`].
-//! [`admit`] also runs `assertHeavyOperationAdmission` on an active
-//! daemon (`daemon::pressure`) for anything not read-only.
+//! anything but a paused read while paused. An operation is paused or not
+//! by the reason at its admission, read under the coordinator's lock, as
+//! Node's single thread reads it. [`shared`] does not check the pause; its
+//! callers that Node refuses while paused move to [`admit`]. [`admit`] also
+//! runs `assertHeavyOperationAdmission` on an active daemon
+//! (`daemon::pressure`) for anything not read-only.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use crate::daemon::paused::search::{PAUSED_QUERY_TIMEOUT, query_timeout};
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, Semaphore, SemaphorePermit, oneshot, watch};
 
 /// `BULK_INDEX_OPERATIONS`.
@@ -54,8 +63,12 @@ enum State {
 
 struct Waiter {
     name: &'static str,
+    stop: Option<Arc<AtomicBool>>,
     tx: oneshot::Sender<Running>,
 }
+
+/// A stop flag, Node's abort signal for 1 operation.
+type Stop = Option<Arc<AtomicBool>>;
 
 struct Inner {
     state: State,
@@ -66,6 +79,12 @@ struct Inner {
     waiters: Vec<Waiter>,
     /// `activeOperationNames()`, shared and exclusive.
     active: Vec<&'static str>,
+    /// `activeTasks` and their `controllers`: every admitted operation's id
+    /// and stop flag, shared and exclusive.
+    tasks: Vec<(u64, Stop)>,
+    next_id: u64,
+    /// `pausedReason`.
+    paused: Option<String>,
 }
 
 enum Admission {
@@ -79,6 +98,8 @@ pub struct Coordinator {
     inner: Mutex<Inner>,
     /// Woken when the last shared operation ends.
     drained: Notify,
+    /// Woken when any operation ends.
+    ended: Notify,
 }
 
 static COORD: LazyLock<Coordinator> = LazyLock::new(Coordinator::new);
@@ -94,8 +115,12 @@ impl Coordinator {
                 shared: 0,
                 waiters: Vec::new(),
                 active: Vec::new(),
+                tasks: Vec::new(),
+                next_id: 0,
+                paused: None,
             }),
             drained: Notify::new(),
+            ended: Notify::new(),
         }
     }
 
@@ -125,19 +150,33 @@ impl Coordinator {
         if in_window { Admission::Run } else { Admission::Refuse(Refusal::busy(op)) }
     }
 
-    /// Registers a shared operation; the caller holds the lock.
-    fn admit_shared(&'static self, inner: &mut Inner, name: &'static str) -> Running {
-        inner.shared += 1;
-        inner.active.push(name);
-        Running { name, coord: self, _paused_read: None }
+    /// Registers a task and its stop flag; the caller holds the lock.
+    fn register(inner: &mut Inner, stop: Stop) -> u64 {
+        inner.next_id += 1;
+        inner.tasks.push((inner.next_id, stop));
+        inner.next_id
     }
 
-    /// `runShared(name)`.
-    async fn shared(&'static self, name: &'static str) -> Result<Running, Refusal> {
+    /// Removes an ended task and wakes the drains; the caller holds the lock.
+    fn unregister(&self, inner: &mut Inner, id: u64) {
+        inner.tasks.retain(|(t, _)| *t != id);
+        self.ended.notify_waiters();
+    }
+
+    /// Registers a shared operation; the caller holds the lock.
+    fn admit_shared(&'static self, inner: &mut Inner, name: &'static str, stop: Stop) -> Running {
+        inner.shared += 1;
+        inner.active.push(name);
+        let id = Self::register(inner, stop);
+        Running { name, id, paused: inner.paused.clone(), coord: self, _paused_read: None }
+    }
+
+    /// `runShared(name, signal)`.
+    async fn shared(&'static self, name: &'static str, stop: Stop) -> Result<Running, Refusal> {
         let rx = {
             let mut inner = self.lock();
             match Self::admission(&inner, name) {
-                Admission::Run => return Ok(self.admit_shared(&mut inner, name)),
+                Admission::Run => return Ok(self.admit_shared(&mut inner, name, stop)),
                 Admission::Refuse(refusal) => return Err(refusal),
                 Admission::Queue => {
                     // A waiter whose request went away has left the queue.
@@ -147,7 +186,7 @@ impl Coordinator {
                         return Err(Refusal::busy(op));
                     }
                     let (tx, rx) = oneshot::channel();
-                    inner.waiters.push(Waiter { name, tx });
+                    inner.waiters.push(Waiter { name, stop, tx });
                     rx
                 }
             }
@@ -171,7 +210,7 @@ impl Coordinator {
             }
             match Self::admission(inner, waiter.name) {
                 Admission::Run => {
-                    let op = self.admit_shared(inner, waiter.name);
+                    let op = self.admit_shared(inner, waiter.name, waiter.stop.clone());
                     if let Err(op) = waiter.tx.send(op) {
                         gone.push(op);
                     }
@@ -198,11 +237,36 @@ impl Coordinator {
         inner.queue_shared = queue_shared;
         inner.window = pending_reads;
         inner.active.push(name);
-        Ok(Exclusive { name, coord: self })
+        let id = Self::register(&mut inner, None);
+        Ok(Exclusive { name, id, coord: self })
     }
 
     fn active_names(&self) -> Vec<&'static str> {
         self.lock().active.clone()
+    }
+
+    /// `abortAndDrain`'s first half: sets the stop flag of every operation
+    /// admitted so far and returns their ids.
+    fn abort_running(inner: &Inner) -> Vec<u64> {
+        for (_, stop) in &inner.tasks {
+            if let Some(stop) = stop {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+        inner.tasks.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// `abortAndDrain`'s second half: waits until none of `ids` runs.
+    async fn drain(&self, ids: &[u64]) {
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            if !self.lock().tasks.iter().any(|(id, _)| ids.contains(id)) {
+                return;
+            }
+            ended.await;
+        }
     }
 }
 
@@ -210,6 +274,7 @@ impl Coordinator {
 /// [`Exclusive::enter`]; dropping it ends it.
 pub struct Exclusive {
     name: &'static str,
+    id: u64,
     coord: &'static Coordinator,
 }
 
@@ -259,6 +324,7 @@ impl Drop for Exclusive {
             }
             inner.queue_shared = false;
             inner.window = None;
+            self.coord.unregister(&mut inner, self.id);
             self.coord.resume(&mut inner, |_| true)
         };
         drop(gone);
@@ -269,7 +335,9 @@ impl Drop for Exclusive {
 /// and the paused read gate (`pausedReadGate`, 1 read at a time).
 struct Pause {
     coord: &'static Coordinator,
-    reason: Mutex<Option<String>>,
+    /// The operations running when the pause began, which the transition
+    /// drains.
+    draining: Mutex<Vec<u64>>,
     /// False while the pause transition runs.
     settled: watch::Sender<bool>,
     gate: Semaphore,
@@ -282,31 +350,42 @@ impl Pause {
     fn new(coord: &'static Coordinator) -> Self {
         Pause {
             coord,
-            reason: Mutex::new(None), settled: watch::Sender::new(true),
+            draining: Mutex::new(Vec::new()),
+            settled: watch::Sender::new(true),
             gate: Semaphore::new(1),
             waiting: AtomicUsize::new(0),
         }
     }
 
     fn reason(&self) -> Option<String> {
-        self.reason.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.coord.lock().paused.clone()
     }
 
+    /// Sets the reason, opens the transition and stops the operations
+    /// running (`abortAndDrain`), all under the coordinator's lock, so an
+    /// operation is either drained or admitted as paused.
     fn begin(&self, reason: &str) -> bool {
         {
-            let mut paused = self.reason.lock().unwrap_or_else(|e| e.into_inner());
-            if paused.is_some() {
+            let mut inner = self.coord.lock();
+            if inner.paused.is_some() {
                 return false;
             }
-            *paused = Some(reason.to_string());
+            inner.paused = Some(reason.to_string());
+            self.settled.send_replace(false);
+            *self.draining.lock().unwrap_or_else(|e| e.into_inner()) = Coordinator::abort_running(&inner);
         }
-        self.settled.send_replace(false);
         true
     }
 
-    async fn admit(&'static self, name: &'static str) -> Result<Running, Refusal> {
-        let mut op = self.coord.shared(name).await?;
-        let Some(reason) = self.reason() else {
+    /// Waits for the operations running when the pause began.
+    async fn drain(&self) {
+        let ids = std::mem::take(&mut *self.draining.lock().unwrap_or_else(|e| e.into_inner()));
+        self.coord.drain(&ids).await;
+    }
+
+    async fn admit(&'static self, name: &'static str, stop: Stop) -> Result<Running, Refusal> {
+        let mut op = self.coord.shared(name, stop).await?;
+        let Some(reason) = op.paused.clone() else {
             crate::daemon::pressure::admit_active(name).map_err(|m| Refusal::plain(&m))?;
             return Ok(op);
         };
@@ -319,7 +398,11 @@ impl Pause {
         self.waiting.fetch_add(1, Ordering::SeqCst);
         let permit = self.gate.acquire().await;
         self.waiting.fetch_sub(1, Ordering::SeqCst);
-        let _ = self.settled.subscribe().wait_for(|done| *done).await;
+        // `withQueryTimeout(pausePromise, "pause transition", 2000)`.
+        let mut settled = self.settled.subscribe();
+        if tokio::time::timeout(PAUSED_QUERY_TIMEOUT, settled.wait_for(|done| *done)).await.is_err() {
+            return Err(Refusal::plain(&query_timeout("pause transition", PAUSED_QUERY_TIMEOUT.as_millis())));
+        }
         if !crate::daemon::pressure::paused_read_may_run() {
             return Err(Refusal::closed());
         }
@@ -386,6 +469,9 @@ pub fn is_paused_read(name: &str) -> bool {
 /// drops.
 pub struct Running {
     name: &'static str,
+    id: u64,
+    /// `pausedReason` at admission.
+    paused: Option<String>,
     coord: &'static Coordinator,
     _paused_read: Option<SemaphorePermit<'static>>,
 }
@@ -400,13 +486,14 @@ impl Drop for Running {
         if inner.shared == 0 {
             self.coord.drained.notify_waiters();
         }
+        self.coord.unregister(&mut inner, self.id);
     }
 }
 
 /// `operations.runShared(name)`: runs beside other shared operations, as
 /// the coordinator's state allows (see the module notes).
 pub async fn shared(name: &'static str) -> Result<Running, Refusal> {
-    COORD.shared(name).await
+    COORD.shared(name, None).await
 }
 
 /// `operations.runExclusive(name, ..., { queueShared, pendingReads })`'s
@@ -427,7 +514,13 @@ pub fn status() -> &'static str {
 /// A paused read is counted while it queues on the paused read gate
 /// (refused when 16 already wait) and waits for the pause transition.
 pub async fn admit(name: &'static str) -> Result<Running, Refusal> {
-    PAUSE.admit(name).await
+    PAUSE.admit(name, None).await
+}
+
+/// [`admit`] with the operation's stop flag, which a pause sets
+/// (`runSharedOperation(name, signal, ...)`).
+pub async fn admit_with_stop(name: &'static str, stop: &Arc<AtomicBool>) -> Result<Running, Refusal> {
+    PAUSE.admit(name, Some(stop.clone())).await
 }
 
 /// `pausedReason`, `None` while active.
@@ -435,10 +528,17 @@ pub fn paused_reason() -> Option<String> {
     PAUSE.reason()
 }
 
-/// `pauseWork(reason)`'s start: sets the reason and opens the transition,
-/// so paused reads wait for [`finish_pause`]. False when already paused.
+/// `pauseWork(reason)`'s start: sets the reason, opens the transition, so
+/// paused reads wait for [`finish_pause`] (at most 2 s each), and sets the
+/// stop flag of every operation running. False when already paused.
 pub fn begin_pause(reason: &str) -> bool {
     PAUSE.begin(reason)
+}
+
+/// `abortAndDrain`'s wait: until every operation running when the pause
+/// began has ended. Operations admitted after are not waited for.
+pub async fn drain_pause() {
+    PAUSE.drain().await
 }
 
 /// The pause transition's end (`pausePromise` settles).
@@ -489,8 +589,8 @@ mod tests {
     #[tokio::test]
     async fn names_leave_when_the_operation_ends() {
         let c = coord();
-        let a = c.shared("index-project").await.unwrap();
-        let b = c.shared("index-project").await.unwrap();
+        let a = c.shared("index-project", None).await.unwrap();
+        let b = c.shared("index-project", None).await.unwrap();
         assert_eq!(c.active_names(), ["index-project", "index-project"]);
         drop(a);
         assert_eq!(c.active_names(), ["index-project"]);
@@ -501,7 +601,7 @@ mod tests {
     #[tokio::test]
     async fn an_exclusive_operation_waits_for_the_shared_ones_and_ends_open() {
         let c = coord();
-        let s = c.shared("fts-build").await.unwrap();
+        let s = c.shared("fts-build", None).await.unwrap();
         let gate = c.exclusive("repair", false, None).unwrap();
         assert_eq!(c.status(), "exclusive-pending");
         assert_eq!(c.active_names(), ["fts-build", "repair"]);
@@ -517,21 +617,21 @@ mod tests {
         drop(gate);
         assert_eq!(c.status(), "open");
         assert!(c.active_names().is_empty());
-        assert!(c.shared("index-project").await.is_ok());
+        assert!(c.shared("index-project", None).await.is_ok());
     }
 
     #[tokio::test]
     async fn without_a_queue_everything_shared_is_refused_busy() {
         let c = coord();
         let gate = c.exclusive("repair", false, None).unwrap();
-        let busy = c.shared("search").await.err().unwrap();
+        let busy = c.shared("search", None).await.err().unwrap();
         assert_eq!(busy.response(), json!({"ok": false, "error": "daemon busy: exclusive operation repair is pending", "code": "DAEMON_BUSY"}));
-        assert_eq!(c.shared("documents").await.err().unwrap().code, Some("DAEMON_BUSY"));
+        assert_eq!(c.shared("documents", None).await.err().unwrap().code, Some("DAEMON_BUSY"));
         assert_eq!(c.exclusive("version-cleanup", true, Some(read)).err().unwrap(), Refusal::busy("repair"));
         gate.enter().await;
-        assert_eq!(c.shared("watch").await.err().unwrap(), Refusal::busy("repair"));
+        assert_eq!(c.shared("watch", None).await.err().unwrap(), Refusal::busy("repair"));
         drop(gate);
-        assert!(c.shared("search").await.is_ok());
+        assert!(c.shared("search", None).await.is_ok());
     }
 
     #[tokio::test]
@@ -539,10 +639,10 @@ mod tests {
         let c = coord();
         let gate = c.exclusive("version-cleanup", true, Some(read)).unwrap();
         // Pending: reads run, other work queues, watching is refused.
-        let early = c.shared("search").await.unwrap();
-        let index = tokio::spawn(c.shared("index-project"));
-        assert_eq!(c.shared("watch-batch").await.err().unwrap(), Refusal::busy("version-cleanup"));
-        assert_eq!(c.shared("store-maintenance").await.err().unwrap(), Refusal::busy("version-cleanup"));
+        let early = c.shared("search", None).await.unwrap();
+        let index = tokio::spawn(c.shared("index-project", None));
+        assert_eq!(c.shared("watch-batch", None).await.err().unwrap(), Refusal::busy("version-cleanup"));
+        assert_eq!(c.shared("store-maintenance", None).await.err().unwrap(), Refusal::busy("version-cleanup"));
         let gate = Arc::new(gate);
         let entering = tokio::spawn({
             let gate = gate.clone();
@@ -551,7 +651,7 @@ mod tests {
         settle().await;
         // The window is closed, so a new read queues, and the drain waits
         // for the read already running.
-        let late = tokio::spawn(c.shared("rows.skeleton"));
+        let late = tokio::spawn(c.shared("rows.skeleton", None));
         settle().await;
         assert!(!entering.is_finished() && !late.is_finished());
         assert_eq!(c.status(), "exclusive-pending");
@@ -562,7 +662,7 @@ mod tests {
         assert!(!late.is_finished());
         gate.open_read_window(read).unwrap();
         let late = late.await.unwrap().unwrap();
-        assert!(c.shared("search").await.is_ok());
+        assert!(c.shared("search", None).await.is_ok());
         settle().await;
         assert!(!index.is_finished());
         assert_eq!(c.active_names(), ["version-cleanup", "rows.skeleton"]);
@@ -577,13 +677,13 @@ mod tests {
     async fn at_most_64_wait() {
         let c = coord();
         let gate = c.exclusive("version-cleanup", true, Some(read)).unwrap();
-        let queued: Vec<_> = (0..64).map(|_| tokio::spawn(c.shared("index-project"))).collect();
+        let queued: Vec<_> = (0..64).map(|_| tokio::spawn(c.shared("index-project", None))).collect();
         settle().await;
-        assert_eq!(c.shared("add-project").await.err().unwrap(), Refusal::busy("version-cleanup"));
+        assert_eq!(c.shared("add-project", None).await.err().unwrap(), Refusal::busy("version-cleanup"));
         // A waiter whose request went away leaves the queue.
         queued[0].abort();
         settle().await;
-        let more = tokio::spawn(c.shared("add-project"));
+        let more = tokio::spawn(c.shared("add-project", None));
         settle().await;
         assert!(!more.is_finished());
         drop(gate);
@@ -617,7 +717,7 @@ mod tests {
     async fn a_failed_quiesce_leaves_the_coordinator_open() {
         let c = coord();
         let gate = c.exclusive("version-cleanup", true, Some(read)).unwrap();
-        let queued = tokio::spawn(c.shared("index-project"));
+        let queued = tokio::spawn(c.shared("index-project", None));
         settle().await;
         drop(gate);
         assert!(queued.await.unwrap().is_ok());
@@ -630,13 +730,13 @@ mod tests {
     async fn paused_admission() {
         let c = coord();
         let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
-        assert!(pause.admit("graph.resolve").await.is_ok());
+        assert!(pause.admit("graph.resolve", None).await.is_ok());
         assert!(pause.begin("test"));
         assert!(!pause.begin("again"));
-        let refused = pause.admit("rows.project").await.err().unwrap();
+        let refused = pause.admit("rows.project", None).await.err().unwrap();
         assert_eq!(refused.response()["error"], "gmax is serving bounded reads; indexing and heavy work are paused: test");
         assert_eq!(refused.code, Some("DAEMON_PAUSED"));
-        let waiting = tokio::spawn(pause.admit("graph.resolve"));
+        let waiting = tokio::spawn(pause.admit("graph.resolve", None));
         settle().await;
         assert!(!waiting.is_finished());
         assert!(c.active_names().contains(&"graph.resolve"));
@@ -651,6 +751,50 @@ mod tests {
         let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
         let _gate = c.exclusive("repair", false, None).unwrap();
         assert!(pause.begin("test"));
-        assert_eq!(pause.admit("graph.resolve").await.err().unwrap(), Refusal::busy("repair"));
+        assert_eq!(pause.admit("graph.resolve", None).await.err().unwrap(), Refusal::busy("repair"));
+    }
+
+    #[tokio::test]
+    async fn a_pause_stops_and_drains_only_what_ran_before_it() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let index = pause.admit("index-project", Some(stop.clone())).await.unwrap();
+        let read = pause.admit("rows.skeleton", None).await.unwrap();
+        assert!(pause.begin("test"));
+        assert!(stop.load(Ordering::SeqCst));
+        let drain = tokio::spawn(pause.drain());
+        // A read arriving now is paused, waits for the transition and is
+        // not drained.
+        let late = tokio::spawn(pause.admit("graph.resolve", None));
+        settle().await;
+        assert!(!drain.is_finished() && !late.is_finished());
+        drop(index);
+        settle().await;
+        assert!(!drain.is_finished());
+        drop(read);
+        drain.await.unwrap();
+        assert!(!late.is_finished());
+        pause.settled.send_replace(true);
+        assert!(late.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_paused_read_waits_2_s_for_the_transition() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        assert!(pause.begin("test"));
+        let started = std::time::Instant::now();
+        let refused = pause.admit("graph.resolve", None).await.err().unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(2_000));
+        assert_eq!(
+            refused.response(),
+            json!({"ok": false, "error": "LanceDB query timed out after 2000ms (pause transition). The store may be busy or hitting a native scan bug \u{2014} retry, or run: gmax doctor"})
+        );
+        // The transition drains nothing it did not see, and the next read
+        // runs once it ends.
+        pause.drain().await;
+        pause.settled.send_replace(true);
+        assert!(pause.admit("graph.resolve", None).await.is_ok());
     }
 }
