@@ -87,20 +87,9 @@ fn watch_flags(tx: WeakUnboundedSender<Value>, flags: Flags) {
     });
 }
 
-/// `daemonStartDeniedReason()`: the shared safety stop, then a quarantine
-/// other than the gemma2 profile. `storeMutationDeniedReason` makes the
-/// same 2 checks in the same order and words only the second differently.
-fn start_denied_reason() -> Option<String> {
-    crate::meta::store_mutation_denied_reason()
-        .map(|r| if r.starts_with("host safety stop: ") { r } else { "daemon startup is quarantined".into() })
-}
-
-/// `assertHeavyOperationAdmission(name)`, without the host pressure probes.
+/// `assertHeavyOperationAdmission(name)`.
 fn admit(name: &str) -> Result<()> {
-    match start_denied_reason() {
-        Some(denied) => bail!("{name} refused: {denied}"),
-        None => Ok(()),
-    }
+    crate::daemon::pressure::assert_heavy_operation_admission(name).map_err(anyhow::Error::msg)
 }
 
 /// `resolveEmbeddingGeneration(readGlobalConfig())`, refused when it is not
@@ -165,7 +154,10 @@ async fn run(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags) -> Value {
     let outcome = match admit("repair") {
         Ok(()) => {
             desired = quiesce_all(ctx).await;
-            rebuild(ctx, tx, flags, &target).await
+            match admit("repair") {
+                Ok(()) => rebuild(ctx, tx, flags, &target).await,
+                Err(e) => Err(e.into()),
+            }
         }
         Err(e) => Err(e.into()),
     };
