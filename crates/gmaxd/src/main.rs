@@ -65,6 +65,8 @@ struct Server {
     /// `activeGeneration`, resolved once at start.
     generation: generation::Generation,
     projects: Arc<daemon::projects::Projects>,
+    /// What `status` keeps: the resource snapshot and compaction receipt.
+    service: Arc<daemon::commands::projects::service::Service>,
     started: Instant,
 }
 
@@ -183,12 +185,15 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     let listener = UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
     eprintln!("[gmaxd] listening on {} after {} ms", socket.display(), started.elapsed().as_millis());
+    // `recordMaintenanceContainment` as the maintenance loop starts.
+    let service = Arc::new(daemon::commands::projects::service::Service::new(&home, Path::new(&store_dir)));
     let server = Arc::new(Server {
         store: slot,
         encoder,
         home,
         generation: generation::embedder_generation(),
         projects: projects.clone(),
+        service,
         started,
     });
     // Startup step 8, while the socket answers: the registered projects some

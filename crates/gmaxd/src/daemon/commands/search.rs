@@ -1,6 +1,9 @@
 //! `search` and `search-v2` (`handleDaemonSearch`), answered by
-//! `crate::handle_search`.
+//! `crate::handle_search` as a shared operation. A paused daemon admits it
+//! as Node's `keyword-search` paused read but still runs the full search:
+//! `searchPausedIndex` (full text only, at most 20 results) is not ported.
 
+use crate::daemon::commands::indexing::ops;
 use crate::daemon::{Cmd, Reply};
 use futures::future::BoxFuture;
 use serde_json::json;
@@ -10,6 +13,11 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
         if name != "search" && name != "search-v2" {
             return None;
         }
+        let operation = if ops::paused_reason().is_some() { "keyword-search" } else { "search" };
+        let _op = match ops::admit(operation).await {
+            Ok(op) => op,
+            Err(refusal) => return Some(Reply::Line(refusal.response())),
+        };
         let answer = match crate::handle_search(server, cmd, name == "search-v2").await {
             Ok(v) => v,
             Err(e) => json!({"ok": false, "error": e.to_string()}),

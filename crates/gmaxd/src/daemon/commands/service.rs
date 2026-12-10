@@ -33,9 +33,9 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, _cmd: &'a Cmd) -> Bo
 
 /// The `ping` answer. The store is open before the socket listens, so the
 /// daemon is ready and its resources are generation 1 from the first ping.
-/// gmaxd has no operation coordinator and no paused mode yet: the operation
-/// status is `open` and the service `active`, as Node answers while open and
-/// not paused (the connection loop stops accepting once `shutdown` arrives).
+/// gmaxd's coordinator has no closing state, so the operation status is
+/// `open` (the connection loop stops accepting once `shutdown` arrives); the
+/// service is `serviceStatus()`, paused or active.
 fn ping(server: &crate::Server) -> Value {
     let generation = ProjectGeneration::embedder(crate::generation::default_home());
     let mut m = Map::new();
@@ -45,7 +45,7 @@ fn ping(server: &crate::Server) -> Value {
     m.insert("uptime".into(), json!(server.started.elapsed().as_secs()));
     m.insert("version".into(), json!(*DAEMON_VERSION));
     m.insert("operationStatus".into(), json!("open"));
-    m.insert("service".into(), json!({"mode": "active"}));
+    m.insert("service".into(), crate::daemon::commands::projects::service::service_status());
     m.insert("resourceGeneration".into(), json!(1));
     m.insert("rebuildPending".into(), json!(rebuild_pending(&generation.home)));
     let migrations = generation.migrating_projects();
