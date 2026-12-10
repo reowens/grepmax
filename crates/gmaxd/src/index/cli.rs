@@ -1,6 +1,8 @@
 //! `gmaxd index --root <dir> --store <dir> --meta <meta.lmdb> --models <dir>
 //! --ort-lib <lib> [--reset 1] [--generation-mark <mark>] [--meta-out <jsonl>]`:
-//! a one-shot full index of a root into a store, then exit. The store is held
+//! a one-shot full index of a root into a store, then exit. With no
+//! `--generation-mark`, the mark is the configured generation's of
+//! `GMAX_HOME` (else `~/.gmax`), as `initialSync` computes it. The store is held
 //! under a shared store lease for the whole run, as `VectorDB.getLease` holds
 //! it; the MetaCache is the LMDB cache at `--meta`, written as Node's
 //! `MetaCache` writes it. Node's default path is `cache/meta.lmdb` under
@@ -45,7 +47,10 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
     let options = SyncOptions {
         project_root: root,
         reset: get("reset").is_some_and(|v| v != "0"),
-        generation_mark: get("generation-mark"),
+        generation_mark: Some(match get("generation-mark") {
+            Some(mark) => mark,
+            None => crate::generation::configured_mark(&crate::generation::default_home())?,
+        }),
     };
     std::fs::create_dir_all(&store)?;
     let mut lease = StoreLease::acquire_shared(Options::new(&store).role("gmaxd index"))?;
