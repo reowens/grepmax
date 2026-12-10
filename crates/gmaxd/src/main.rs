@@ -164,6 +164,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         onnx_threads,
     )?);
     eprintln!("[gmaxd] onnx intra-op threads {onnx_threads}");
+    // The pool's other session sets, made as files wait for them.
+    index::pool::install(embedder.clone(), Path::new(&one(args, "models")?), index::pool::Limits::for_home(&home));
     let slot = Arc::new(daemon::store_slot::StoreSlot::new(&store_dir));
     let on_commit: daemon::projects::CommitHook = {
         let (slot, handle) = (slot.clone(), tokio::runtime::Handle::current());

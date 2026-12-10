@@ -23,7 +23,6 @@ use crate::daemon::projects::health::ProjectHealth;
 use crate::daemon::watcher_store::{Recorder, WatcherStore};
 use crate::embed::Embedder;
 use crate::index::processor::IndexProcessor;
-use crate::index::worker::EmbedWorker;
 use crate::meta::MetaCache;
 use crate::walk::policy::ProjectFilePolicy;
 use crate::walk::watch::cli;
@@ -110,7 +109,7 @@ fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go
     let _ended = Ended(hold.clone());
     let opened = (|| {
         let policy = Rc::new(ProjectFilePolicy::new(&root));
-        let worker = EmbedWorker { embedder };
+        let worker = crate::index::pool::PoolWorker::new(embedder);
         // watchProjectWithinOperation: a stale project is not watched.
         let generation = crate::generation::project::ProjectGeneration::for_mark(generation_mark.as_deref());
         generation.as_ref().map_or(Ok(()), |g| g.refuse_stale_watch(&root))?;
