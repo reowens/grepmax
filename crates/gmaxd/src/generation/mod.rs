@@ -15,6 +15,7 @@
 
 pub mod cli;
 pub mod config;
+pub mod project;
 pub mod registry;
 #[cfg(test)]
 mod tests;
