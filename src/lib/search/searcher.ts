@@ -67,6 +67,36 @@ function byKey(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** Rows fetched past the full-text cut: LanceDB returns any of the rows tied
+ * at the cut, so the cut is made after ordering by score, then id. */
+const FTS_CUT_SLACK = 64;
+
+function ftsOrder(a: VectorRecord, b: VectorRecord): number {
+  return (
+    Number(b._score ?? 0) - Number(a._score ?? 0) ||
+    byKey(String(a.id ?? ""), String(b.id ?? ""))
+  );
+}
+
+/** The top `limit` full-text rows, the same rows on every run: a tie that
+ * reaches the end of the fetch fetches twice as many, up to 8 times `limit`. */
+export async function settledFtsRows(
+  fetch: (limit: number) => Promise<VectorRecord[]>,
+  limit: number,
+): Promise<VectorRecord[]> {
+  for (let n = limit + FTS_CUT_SLACK; ; n *= 2) {
+    const rows = (await fetch(n)).sort(ftsOrder);
+    const score = (i: number) => Number(rows[i]._score ?? 0);
+    if (
+      rows.length < n ||
+      rows.length <= limit ||
+      n >= limit * 8 ||
+      score(limit - 1) !== score(n - 1)
+    )
+      return rows.slice(0, limit);
+  }
+}
+
 function materializeSearchRow<T extends Record<string, unknown>>(row: T): T {
   // Arrow StructRow.toJSON copies schema fields directly, preserving nested
   // vectors and bigint row IDs. Spreading the proxy repeats schema lookups and
@@ -771,25 +801,20 @@ export class Searcher {
       let ftsSearchFailed = false;
       if (this.ftsAvailable) {
         try {
-          let ftsQuery = table
-            .search(query)
-            .withRowId()
-            .select(FTS_COLUMNS)
-            .limit(PRE_RERANK_K);
-          if (whereClause) {
-            ftsQuery = ftsQuery.where(whereClause);
-          }
           const ftsStart = performance.now();
-          ftsResults = (await ftsQuery.toArray(QUERY_EXECUTION_OPTIONS)).map(
-            materializeSearchRow,
-          ) as VectorRecord[];
-          // LanceDB returns rows with equal full-text scores in an order that
-          // varies between processes; order them by id so ranking is stable.
-          ftsResults.sort(
-            (a, b) =>
-              Number(b._score ?? 0) - Number(a._score ?? 0) ||
-              byKey(String(a.id ?? ""), String(b.id ?? "")),
-          );
+          ftsResults = await settledFtsRows(async (limit) => {
+            let ftsQuery = table
+              .search(query)
+              .withRowId()
+              .select(FTS_COLUMNS)
+              .limit(limit);
+            if (whereClause) {
+              ftsQuery = ftsQuery.where(whereClause);
+            }
+            return (await ftsQuery.toArray(QUERY_EXECUTION_OPTIONS)).map(
+              materializeSearchRow,
+            ) as VectorRecord[];
+          }, PRE_RERANK_K);
           timings.ftsMs = Math.round(performance.now() - ftsStart);
         } catch (e) {
           ftsSearchFailed = true;

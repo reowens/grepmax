@@ -249,6 +249,38 @@ fn by_key(a: &str, b: &str) -> std::cmp::Ordering {
     a.cmp(b)
 }
 
+/// Rows fetched past the full-text cut: LanceDB returns any of the rows tied
+/// at the cut, so the cut is made after ordering by score, then id.
+const FTS_CUT_SLACK: usize = 64;
+
+fn fts_order(a: &Cand, b: &Cand) -> std::cmp::Ordering {
+    b.stage_score
+        .unwrap_or(0.0)
+        .partial_cmp(&a.stage_score.unwrap_or(0.0))
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| by_key(a.id.as_deref().unwrap_or(""), b.id.as_deref().unwrap_or("")))
+}
+
+/// The top `limit` full-text rows, the same rows on every run: a tie that
+/// reaches the end of the fetch fetches twice as many, up to 8 times `limit`.
+async fn settled_fts(fq: &lancedb::query::Query, limit: usize) -> Result<Vec<Cand>> {
+    let mut n = limit + FTS_CUT_SLACK;
+    loop {
+        let mut v = rows(&collect(&fq.clone().limit(n)).await?);
+        v.sort_by(fts_order);
+        if cut_settled(&v, limit, n) {
+            v.truncate(limit);
+            return Ok(v);
+        }
+        n *= 2;
+    }
+}
+
+fn cut_settled(v: &[Cand], limit: usize, fetched: usize) -> bool {
+    let score = |i: usize| v[i].stage_score.unwrap_or(0.0);
+    v.len() < fetched || v.len() <= limit || fetched >= limit * 8 || score(limit - 1) != score(fetched - 1)
+}
+
 /// Request-local stage ranks (`SearchDiagnosticCollector`).
 #[derive(Default)]
 struct Diag {
@@ -729,8 +761,7 @@ pub async fn search(
             .query()
             .full_text_search(FullTextSearchQuery::new(query.to_string()))
             .with_row_id()
-            .select(Select::dynamic(&fts_cols))
-            .limit(pre_k);
+            .select(Select::dynamic(&fts_cols));
         if let Some(w) = &where_clause {
             fq = fq.only_if(w);
         }
@@ -743,17 +774,7 @@ pub async fn search(
     };
     let fts_stage = fq.map(|fq| async move {
         let t = std::time::Instant::now();
-        let r = collect(&fq).await.map(|b| {
-            let mut v = rows(&b);
-            v.sort_by(|a, b| {
-                b.stage_score
-                    .unwrap_or(0.0)
-                    .partial_cmp(&a.stage_score.unwrap_or(0.0))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| by_key(a.id.as_deref().unwrap_or(""), b.id.as_deref().unwrap_or("")))
-            });
-            v
-        });
+        let r = settled_fts(&fq, pre_k).await;
         (r, t.elapsed().as_millis())
     });
     // Node runs the vector search, then the full-text search; they are
@@ -1167,6 +1188,19 @@ async fn read_rows(store: &Store, cands: &[Cand], columns: &[&str]) -> Result<Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_full_text_cut_waits_for_its_tie_to_end() {
+        let c = |id: &str, score: f64| Cand { id: Some(id.into()), stage_score: Some(score), ..Default::default() };
+        let mut v = vec![c("d", 2.0), c("b", 1.0), c("a", 3.0), c("c", 1.0)];
+        v.sort_by(fts_order);
+        assert_eq!(v.iter().map(|x| x.id.clone().unwrap()).collect::<Vec<_>>(), ["a", "d", "b", "c"]);
+        // limit 3, 4 fetched: the tie at the cut (1.0) reaches the end of the fetch.
+        assert!(!cut_settled(&v, 3, 4));
+        assert!(cut_settled(&v, 2, 4));
+        assert!(cut_settled(&v[..3], 2, 4));
+        assert!(cut_settled(&v, 3, 24));
+    }
 
     #[test]
     fn js_numbers() {
