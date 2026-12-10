@@ -223,3 +223,32 @@ fn a_stop_ends_the_run_aborted_and_skips_the_cleanup() {
     });
     assert!(err.is::<SyncAborted>());
 }
+
+#[test]
+fn a_dry_run_counts_as_a_sync_would_and_writes_nothing() {
+    let (_dir, root, store) = scratch("dry");
+    write_ts(&root, "one");
+    write_ts(&root, "two");
+    let rt = runtime();
+    let mut meta = MemoryMeta::new();
+    let dry = SyncOptions { project_root: root.clone(), dry_run: true, ..Default::default() };
+    let wet = SyncOptions { project_root: root.clone(), ..Default::default() };
+    let (first, rows_after_first, real, second) = rt.block_on(async {
+        let db = WriteTable::connect(&store).await.unwrap();
+        let first = initial_sync(&db, &mut meta, &PanicWorker, &dry).await.unwrap();
+        let rows_after_first = distinct_paths_for_prefix(&db, &root).await.unwrap().len();
+        let real = initial_sync(&db, &mut meta, &PanicWorker, &wet).await.unwrap();
+        std::fs::remove_file(format!("{root}/two.ts")).unwrap();
+        write_ts(&root, "three");
+        let second = initial_sync(&db, &mut meta, &PanicWorker, &dry).await.unwrap();
+        (first, rows_after_first, real, second)
+    });
+    assert_eq!((first.processed, first.indexed, first.cache_hits), (2, 2, 0), "{first:?}");
+    assert_eq!(rows_after_first, 0);
+    assert_eq!((real.processed, real.indexed), (2, 2));
+    // The cached file is a hit, the new one counts as indexed, and the
+    // deleted one is neither stale-cleaned nor dropped from the cache.
+    assert_eq!((second.processed, second.indexed, second.cache_hits, second.stale), (2, 1, 1, 0), "{second:?}");
+    assert!(meta.get(&format!("{root}/two.ts")).is_some());
+    assert!(meta.get(&format!("{root}/three.ts")).is_none());
+}
