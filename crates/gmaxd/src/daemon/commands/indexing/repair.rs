@@ -18,8 +18,10 @@
 //! server to stop and start, no host pressure probe in the admission and no
 //! maintenance loop to pause; the daemon holds no shared lease of its own,
 //! so the exclusive lease is acquired and then released rather than
-//! upgraded and downgraded; a restored watcher runs its catch-up walk as it
-//! starts, where Node runs `catchupAll` after every watcher is back.
+//! upgraded and downgraded; each restored watcher runs its catch-up walk on
+//! its own thread, side by side, where Node's `catchupAll` runs them 1 root
+//! at a time after every watcher is back; either way the `done` line waits
+//! for them.
 
 use super::index::{OnProgress, Reindex, embed_mode, reindex_one};
 use super::{Ctx, ops};
@@ -221,27 +223,37 @@ async fn quiesce_all(ctx: &Ctx) -> Vec<String> {
 /// After a run, each root that was watched is watched again. After a
 /// finished rebuild only the `indexed` ones are, and a failure is reported
 /// as `watch restore failed` (`watchProject`); after a failure before the
-/// drop every one is (`resumeAll`). Returns the failures.
+/// drop every one is (`resumeAll`), and the first failure ends it. Then the
+/// restored watchers' catch-up runs are waited for (`catchupAll`), so the
+/// `done` line follows them. Returns the failures.
 async fn restore_watchers(ctx: &Ctx, roots: &[String], indexed_only: bool) -> Vec<Value> {
     let projects = ctx.projects.clone();
     let home = ctx.home.clone();
     let roots = roots.to_vec();
     tokio::task::spawn_blocking(move || {
         let mut failures = Vec::new();
+        let mut marks = Vec::new();
         for root in roots {
             if indexed_only
                 && get_project(&home, &root).ok().flatten().and_then(|p| p.status).as_deref() != Some("indexed")
             {
                 continue;
             }
-            if let Err(e) = projects.watch(&root) {
-                let error = if indexed_only { format!("watch restore failed: {e:#}") } else { format!("{e:#}") };
-                failures.push(json!({"root": root, "error": error}));
-                if !indexed_only {
-                    break;
+            // A root something else watched meanwhile has its catch-up run
+            // already under way or done.
+            let mark = (!projects.is_watched(&root)).then(|| projects.settled_catchups(&root));
+            match projects.watch(&root) {
+                Ok(()) => marks.extend(mark.map(|m| (root, m))),
+                Err(e) => {
+                    let error = if indexed_only { format!("watch restore failed: {e:#}") } else { format!("{e:#}") };
+                    failures.push(json!({"root": root, "error": error}));
+                    if !indexed_only {
+                        return failures;
+                    }
                 }
             }
         }
+        projects.wait_catchups(&marks);
         failures
     })
     .await

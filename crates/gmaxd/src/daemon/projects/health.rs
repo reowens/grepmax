@@ -28,6 +28,9 @@ pub struct HealthState {
     pub recovery: Option<WatcherRecoveryState>,
     /// `processor.progress` while a processor runs.
     pub progress: Option<Progress>,
+    /// Catch-up runs that ended (`runCatchup` settled): complete, aborted,
+    /// failed, or incomplete with no retry left.
+    pub settled_catchups: u64,
 }
 
 pub struct ProjectHealth {
@@ -138,6 +141,10 @@ impl WatchObserver for ProjectHealth {
         if outcome == ScanOutcome::Complete {
             s.last_reconciled_at = Some(ended_ms);
         }
+    }
+
+    fn catchup_settled(&self) {
+        self.lock().settled_catchups += 1;
     }
 
     fn watcher_error(&self) {
