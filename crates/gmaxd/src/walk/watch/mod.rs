@@ -6,6 +6,7 @@ pub mod cli;
 pub mod control;
 pub mod dry;
 pub mod errors;
+pub mod hold;
 pub mod ignore;
 pub mod native;
 pub mod picomatch;

@@ -27,6 +27,7 @@ use super::super::policy::ProjectFilePolicy;
 use super::super::walker::{WalkState, is_path_protected, walk};
 use super::dry::DryProcessor;
 use super::errors::{FSEVENTS_GAP_SCAN_INTERVAL_MS, WatchError};
+use super::hold::WriteHold;
 use super::native::{Delivery, ParcelKind};
 use super::queue::{BatchReport, EventOptions, FileEvent, FileProcessor, Notice, Progress, Queue, WorkKind};
 use super::recovery::{ScanOutcome, WatcherRecoveryState, WatcherScan, now_ms};
@@ -88,6 +89,16 @@ pub trait WatchProcessor: FileProcessor {
     /// Markdown status refresh (`refreshMarkdownDocStatus`), whose errors go
     /// in the catch-up's walk state.
     fn before_walk(&mut self, _state: &mut WalkState, _aborted: &dyn Fn() -> bool) {}
+    /// The daemon holds this project's writes: release what lets it write
+    /// (the shared store lease).
+    fn hold_writes(&mut self) -> Result<()> {
+        Ok(())
+    }
+    /// The hold is over: take back what [`WatchProcessor::hold_writes`]
+    /// released, before any batch runs.
+    fn resume_writes(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl WatchProcessor for DryProcessor {
@@ -142,6 +153,10 @@ const CATCHUP_THROTTLE_EVERY: usize = 500;
 
 struct Owner<'a> {
     stop: &'a AtomicBool,
+    /// The daemon's write hold, if it may ask for one.
+    hold: Option<&'a WriteHold>,
+    /// The thread holds: no batch, no catch-up, no store lease.
+    holding: bool,
     observer: &'a dyn WatchObserver,
     root: String,
     tag: String,
@@ -162,13 +177,53 @@ impl Owner<'_> {
         self.stop.load(Ordering::SeqCst)
     }
 
+    /// A catch-up stops here: the watcher stops or the daemon asks for a
+    /// write hold (`pauseAll` aborts the catch-up running).
+    fn interrupted(&self) -> bool {
+        interrupted(self.stop, self.hold)
+    }
+
+    /// `pauseAll` and `resumePaused` for this processor: on a hold asked for,
+    /// the queue pauses and the processor releases its lease; once released,
+    /// the processor takes its lease back before the queue resumes. A lease
+    /// that cannot be taken back ends the watcher.
+    fn sync_hold<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &mut P) -> Result<()> {
+        let Some(hold) = self.hold else { return Ok(()) };
+        match (hold.requested(), self.holding) {
+            (Some(grace), false) => {
+                queue.pause_for(grace);
+                if let Err(e) = proc.hold_writes() {
+                    eprintln!("[{}] Write hold could not release the store lease: {e:#}", self.tag);
+                }
+                self.holding = true;
+                hold.set_held(true);
+            }
+            (None, true) => {
+                proc.resume_writes()?;
+                self.holding = false;
+                hold.set_held(false);
+                queue.resume();
+            }
+            // Asked for and released between 2 steps: the control `request`
+            // paused resumes.
+            (None, false) => queue.resume(),
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn publish(&self, queue: &Queue) {
         self.observer.publish(self.sub.recovery.snapshot(), queue.progress());
     }
 
     /// The scan ends aborted: nothing more is queued, as `reconcileProject`
     /// returns `null` on `aborted()`.
+    /// A scan a write hold interrupted runs again once the hold ends
+    /// (`pausedCatchups`).
     fn abort_scan(&mut self, scan: WatcherScan, started_ms: u64) -> bool {
+        if !self.stopped() {
+            self.reconcile_requested = true;
+        }
         self.sub.recovery.finish_scan(scan, ScanOutcome::Aborted);
         self.observer.catchup_finished(ScanOutcome::Aborted, started_ms, now_ms());
         self.observer.catchup_settled();
@@ -300,14 +355,14 @@ impl Owner<'_> {
         self.observer.catchup_started();
         self.publish(queue);
         let known = proc.known_paths();
-        if self.stopped() {
+        if self.interrupted() {
             return self.abort_scan(scan, started_ms);
         }
         let mut seen: HashSet<String> = HashSet::new();
         let mut state = WalkState::default();
-        let stop = self.stop;
-        proc.before_walk(&mut state, &|| stop.load(Ordering::SeqCst));
-        if self.stopped() {
+        let (stop, hold) = (self.stop, self.hold);
+        proc.before_walk(&mut state, &|| interrupted(stop, hold));
+        if self.interrupted() {
             return self.abort_scan(scan, started_ms);
         }
         let root = self.root.clone();
@@ -318,7 +373,7 @@ impl Owner<'_> {
         // The visit's protected paths and errors, added to the walk's after it.
         let mut found = WalkState::default();
         walk(&root, &policy, &mut state, &mut |rel| {
-            if stop.load(Ordering::SeqCst) {
+            if interrupted(stop, hold) {
                 return false;
             }
             let absolute = join(&root, &rel);
@@ -353,12 +408,12 @@ impl Owner<'_> {
         });
         state.protected_paths.extend(found.protected_paths);
         state.errors.extend(found.errors);
-        if self.stopped() {
+        if self.interrupted() {
             return self.abort_scan(scan, started_ms);
         }
         let mut purged = 0usize;
         for known_path in known {
-            if self.stopped() {
+            if self.interrupted() {
                 self.notices(queue);
                 return self.abort_scan(scan, started_ms);
             }
@@ -421,7 +476,7 @@ impl Owner<'_> {
     /// due batches go on until the pause ends or the watcher stops.
     fn throttle<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &mut P) {
         let end = Instant::now() + Duration::from_millis(CATCHUP_THROTTLE_MS);
-        while !self.stopped() {
+        while !self.interrupted() {
             self.fire_if_due(queue, proc);
             self.publish(queue);
             let now = Instant::now();
@@ -456,6 +511,10 @@ impl Owner<'_> {
     }
 }
 
+fn interrupted(stop: &AtomicBool, hold: Option<&WriteHold>) -> bool {
+    stop.load(Ordering::SeqCst) || hold.is_some_and(|h| h.requested().is_some())
+}
+
 pub fn cli_watch(args: &[(String, String)]) -> Result<()> {
     let root = args.iter().find(|(k, _)| k == "root").map(|(_, v)| v.clone()).ok_or_else(|| anyhow!("--root is required"))?;
     let root = crate::paths::resolve(&std::env::current_dir()?.to_string_lossy(), &root);
@@ -475,11 +534,29 @@ pub fn run<P: WatchProcessor>(
     stop: &AtomicBool,
     observer: &dyn WatchObserver,
 ) -> Result<()> {
+    run_held(root, policy, proc, stop, observer, None)
+}
+
+/// [`run`] with the daemon's write hold: while it is asked for, events keep
+/// queuing and the subscription stays, but no batch or catch-up runs.
+pub fn run_held<P: WatchProcessor>(
+    root: &str,
+    policy: Rc<ProjectFilePolicy>,
+    proc: &mut P,
+    stop: &AtomicBool,
+    observer: &dyn WatchObserver,
+    hold: Option<&WriteHold>,
+) -> Result<()> {
     let root = root.to_string();
     let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), 1);
+    if let Some(hold) = hold {
+        hold.attach(queue.control());
+    }
     let (tx, rx) = channel();
     let mut owner = Owner {
         stop,
+        hold,
+        holding: false,
         observer,
         tag: format!("watch:{}", root.rsplit('/').next().unwrap_or_default()),
         root: root.clone(),
@@ -504,12 +581,17 @@ pub fn run<P: WatchProcessor>(
     eprintln!("[{}] subscribed, {} folders watched", owner.tag, owner.sub.watched_count());
     owner.reconcile_requested = true;
 
+    let mut failed = None;
     while !owner.stopped() {
+        if let Err(e) = owner.sync_hold(&mut queue, proc) {
+            failed = Some(e);
+            break;
+        }
         if owner.reconcile_retry_at.is_some_and(|t| t <= Instant::now()) {
             owner.reconcile_retry_at = None;
             owner.reconcile_requested = true;
         }
-        if owner.reconcile_requested && !owner.sub.busy() {
+        if owner.reconcile_requested && !owner.sub.busy() && !owner.holding {
             owner.reconcile(&mut queue, proc);
         }
         owner.fire_if_due(&mut queue, proc);
@@ -535,5 +617,165 @@ pub fn run<P: WatchProcessor>(
     owner.sub.retire();
     owner.sub.detach();
     eprintln!("[{}] stopped after {} batches", owner.tag, owner.batches);
-    Ok(())
+    failed.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::walk::watch::queue::{FileOutcome, Recheck, WriteError};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Seen {
+        batches: usize,
+        catchups: usize,
+        settled: usize,
+        holds: usize,
+        resumes: usize,
+        writes_held: usize,
+        holding: bool,
+    }
+
+    struct Observed(Arc<Mutex<Seen>>);
+
+    impl WatchObserver for Observed {
+        fn batch(&self, _line: Value) {
+            self.0.lock().unwrap().batches += 1;
+        }
+        fn catchup_started(&self) {
+            self.0.lock().unwrap().catchups += 1;
+        }
+        fn catchup_settled(&self) {
+            self.0.lock().unwrap().settled += 1;
+        }
+    }
+
+    /// The dry processor, counting the hold's lease calls and any write
+    /// made while held.
+    struct Counted(DryProcessor, Arc<Mutex<Seen>>);
+
+    impl FileProcessor for Counted {
+        type Meta = <DryProcessor as FileProcessor>::Meta;
+        fn meta_has(&self, path: &str) -> bool {
+            self.0.meta_has(path)
+        }
+        fn process_one(&mut self, path: &str, event: FileEvent, force: bool, disk: bool) -> FileOutcome<Self::Meta> {
+            self.0.process_one(path, event, force, disk)
+        }
+        fn recheck(&mut self, path: &str) -> Recheck {
+            self.0.recheck(path)
+        }
+        fn write(&mut self, d: &[String], m: &[(String, Self::Meta, bool)], md: &[String]) -> Result<(), WriteError> {
+            let mut seen = self.1.lock().unwrap();
+            if seen.holding {
+                seen.writes_held += 1;
+            }
+            drop(seen);
+            self.0.write(d, m, md)
+        }
+    }
+
+    impl WatchProcessor for Counted {
+        fn known_paths(&mut self) -> Vec<String> {
+            self.0.known_paths()
+        }
+        fn visit(&mut self, abs: &str, rel: &str, state: &mut WalkState) -> Visit {
+            WatchProcessor::visit(&mut self.0, abs, rel, state)
+        }
+        fn hold_writes(&mut self) -> Result<()> {
+            let mut seen = self.1.lock().unwrap();
+            seen.holds += 1;
+            seen.holding = true;
+            Ok(())
+        }
+        fn resume_writes(&mut self) -> Result<()> {
+            let mut seen = self.1.lock().unwrap();
+            seen.resumes += 1;
+            seen.holding = false;
+            Ok(())
+        }
+    }
+
+    fn until(what: &str, limit_ms: u64, mut done: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_millis(limit_ms);
+        while !done() {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn start(name: &str, hold: &Arc<WriteHold>) -> (String, Arc<Mutex<Seen>>, Arc<AtomicBool>, std::thread::JoinHandle<Result<()>>) {
+        let dir = std::env::temp_dir().join(format!("gmaxd-hold-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        std::fs::write(format!("{root}/a.ts"), "export const a = 1;\n").unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (r, s, st, h) = (root.clone(), seen.clone(), stop.clone(), hold.clone());
+        let thread = std::thread::spawn(move || {
+            let policy = Rc::new(ProjectFilePolicy::new(&r));
+            let mut proc = Counted(DryProcessor::new(policy.clone()), s.clone());
+            run_held(&r, policy, &mut proc, &st, &Observed(s), Some(&h))
+        });
+        (root, seen, stop, thread)
+    }
+
+    /// `pauseAll(0)` then `resumePaused()`: events queue while held, no batch
+    /// writes and no catch-up walks, the lease goes and comes back, and the
+    /// queued change runs after the hold with no new walk.
+    #[test]
+    fn a_hold_keeps_the_subscription_and_holds_every_write() {
+        let hold = WriteHold::new(None);
+        let (root, seen, stop, thread) = start("cycle", &hold);
+        until("the first catch-up and batch", 20_000, || {
+            let s = seen.lock().unwrap();
+            s.settled >= 1 && s.batches >= 1
+        });
+        hold.request(0);
+        until("the hold", 5_000, || hold.held());
+        let (batches, catchups) = {
+            let s = seen.lock().unwrap();
+            assert_eq!((s.holds, s.resumes), (1, 0));
+            (s.batches, s.catchups)
+        };
+        std::fs::write(format!("{root}/b.ts"), "export const b = 2;\n").unwrap();
+        std::thread::sleep(Duration::from_millis(3_000));
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!((s.batches, s.writes_held, s.catchups), (batches, 0, catchups), "nothing runs while held");
+        }
+        hold.release();
+        until("the held change's batch", 10_000, || seen.lock().unwrap().batches > batches);
+        {
+            let s = seen.lock().unwrap();
+            assert_eq!((s.resumes, s.catchups, s.writes_held), (1, catchups, 0), "the lease is back and nothing walked again");
+        }
+        hold.request(0);
+        until("the second hold", 5_000, || hold.held());
+        stop.store(true, Ordering::SeqCst);
+        until("the held watcher to stop", 3_000, || thread.is_finished());
+        thread.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A watcher started while writes are held starts held: its first
+    /// catch-up waits for the hold to end, then runs once.
+    #[test]
+    fn a_watcher_started_while_held_walks_after_the_hold() {
+        let hold = WriteHold::new(Some(0));
+        let (root, seen, stop, thread) = start("late", &hold);
+        until("the hold", 5_000, || hold.held());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(seen.lock().unwrap().catchups, 0);
+        hold.release();
+        until("the catch-up", 10_000, || seen.lock().unwrap().settled == 1);
+        until("its batch", 10_000, || seen.lock().unwrap().batches >= 1);
+        assert_eq!(seen.lock().unwrap().catchups, 1);
+        stop.store(true, Ordering::SeqCst);
+        thread.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

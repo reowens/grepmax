@@ -69,6 +69,7 @@ pub struct IndexProcessor<W: Worker> {
     db: WriteTable,
     rt: tokio::runtime::Runtime,
     lease: StoreLease,
+    store_dir: String,
     /// `migrationTarget()`, from the registry when a generation is given.
     target: Option<CachedTarget>,
     /// The catch-up's target, read once as `reconcileProject`'s caller does.
@@ -116,6 +117,7 @@ impl<W: Worker> IndexProcessor<W> {
             db,
             rt,
             lease,
+            store_dir: store_dir.to_string(),
             target,
             catchup_target: None,
             generation_mark,
@@ -428,6 +430,20 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
         if let Err(e) = refreshed {
             state.errors.push((self.policy.project_root.clone(), format!("{e:#}")));
         }
+    }
+
+    /// The daemon holds writes (`pauseAll`): the shared store lease goes, so
+    /// the version cleanup can take the exclusive one.
+    fn hold_writes(&mut self) -> Result<()> {
+        self.lease.release()
+    }
+
+    /// The shared store lease again, before any batch writes.
+    fn resume_writes(&mut self) -> Result<()> {
+        if self.lease.released() {
+            self.lease = StoreLease::acquire_shared(Options::new(&self.store_dir).role("gmaxd"))?;
+        }
+        Ok(())
     }
 
     /// `catchupScan`'s visit. A file the policy cannot classify is protected

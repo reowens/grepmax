@@ -26,6 +26,7 @@ use crate::index::worker::EmbedWorker;
 use crate::meta::MetaCache;
 use crate::walk::policy::ProjectFilePolicy;
 use crate::walk::watch::cli;
+use crate::walk::watch::hold::WriteHold;
 use anyhow::{Result, anyhow};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -45,6 +46,8 @@ pub struct WatchOptions {
     /// Set to stop this project's watcher after its current batch.
     pub stop: Arc<AtomicBool>,
     pub health: Arc<ProjectHealth>,
+    /// The daemon's write hold for this project (`pauseAll`).
+    pub hold: Arc<WriteHold>,
 }
 
 /// Called after each committed write, on the watcher thread.
@@ -90,8 +93,18 @@ pub fn spawn(options: WatchOptions) -> Result<Watcher> {
     }
 }
 
+/// Marks the hold's thread ended however the thread ends.
+struct Ended(Arc<WriteHold>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        self.0.ended();
+    }
+}
+
 fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go: Receiver<OnCommit>) -> Result<()> {
-    let WatchOptions { root, store_dir, meta, generation_mark, embedder, stop, health } = options;
+    let WatchOptions { root, store_dir, meta, generation_mark, embedder, stop, health, hold } = options;
+    let _ended = Ended(hold.clone());
     let opened = (|| {
         let policy = Rc::new(ProjectFilePolicy::new(&root));
         let worker = EmbedWorker { embedder };
@@ -112,7 +125,7 @@ fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go
     let _ = ready.send(Ok(()));
     let Ok(on_commit) = go.recv() else { return proc.close() };
     proc.set_on_commit(on_commit);
-    let outcome = cli::run(&root, policy, &mut proc, &stop, health.as_ref());
+    let outcome = cli::run_held(&root, policy, &mut proc, &stop, health.as_ref(), Some(&hold));
     let closed = proc.close();
     outcome.and(closed)
 }

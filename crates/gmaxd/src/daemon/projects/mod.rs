@@ -23,6 +23,7 @@ use crate::generation::project::ProjectGeneration;
 use crate::generation::registry::load_registry;
 use crate::meta::MetaCache;
 use crate::serve_watch::{self, OnCommit};
+use crate::walk::watch::hold::WriteHold;
 use anyhow::{Result, anyhow};
 use health::ProjectHealth;
 use leases::{LeaseRequest, WatchLease, WatchLeases};
@@ -61,6 +62,7 @@ pub type CommitHook = Arc<dyn Fn() + Send + Sync>;
 struct Watched {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<Result<()>>,
+    hold: Arc<WriteHold>,
 }
 
 pub struct Projects {
@@ -79,6 +81,9 @@ pub struct Projects {
     for_life: Mutex<std::collections::HashSet<String>>,
     /// The daemon is paused (`pausedReason !== null`): nothing is watched.
     paused: AtomicBool,
+    /// `WatcherManager.paused`: every watcher's writes are held, with this
+    /// grace (`pauseAll(graceMs)`).
+    held: Mutex<Option<u64>>,
 }
 
 impl Projects {
@@ -94,6 +99,7 @@ impl Projects {
             ops: Mutex::new(()),
             for_life: Mutex::new(Default::default()),
             paused: AtomicBool::new(false),
+            held: Mutex::new(None),
         }
     }
 
@@ -206,6 +212,8 @@ impl Projects {
             return Ok(());
         }
         let stop = Arc::new(AtomicBool::new(false));
+        // A processor made while the manager holds writes starts held.
+        let hold = WriteHold::new(*self.held.lock().unwrap_or_else(|e| e.into_inner()));
         let health = self.health_of(root);
         health.mark_catchup_running();
         let started = (|| {
@@ -217,6 +225,7 @@ impl Projects {
                 embedder: self.config.embedder.clone(),
                 stop: stop.clone(),
                 health: health.clone(),
+                hold: hold.clone(),
             })?;
             let hook = self.on_commit.clone();
             let on_commit: OnCommit = Box::new(move || hook());
@@ -229,7 +238,7 @@ impl Projects {
                 return Err(e);
             }
         };
-        self.watched.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string(), Watched { stop, thread });
+        self.watched.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string(), Watched { stop, thread, hold });
         eprintln!("[daemon] Watching {root}");
         Ok(())
     }
@@ -273,9 +282,62 @@ impl Projects {
         out
     }
 
+    /// `pauseAll(graceMs)`: hold every watcher's store writes and keep its
+    /// subscription. Each stops starting batches, has a running batch
+    /// cancelled (grace 0) or given its grace, has a running catch-up
+    /// aborted (it runs once more on resume) and releases its shared store
+    /// lease; this returns once every watcher holds, has ended or is
+    /// stopping. Returns the roots watched.
+    pub fn pause_all(&self, grace_ms: u64) -> Vec<String> {
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(grace_ms);
+        let all: Vec<(String, Arc<WriteHold>, Arc<AtomicBool>)> = {
+            let watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
+            watched.iter().map(|(r, w)| (r.clone(), w.hold.clone(), w.stop.clone())).collect()
+        };
+        for (_, hold, _) in &all {
+            hold.request(grace_ms);
+        }
+        for (_, hold, stop) in &all {
+            hold.wait_held(stop);
+        }
+        let mut roots: Vec<String> = all.into_iter().map(|(r, _, _)| r).collect();
+        roots.sort();
+        roots
+    }
+
+    /// `isPaused`: the watchers' writes are held.
+    pub fn is_held(&self) -> bool {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// `resumePaused()`: every watcher takes its lease back and resumes; a
+    /// catch-up the hold interrupted or that was asked for meanwhile runs.
+    pub fn resume_paused(&self) {
+        if self.held.lock().unwrap_or_else(|e| e.into_inner()).take().is_none() {
+            return;
+        }
+        for w in self.watched.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            w.hold.release();
+        }
+    }
+
+    /// `quiesceAll()`: the hold cleared and every watcher stopped.
+    pub fn quiesce_all(&self) -> Vec<String> {
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let roots = self.watched_roots();
+        for root in &roots {
+            if let Err(e) = self.unwatch(root) {
+                eprintln!("[daemon] Failed to unwatch {root}: {e:#}");
+            }
+        }
+        roots
+    }
+
     /// Stops every watcher and waits for them all, so the last handle on the
-    /// MetaCache drops and its closing sync runs.
+    /// MetaCache drops and its closing sync runs. The hold is cleared, as
+    /// `teardown` clears `paused`.
     pub fn stop_all(&self) -> Result<()> {
+        *self.held.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let all: Vec<(String, Watched)> = self.watched.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
         for (_, w) in &all {
             w.stop.store(true, Ordering::SeqCst);
