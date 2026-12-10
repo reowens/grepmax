@@ -367,3 +367,48 @@ fn the_catch_up_visit_queues_only_what_the_cache_does_not_describe() {
     assert!(found.errors.is_empty() && found.protected_paths.is_empty(), "{:?}", found.errors);
     assert!(p.catchup_scan());
 }
+
+#[test]
+fn a_reindex_rewrites_the_registry_entry_as_on_reindex_does() {
+    let (root, _store, mut p) = setup("reindexed");
+    let file = format!("{root}/a.ts");
+    std::fs::write(&file, FIRST).unwrap();
+    let first = p.process_one(&file, FileEvent::Change, false, false);
+    commit(&mut p, &file, first);
+    let rows = stored(&p, &file).len();
+    assert!(rows > 0);
+
+    // No registry home (a run outside the daemon): nothing is written.
+    let home = std::path::Path::new(&root).parent().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    p.reindexed(1, 100);
+    assert!(!home.join("projects.json").exists());
+
+    // An unregistered root: nothing is written.
+    p.set_registry_home(home.clone());
+    p.reindexed(1, 100);
+    assert!(!home.join("projects.json").exists());
+
+    // The entry keeps its fields and key order; lastIndexed and chunkCount change.
+    let old = "2026-01-01T00:00:00.000Z";
+    let entry = serde_json::json!([{"root": root, "name": "repo", "vectorDim": 384, "modelTier": "small",
+        "embedMode": "cpu", "lastIndexed": old, "chunkCount": 0, "status": "indexed", "later": "kept"}]);
+    std::fs::write(home.join("projects.json"), serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+    p.reindexed(2, 1500);
+    let after: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("projects.json")).unwrap()).unwrap();
+    let e = after[0].as_object().unwrap();
+    let keys: Vec<&str> = e.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["root", "name", "vectorDim", "modelTier", "embedMode", "lastIndexed", "chunkCount", "status", "later"]);
+    assert_eq!(e["chunkCount"], serde_json::json!(rows));
+    assert_ne!(e["lastIndexed"], serde_json::json!(old));
+    assert_eq!((e["later"].as_str(), e["status"].as_str()), (Some("kept"), Some("indexed")));
+
+    // An entry with no chunkCount gets it last, as the spread appends it.
+    let entry = serde_json::json!([{"root": root, "name": "repo", "vectorDim": 384, "modelTier": "small",
+        "embedMode": "cpu", "lastIndexed": old}]);
+    std::fs::write(home.join("projects.json"), serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+    p.reindexed(1, 0);
+    let after: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("projects.json")).unwrap()).unwrap();
+    assert_eq!(after[0].as_object().unwrap().keys().last().map(String::as_str), Some("chunkCount"));
+    p.close().unwrap();
+}

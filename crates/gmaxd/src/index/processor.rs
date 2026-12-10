@@ -27,6 +27,7 @@ use super::sync::distinct_paths_for_prefix;
 use super::meta_port::{DocStatusRefresh, MetaEntry, MetaStore};
 use super::worker::{Worker, WorkerError, snapshot_mtime_ms};
 use crate::generation::project::{CachedTarget, ProjectGeneration};
+use crate::generation::registry::{get_project_raw, iso_now, register_project};
 use crate::lease::{Options, StoreLease};
 use crate::markdown::refresh::refresh_markdown_doc_status;
 use crate::walk::content::{SnapshotError, mtime_ms, read_file_snapshot};
@@ -37,11 +38,12 @@ use crate::walk::watch::cli::{Visit, WatchProcessor};
 use crate::walk::watch::control::BatchControl;
 use crate::walk::watch::queue::{FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
 use crate::write::rows::{RowWrite, apply_reused_embeddings, keep_stored_rows, write_rows};
-use crate::write::table::WriteTable;
+use crate::write::table::{WriteTable, path_starts_with};
 use anyhow::Result;
 use regex::Regex;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -84,6 +86,8 @@ pub struct IndexProcessor<W: Worker> {
     catchup_cached: Vec<String>,
     /// The catch-up's misses logged so far (`debugSamples`).
     catchup_misses: usize,
+    /// The daemon's registry, whose entry for the root `onReindex` rewrites.
+    registry_home: Option<PathBuf>,
 }
 
 impl<W: Worker> IndexProcessor<W> {
@@ -125,12 +129,19 @@ impl<W: Worker> IndexProcessor<W> {
             catchup_vectors: HashSet::new(),
             catchup_cached: Vec::new(),
             catchup_misses: 0,
+            registry_home: None,
         })
     }
 
     /// Runs `f` after every committed write.
     pub fn set_on_commit(&mut self, f: Box<dyn FnMut()>) {
         self.on_commit = Some(f);
+    }
+
+    /// After each reindex, the root's entry in `home`'s registry gets the
+    /// time and the row count, as `WatcherManager`'s `onReindex` writes it.
+    pub fn set_registry_home(&mut self, home: PathBuf) {
+        self.registry_home = Some(home);
     }
 
     pub fn meta(&self) -> &dyn MetaStore {
@@ -274,7 +285,8 @@ impl<W: Worker> IndexProcessor<W> {
         let reused: Vec<usize> = result.reused.iter().map(|(i, _)| *i).collect();
         let rows = keep_stored_rows(std::mem::take(&mut result.records), &reused, stored.as_ref().map(|s| s.rows.as_slice()));
         eprintln!(
-            "[gmaxd] Embedded {}: {vectors} chunks, {} reused, {} kept ({} moved), {} written ({:.1}s)",
+            "[watch:{}] Embedded {}: {vectors} chunks, {} reused, {} kept ({} moved), {} written ({:.1}s)",
+            basename(self.root()),
             basename(abs_path),
             reused.len(),
             rows.kept_ids.len() + rows.patches.len(),
@@ -444,6 +456,36 @@ impl<W: Worker> WatchProcessor for IndexProcessor<W> {
             self.lease = StoreLease::acquire_shared(Options::new(&self.store_dir).role("gmaxd"))?;
         }
         Ok(())
+    }
+
+    /// `WatcherManager`'s `onReindex`: the line, then the registered entry
+    /// rewritten with `lastIndexed` now and `chunkCount` from
+    /// `countRowsForPath(root)`, its old count kept when the count fails. Node
+    /// writes it after the batch goes on; here the watcher thread waits for
+    /// it. A failed write is logged as the daemon's `unhandledRejection`
+    /// handler prints the rejected promise.
+    fn reindexed(&self, files: usize, ms: u64) {
+        let Some(home) = &self.registry_home else { return };
+        let root = self.root();
+        let name = basename(root);
+        eprintln!("[daemon:{name}] Reindexed {files} file{} ({:.1}s)", if files != 1 { "s" } else { "" }, ms as f64 / 1000.0);
+        let mut entry = match get_project_raw(home, root) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => return,
+            Err(e) => return eprintln!("[daemon] unhandledRejection: Error: {e:#}"),
+        };
+        let prefix = if root.ends_with('/') { root.to_string() } else { format!("{root}/") };
+        let counted = self.rt.block_on(async { self.db.ensure_table().await?.count_rows(Some(path_starts_with(&prefix))).await.map_err(anyhow::Error::from) });
+        entry.insert("lastIndexed".into(), iso_now().into());
+        match counted {
+            Ok(n) => {
+                entry.insert("chunkCount".into(), n.into());
+            }
+            Err(e) => eprintln!("[daemon:{name}] Failed to query chunk count: Error: {e:#}"),
+        }
+        if let Err(e) = register_project(home, &entry) {
+            eprintln!("[daemon] unhandledRejection: Error: {e:#}");
+        }
     }
 
     /// `catchupScan`'s visit. A file the policy cannot classify is protected

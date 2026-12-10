@@ -28,6 +28,7 @@ use crate::walk::policy::ProjectFilePolicy;
 use crate::walk::watch::cli;
 use crate::walk::watch::hold::WriteHold;
 use anyhow::{Result, anyhow};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -50,6 +51,8 @@ pub struct WatchOptions {
     pub hold: Arc<WriteHold>,
     /// The watcher store this watch registers in, if the daemon keeps one.
     pub store: Option<Arc<WatcherStore>>,
+    /// The daemon's home, whose registry entry each reindex rewrites.
+    pub home: PathBuf,
 }
 
 /// Called after each committed write, on the watcher thread.
@@ -105,7 +108,7 @@ impl Drop for Ended {
 }
 
 fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go: Receiver<OnCommit>) -> Result<()> {
-    let WatchOptions { root, store_dir, meta, generation_mark, embedder, stop, health, hold, store } = options;
+    let WatchOptions { root, store_dir, meta, generation_mark, embedder, stop, health, hold, store, home } = options;
     let _ended = Ended(hold.clone());
     let opened = (|| {
         let policy = Rc::new(ProjectFilePolicy::new(&root));
@@ -127,6 +130,7 @@ fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go
     let _ = ready.send(Ok(()));
     let Ok(on_commit) = go.recv() else { return proc.close() };
     proc.set_on_commit(on_commit);
+    proc.set_registry_home(home);
     let recorder = store.map(|store| Recorder::new(health.clone(), store));
     let observer: &dyn cli::WatchObserver = match &recorder {
         Some(r) => r,
