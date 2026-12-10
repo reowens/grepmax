@@ -1,6 +1,7 @@
 // Records the scripted edits under a watcher command, and compares 2 recordings.
 //
-//   node compare.mjs record --out <recording.json> --work <scratch dir> -- <command> [args...]
+//   node compare.mjs record --out <recording.json> (--work <scratch dir> | --run <fixed dir>)
+//                           [--home <dir>] [--probe <module>] -- <command> [args...]
 //   node compare.mjs diff <a.json> <b.json>
 //
 // The command is the Node harness (tsx node-watch.ts) or `gmaxd watch`; it gets
@@ -95,11 +96,14 @@ if (verb === "record") {
   };
   const out = opt("--out");
   const work = opt("--work");
-  if (dash < 0 || !out || !work || !rest[dash + 1]) {
-    process.stderr.write("usage: node compare.mjs record --out <recording.json> --work <scratch dir> -- <command> [args...]\n");
+  const run = opt("--run");
+  if (dash < 0 || !out || !(work || run) || !rest[dash + 1]) {
+    process.stderr.write(
+      "usage: node compare.mjs record --out <recording.json> (--work <scratch dir> | --run <fixed dir>) [--home <dir>] [--probe <module>] -- <command> [args...]\n",
+    );
     process.exit(2);
   }
-  await runEdits({ command: rest[dash + 1], args: rest.slice(dash + 2), out, work });
+  await runEdits({ command: rest[dash + 1], args: rest.slice(dash + 2), out, work, run, home: opt("--home"), probe: opt("--probe") });
   process.stderr.write(`recorded ${out}\n`);
 } else if (verb === "diff" && rest.length === 2) {
   const [a, b] = rest.map((p) => JSON.parse(fs.readFileSync(p, "utf8")));

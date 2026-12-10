@@ -3,9 +3,17 @@
 // for its catch-up batches to finish, then runs fixed steps with fixed waits
 // and records every batch line it prints with the time it arrived.
 //
-// usage: node edits.mjs --out <recording.json> --work <scratch dir> -- <command> [args...]
-// The command runs with HOME and GMAX_HOME in <scratch dir>, and with
+// usage: node edits.mjs --out <recording.json> (--work <scratch dir> | --run <fixed dir>)
+//          [--home <dir>] [--probe <module>] -- <command> [args...]
+// The copy goes to a new folder under <scratch dir>, or with --run to
+// <fixed dir>/repo (the folder is emptied first), so 2 commands can index
+// the same absolute path. The command runs with HOME (or --home, a home that
+// holds models and grammars) and GMAX_HOME in that folder, and with
 // GMAX_DRY_DELAY and GMAXD_DRY_DELAY set to <copy>/tests/math.test.ts:3000.
+// --probe imports <module> and awaits its default export once the catch-up
+// settles and again at the end of each step's wait, with
+// { after, root, args } (after is "catch-up" or the step's name, args the
+// command's arguments); each answer is recorded under "probes".
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -77,16 +85,25 @@ function append(root, rel, text) {
   fs.appendFileSync(path.join(root, rel), text);
 }
 
-export async function runEdits({ command, args, out, work }) {
-  fs.mkdirSync(work, { recursive: true });
-  const run = fs.mkdtempSync(path.join(work, "run-"));
+export async function runEdits({ command, args, out, work, run: fixed, home, probe: probeModule }) {
+  let run;
+  if (fixed) {
+    run = path.resolve(fixed);
+    fs.rmSync(run, { recursive: true, force: true });
+    fs.mkdirSync(run, { recursive: true });
+  } else {
+    fs.mkdirSync(work, { recursive: true });
+    run = fs.mkdtempSync(path.join(work, "run-"));
+  }
   const root = path.join(run, "repo");
   fs.cpSync(FIXTURE, root, { recursive: true });
   for (const d of ["home", "gmax-home"]) fs.mkdirSync(path.join(run, d));
+  const probe = probeModule ? (await import(path.resolve(probeModule))).default : null;
+  const probes = [];
   const delay = `${path.join(root, DELAYED)}:${DELAY_MS}`;
   const env = {
     ...process.env,
-    HOME: path.join(run, "home"),
+    HOME: home ? path.resolve(home) : path.join(run, "home"),
     GMAX_HOME: path.join(run, "gmax-home"),
     GMAX_DRY_DELAY: delay,
     GMAXD_DRY_DELAY: delay,
@@ -122,6 +139,15 @@ export async function runEdits({ command, args, out, work }) {
   );
 
   const steps = [];
+  const probeAfter = async (after) => {
+    if (!probe) return;
+    const t = now();
+    try {
+      probes.push({ after, t, result: await probe({ after, root, args }) });
+    } catch (err) {
+      probes.push({ after, t, error: String(err?.stack ?? err) });
+    }
+  };
   try {
     // Catch-up is done once a batch has printed and none follows for the quiet time.
     const started = now();
@@ -132,12 +158,14 @@ export async function runEdits({ command, args, out, work }) {
       if (now() - started > CATCHUP_TIMEOUT_MS) throw new Error("no catch-up batch settled");
       await sleep(100);
     }
+    await probeAfter("catch-up");
     for (const step of STEPS) {
       if (exit) throw new Error(`watcher exited before ${step.name}: ${JSON.stringify(exit)}`);
       const t = now();
       await step.run(root);
       steps.push({ name: step.name, t, ran: now() - t });
       await sleep(step.wait);
+      await probeAfter(step.name);
     }
   } finally {
     const stopAt = now();
@@ -145,7 +173,7 @@ export async function runEdits({ command, args, out, work }) {
     await Promise.race([exited, sleep(20_000)]);
     if (!exit) child.kill("SIGKILL");
     await exited;
-    const recording = { command: [command, ...args], root, fixture: FIXTURE, delay, steps, stopAt, exit, batches, unreadable };
+    const recording = { command: [command, ...args], root, fixture: FIXTURE, delay, steps, stopAt, exit, batches, unreadable, probes };
     fs.writeFileSync(out, `${JSON.stringify(recording, null, 1)}\n`);
   }
   return out;
@@ -160,10 +188,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   };
   const out = opt("--out");
   const work = opt("--work");
-  if (dash < 0 || !out || !work || !argv[dash + 1]) {
-    process.stderr.write("usage: node edits.mjs --out <recording.json> --work <scratch dir> -- <command> [args...]\n");
+  const run = opt("--run");
+  if (dash < 0 || !out || !(work || run) || !argv[dash + 1]) {
+    process.stderr.write(
+      "usage: node edits.mjs --out <recording.json> (--work <scratch dir> | --run <fixed dir>) [--home <dir>] [--probe <module>] -- <command> [args...]\n",
+    );
     process.exit(2);
   }
-  await runEdits({ command: argv[dash + 1], args: argv.slice(dash + 2), out, work });
+  await runEdits({ command: argv[dash + 1], args: argv.slice(dash + 2), out, work, run, home: opt("--home"), probe: opt("--probe") });
   process.stderr.write(`recorded ${out}\n`);
 }
