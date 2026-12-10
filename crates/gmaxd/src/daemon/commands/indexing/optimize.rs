@@ -53,6 +53,11 @@ type Cleanup = Shared<BoxFuture<'static, Result<Value, Refusal>>>;
 /// `cleanupPromise`: the pass running, if any.
 static CLEANUP: Mutex<Option<Cleanup>> = Mutex::new(None);
 
+/// Whether a pass is running (`versionCleanupActive`): no idle shutdown then.
+pub fn running() -> bool {
+    CLEANUP.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 /// The `optimize` answer.
 pub async fn optimize(ctx: Ctx) -> Value {
     if ctx.slot.get().is_none() {

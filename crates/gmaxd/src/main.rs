@@ -129,6 +129,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let opt = |key: &str| args.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let watch = args.iter().any(|(k, v)| k == "watch" && v != "0");
     let started = Instant::now();
+    // `lastActivity` starts with the daemon.
+    daemon::control::idle::touch();
     let home = generation::default_home();
     // `start()`: a quarantine or a critical reading refuses startup; a
     // warning starts the daemon paused.
@@ -271,11 +273,24 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + sweep_every, sweep_every);
     let mut sweeping: Option<tokio::task::JoinHandle<()>> = None;
     let mut watched: Result<()> = Ok(());
+    // Step 10 with `--control 1`: the idle check every heartbeat interval.
+    let idle_timeout = control.as_ref().map(|_| daemon::control::idle::timeout_from_env());
+    if idle_timeout.is_some_and(|t| t <= 0.0) {
+        println!("{}", daemon::control::idle::DISABLED_LINE);
+    }
+    let idle_every = std::time::Duration::from_millis(daemon::control::idle::CHECK_INTERVAL_MS);
+    let mut idle = tokio::time::interval_at(tokio::time::Instant::now() + idle_every, idle_every);
+    let mut compromised = false;
     loop {
         tokio::select! {
             _ = stop_rx.recv() => break,
             _ = tick.tick() => {
                 if walk::watch::cli::SIGNALLED.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                if control.as_ref().is_some_and(|c| c.compromised()) {
+                    daemon::pressure::begin_shutdown();
+                    compromised = true;
                     break;
                 }
                 let mut ended = false;
@@ -297,6 +312,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                         eprintln!("[daemon] watcher store heartbeat failed: {e:#}");
                     }
                 });
+                if let Some(c) = &control {
+                    c.rotate_logs();
+                }
                 // HEARTBEAT_INTERVAL_MS: unwatch the projects no live lease wants.
                 if sweeping.as_ref().is_none_or(|t| t.is_finished()) {
                     let p = projects.clone();
@@ -304,6 +322,16 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                 }
                 // Then the heartbeat's pressure and resource checks.
                 daemon::pressure::heartbeat();
+            }
+            _ = idle.tick(), if idle_timeout.is_some_and(|t| t > 0.0) => {
+                let maintenance = write::index_check::running(&store_dir) || daemon::commands::indexing::optimize::running();
+                let paused = daemon::commands::indexing::ops::paused_reason().is_some();
+                let timeout = idle_timeout.unwrap_or_default();
+                if let Some(line) = daemon::control::idle::check(timeout, lease::now_ms(), paused, maintenance) {
+                    println!("{line}");
+                    daemon::pressure::begin_shutdown();
+                    break;
+                }
             }
             accepted = listener.accept() => {
                 let (conn, _) = accepted?;
@@ -321,7 +349,12 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     if let Some(c) = &control {
         c.begin_shutdown();
     }
-    let _ = std::fs::remove_file(&socket);
+    // A compromised lock leaves the socket and the watcher store's daemon
+    // entry to the daemon that owns the home now.
+    let owns = control.as_ref().is_none_or(|c| c.owns());
+    if owns {
+        let _ = std::fs::remove_file(&socket);
+    }
     // Shutdown's aborts: every operation's and request's stop flag, and the
     // project locks closed, whichever way the loop ended.
     daemon::commands::indexing::ops::close();
@@ -334,13 +367,19 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     daemon::commands::llm::shutdown().await;
     let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
     // Each root left the watcher store as its watcher stopped; then the daemon's own entry.
-    watchers.unregister_daemon();
+    if owns {
+        watchers.unregister_daemon();
+    }
     // `VectorDB.close()` waits up to 10 s for a running index check.
     let closing = store_dir.clone();
     tokio::task::spawn_blocking(move || write::index_check::close(&closing, std::time::Duration::from_secs(10))).await?;
     eprintln!("[gmaxd] {}", process_usage());
     if let Some(c) = &control {
         c.finish();
+    }
+    // `this.shutdown().finally(() => process.exit(0))`.
+    if compromised {
+        std::process::exit(0);
     }
     watched.and(stopped)
 }
@@ -512,6 +551,7 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
             include_graph: cmd.get("includeGraph") == Some(&Value::Bool(true)),
             include_skeletons: cmd.get("includeSkeletons") == Some(&Value::Bool(true)),
         };
+        daemon::control::idle::touch();
         return Ok(daemon::paused::search::search(server, request, &reason).await);
     }
     // handleDaemonSearch: the stale refusal over every root searched, then
@@ -528,6 +568,7 @@ async fn handle_search(server: &Server, cmd: &Map<String, Value>, is_v2: bool) -
     if daemon::eligibility::not_watched(server.projects.is_watched(&project_root), status) {
         return Ok(json!({"ok": false, "error": "project not watched", "hint": format!("run: gmax add {project_root}")}));
     }
+    daemon::control::idle::touch();
     let diagnostics = cmd.get("diagnostics") == Some(&Value::Bool(true));
     let seeds = match seed::build_seed_context(cmd.get("seeds").filter(|s| s.is_object())) {
         Ok(s) => s,

@@ -9,10 +9,15 @@
 //! the lock go, then cleared once the drain ends.
 //!
 //! `serve --control 1` turns this on, as the CLI's launcher passes it; the
-//! fixture replays and harnesses on side sockets run without it. Not ported:
-//! proper-lockfile's `onCompromised` (a lock whose mtime someone else changed
-//! is not noticed), the idle shutdown (`GMAX_DAEMON_IDLE_TIMEOUT_MS`; the P3's
-//! unit sets 0) and `rotateLogFds` (the unit logs to the journal).
+//! fixture replays and harnesses on side sockets run without it. With it the
+//! daemon also keeps proper-lockfile's lock fresh and reacts to a
+//! compromised lock as Node's `onCompromised` does ([`keeper`]), shuts down
+//! when idle ([`idle`]) and rotates `logs/daemon.log` on each heartbeat
+//! ([`log_rotate`]).
+
+pub mod idle;
+mod keeper;
+pub mod log_rotate;
 
 use anyhow::{Result, bail};
 use std::io;
@@ -30,6 +35,9 @@ const LOCK_STALE_MS: i64 = 120_000;
 const REFRESH_MS: u64 = 60_000;
 /// `DRAIN_GRACE_MS` in `daemon-client.ts`.
 const DRAIN_GRACE_MS: i64 = 90_000;
+/// `onCompromised`'s `setTimeout(() => process.exit(1), 10_000)`.
+const COMPROMISED_EXIT_MS: u64 = 10_000;
+const COMPROMISED_LINE: &str = "[daemon] Lock compromised \u{2014} another daemon took over. Shutting down.";
 
 /// The version `ping` answers when the launcher passed `--daemon-version`.
 static VERSION: OnceLock<String> = OnceLock::new();
@@ -67,7 +75,9 @@ pub struct Control {
     paths: Paths,
     lock_dir: PathBuf,
     /// `ownsControlState`.
-    owned: AtomicBool,
+    owned: Arc<AtomicBool>,
+    /// Set once `onCompromised` ran: the main loop shuts down.
+    compromised: Arc<AtomicBool>,
     listening: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     refresher: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -91,40 +101,85 @@ impl Control {
         if !acquire(&lock_dir, LOCK_STALE_MS)? {
             return Ok(Start::Locked);
         }
+        let keeper = match keeper::Keeper::new(lock_dir.clone(), LOCK_STALE_MS) {
+            Ok(k) => k,
+            Err(e) => {
+                let _ = std::fs::remove_dir(&lock_dir);
+                return Err(e.into());
+            }
+        };
         let control = Control {
             paths,
             lock_dir,
-            owned: AtomicBool::new(true),
+            owned: Arc::new(AtomicBool::new(true)),
+            compromised: Arc::new(AtomicBool::new(false)),
             listening: Arc::new(AtomicBool::new(false)),
             stop: Arc::new(AtomicBool::new(false)),
             refresher: std::sync::Mutex::new(None),
         };
         // The previous owner releases its lock before its drain ends.
         assert_startup_available(&control.paths)?;
-        control.start_refresher();
+        control.start_refresher(keeper, REFRESH_MS);
         Ok(Start::Owned(control))
     }
 
-    fn start_refresher(&self) {
-        let (lock_dir, lock, listening, stop) =
-            (self.lock_dir.clone(), self.paths.lock.clone(), self.listening.clone(), self.stop.clone());
+    /// proper-lockfile's update timer on the lock directory (`update` ms
+    /// after the lock, then after each update, or 1 s after a failure to
+    /// retry), and the heartbeat's `daemon.lock` mtime every `update` ms once
+    /// the socket listens.
+    fn start_refresher(&self, mut keeper: keeper::Keeper, update: u64) {
+        let (lock, listening, stop, owned, compromised) = (
+            self.paths.lock.clone(),
+            self.listening.clone(),
+            self.stop.clone(),
+            self.owned.clone(),
+            self.compromised.clone(),
+        );
         let handle = std::thread::spawn(move || {
-            let mut slept = 0;
+            let tick = update.min(250);
+            let (mut delay, mut waited, mut beat) = (update, 0, 0);
             while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(250));
-                slept += 250;
-                if slept < REFRESH_MS {
+                std::thread::sleep(Duration::from_millis(tick));
+                waited += tick;
+                beat += tick;
+                if beat >= update {
+                    beat = 0;
+                    if listening.load(Ordering::SeqCst) {
+                        let _ = set_times(&lock, now_ms());
+                    }
+                }
+                if waited < delay {
                     continue;
                 }
-                slept = 0;
-                let now = now_ms();
-                let _ = set_times(&lock_dir, now);
-                if listening.load(Ordering::SeqCst) {
-                    let _ = set_times(&lock, now);
+                waited = 0;
+                match keeper.update() {
+                    keeper::Step::Updated => delay = update,
+                    keeper::Step::Retry => delay = keeper::RETRY_MS,
+                    keeper::Step::Compromised(_) => {
+                        on_compromised(&owned, &compromised);
+                        return;
+                    }
                 }
             }
         });
         *self.refresher.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    }
+
+    /// Whether this daemon still owns the home's control state: false after
+    /// its lock was compromised, so its shutdown leaves the socket, the pid,
+    /// the lock and the watcher store's daemon entry to their new owner.
+    pub fn owns(&self) -> bool {
+        self.owned.load(Ordering::SeqCst)
+    }
+
+    /// Whether the lock was compromised: the daemon shuts down, then exits 0.
+    pub fn compromised(&self) -> bool {
+        self.compromised.load(Ordering::SeqCst)
+    }
+
+    /// The heartbeat's `rotateLogFds(path.join(PATHS.logsDir, "daemon.log"))`.
+    pub fn rotate_logs(&self) {
+        log_rotate::rotate_log_fds(&log_rotate::daemon_log(&self.paths.home));
     }
 
     /// Steps 2 and 3 after `listen`: the socket 0600, then `daemon.pid`
@@ -159,6 +214,10 @@ impl Control {
         }
         let _ = std::fs::remove_file(&self.paths.socket);
         let _ = std::fs::remove_file(&self.paths.pid);
+        // A lock found compromised meanwhile is not ours to remove.
+        if self.compromised() {
+            return;
+        }
         if let Err(e) = std::fs::remove_dir(&self.lock_dir) {
             if e.kind() != io::ErrorKind::NotFound {
                 eprintln!("[daemon] could not release {}: {e}", self.lock_dir.display());
@@ -183,6 +242,18 @@ impl Drop for Control {
             self.finish();
         }
     }
+}
+
+/// `onCompromised`: the control state is no longer ours, the line, a forced
+/// exit 1 after 10 s, and shutdown (the main loop sees the flag).
+fn on_compromised(owned: &AtomicBool, compromised: &AtomicBool) {
+    owned.store(false, Ordering::SeqCst);
+    eprintln!("{COMPROMISED_LINE}");
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(COMPROMISED_EXIT_MS));
+        std::process::exit(1);
+    });
+    compromised.store(true, Ordering::SeqCst);
 }
 
 fn set_mode(path: &Path, mode: u32) -> io::Result<()> {

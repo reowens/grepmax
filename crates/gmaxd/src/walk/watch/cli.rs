@@ -286,6 +286,7 @@ impl Owner<'_> {
                         let event = if e.kind == ParcelKind::Delete { FileEvent::Unlink } else { FileEvent::Change };
                         queue.handle_file_event(event, &e.path, EventOptions::default(), &|p| proc.meta_has(p));
                     }
+                    crate::daemon::control::idle::touch();
                 }
                 Signal::Error(err) => {
                     eprintln!("[{}] Watcher error: {err}", self.tag);
@@ -318,7 +319,10 @@ impl Owner<'_> {
                 Notice::PathSuccess(p) => events.push(StoreEvent::PathSuccess(p)),
                 Notice::Reindex(..) => events.push(StoreEvent::Reindex),
                 Notice::BatchSettled => events.push(StoreEvent::BatchSettled { pending: queue.progress().pending_files }),
-                Notice::Activity => events.push(StoreEvent::Activity),
+                Notice::Activity => {
+                    crate::daemon::control::idle::touch();
+                    events.push(StoreEvent::Activity);
+                }
             }
         }
         if !events.is_empty() {

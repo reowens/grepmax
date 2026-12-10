@@ -66,7 +66,10 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
                 Some(llm) => match ops::admit("llm-start").await {
                     Err(refusal) => refusal.response(),
                     Ok(_op) => match llm.start().await {
-                        Ok(()) => with_status(llm.status()),
+                        Ok(()) => {
+                            crate::daemon::control::idle::touch();
+                            with_status(llm.status())
+                        }
                         Err(e) => json!({"ok": false, "error": e.to_string()}),
                     },
                 },
@@ -149,6 +152,7 @@ fn review(server: &crate::Server, cmd: &Cmd) -> Value {
                 return;
             }
         };
+        crate::daemon::control::idle::touch();
         let Some(llm) = existing() else {
             eprintln!("[review] daemon not initialized, skipping");
             return;

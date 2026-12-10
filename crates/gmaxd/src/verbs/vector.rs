@@ -32,6 +32,7 @@ pub async fn similar(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     }
     let limit = clamp_int(payload.get("limit"), 5, 1, 25) as usize;
     let threshold = payload.get("threshold").and_then(|v| v.as_f64()).filter(|v| v.is_finite()).unwrap_or(0.0);
+    crate::daemon::control::idle::touch();
 
     let source_filter = match &abs_path {
         Some(p) => format!("path = '{}'", escape_sql(p)),
