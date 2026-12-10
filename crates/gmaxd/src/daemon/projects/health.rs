@@ -52,6 +52,13 @@ impl ProjectHealth {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The catch-up is running: `watchProject` returns with it registered
+    /// (`runCatchup` sets `catchups` before the watch resolves), so a
+    /// status asked right after a watch never reads an idle, unscanned root.
+    pub fn mark_catchup_running(&self) {
+        self.lock().catchup_running = true;
+    }
+
     /// `unwatchProject`'s cleanup of this root's health.
     pub fn unwatched(&self) {
         let mut s = self.lock();
@@ -118,7 +125,7 @@ impl WatchObserver for ProjectHealth {
     }
 
     fn catchup_started(&self) {
-        self.lock().catchup_running = true;
+        self.mark_catchup_running();
     }
 
     fn catchup_finished(&self, outcome: ScanOutcome, started_ms: u64, ended_ms: u64) {
