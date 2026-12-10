@@ -9,6 +9,7 @@ mod chunk;
 mod embed;
 mod encode;
 mod gate;
+mod generation;
 mod index;
 mod lease;
 mod maint;
@@ -43,6 +44,7 @@ const USAGE: &str = "usage:
   gmaxd lease --store <dir> --mode shared|exclusive [--timeout-ms <n>] [--hold-ms <n>] [--then upgrade|downgrade]
   gmaxd watch --root <dir>
   gmaxd index --root <dir> --store <dir> --models <models dir> --ort-lib <libonnxruntime.so> [--reset 1]
+  gmaxd generation [--home <dir>] | --cases <jsonl>
   gmaxd doc-status-refresh --root <dir> --store <dir> --meta <meta.lmdb>
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...) [--queries <json array>]
@@ -92,6 +94,7 @@ fn main() -> Result<()> {
         "walk" => walk::cli_walk(&args),
         "watch" => walk::watch::cli::cli_watch(&args),
         "index" => index::cli::run(&args),
+        "generation" => generation::cli::run(&args),
         "doc-status-refresh" => markdown::cli::run(&args),
         "chunk" => chunk::run(&args),
         "embed" => embed::run(&args),
@@ -124,7 +127,10 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             root,
             store_dir: walk::node_path::resolve(&store_dir),
             meta_path: one(args, "meta")?,
-            generation_mark: args.iter().find(|(k, _)| k == "generation-mark").map(|(_, v)| v.clone()),
+            generation_mark: Some(match args.iter().find(|(k, _)| k == "generation-mark") {
+                Some((_, v)) => v.clone(),
+                None => generation::configured_mark(&generation::default_home())?,
+            }),
             embedder: embedder.clone(),
         })?)
     } else {
