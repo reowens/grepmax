@@ -206,6 +206,8 @@ struct Owner<'a> {
     last_reconcile_start: Option<Instant>,
     gap_generation: u64,
     batches: u64,
+    /// When [`Owner::pump`] last published the progress.
+    pumped_at: Option<Instant>,
 }
 
 impl Owner<'_> {
@@ -361,6 +363,12 @@ impl Owner<'_> {
             self.deliver(delivery, queue, proc);
         }
         self.timers(queue, proc);
+        // Node's progress is read live; mid-batch this is the only point the
+        // daemon's copy is refreshed, at most every 250 ms.
+        if self.pumped_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
+            self.pumped_at = Some(Instant::now());
+            self.publish(queue);
+        }
     }
 
     fn deliver<P: WatchProcessor>(&mut self, delivery: Delivery, queue: &mut Queue, proc: &P) {
@@ -653,6 +661,7 @@ pub fn run_held<P: WatchProcessor>(
         last_reconcile_start: None,
         gap_generation: 0,
         batches: 0,
+        pumped_at: None,
     };
     // startWatcher: `await subscription.update(); reconcile();`
     let mut signals = Vec::new();

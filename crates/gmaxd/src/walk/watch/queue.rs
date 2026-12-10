@@ -822,7 +822,6 @@ impl Queue {
         concurrency: usize,
         st: &mut BatchRun<P::Meta>,
     ) -> Result<(), WriteError> {
-        let total = batch.len();
         let mut dispatch_yield: Option<String> = None;
         let mut stop_dispatch: Option<&'static str> = None;
         let mut write_error: Option<WriteError> = None;
@@ -913,6 +912,11 @@ impl Queue {
             }
             st.settled += 1;
             self.control.arm_watchdog(self.batch_timeout_ms);
+            // Node's commit runs on its chain after this file's Progress line,
+            // so the line counts the batch before this commit leaves it, and
+            // the commit's Reindexed line follows it.
+            let batch_size = batch.len();
+            let mut reindex_notice = None;
             // maybeCommitSettled: background batches commit what has settled.
             let now = self.now();
             if kind != WorkKind::Live
@@ -947,7 +951,7 @@ impl Queue {
                             self.mark_succeeded(p, batch_force);
                         }
                         if taken_reindexed > 0 {
-                            self.notices.push(Notice::Reindex(taken_reindexed, elapsed));
+                            reindex_notice = Some(Notice::Reindex(taken_reindexed, elapsed));
                         }
                     }
                     Err(e) => {
@@ -956,9 +960,10 @@ impl Queue {
                     }
                 }
             }
-            if total > 10 && (st.settled.is_multiple_of(10) || st.settled == total) {
-                self.log(format!("Progress: {}/{} ({} reindexed)", st.settled, total, st.reindexed));
+            if batch_size > 10 && (st.settled.is_multiple_of(10) || st.settled == batch_size) {
+                self.log(format!("Progress: {}/{} ({} reindexed)", st.settled, batch_size, st.reindexed));
             }
+            self.notices.extend(reindex_notice);
             drain(self, proc);
         }
         if let Some(e) = write_error {
@@ -1318,6 +1323,43 @@ mod tests {
         q.fire(&mut stub, &mut |q, p| drained.push((p.processed.get(), std::mem::take(&mut q.notices)))).unwrap();
         let tag = format!("[watch:{}]", basename(&q.policy.project_root));
         assert_eq!(drained[0], (0, vec![Notice::Log(format!("{tag} Processing 1 changed files: a.ts"))]), "{drained:?}");
+    }
+
+    #[test]
+    fn a_progress_line_counts_the_batch_before_its_commit_and_precedes_the_reindexed_line() {
+        let (clock, mut q, mut stub) = setup();
+        let root = q.policy.project_root.clone();
+        let catchup = EventOptions { work_kind: Some(WorkKind::Catchup), force_reprocess: true, ..Default::default() };
+        for i in 0..25 {
+            q.handle_file_event(FileEvent::Change, &format!("{root}/c{i:02}.ts"), catchup, &|_| false);
+        }
+        q.notices.clear();
+        clock.set(q.due().unwrap());
+        let mut seen = Vec::new();
+        q.fire(&mut stub, &mut |q, _| seen.extend(std::mem::take(&mut q.notices))).unwrap();
+        seen.extend(std::mem::take(&mut q.notices));
+        let tag = format!("[watch:{}]", basename(&root));
+        let lines: Vec<String> = seen
+            .into_iter()
+            .filter_map(|n| match n {
+                Notice::Log(l) if l.contains("Progress:") => Some(l),
+                Notice::Reindex(n, _) => Some(format!("reindexed {n}")),
+                _ => None,
+            })
+            .collect();
+        // Node's 25-file batch: 10/25, then 15/15 (settled equals the batch
+        // once 10 left it), then 20/15; at 25 the batch holds 5, so no line.
+        assert_eq!(
+            lines,
+            [
+                format!("{tag} Progress: 10/25 (0 reindexed)"),
+                "reindexed 10".to_string(),
+                format!("{tag} Progress: 15/15 (5 reindexed)"),
+                format!("{tag} Progress: 20/15 (0 reindexed)"),
+                "reindexed 10".to_string(),
+                "reindexed 5".to_string(),
+            ]
+        );
     }
 
     #[test]
