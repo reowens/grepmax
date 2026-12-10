@@ -6,6 +6,7 @@
 
 mod answer;
 mod chunk;
+mod daemon;
 mod embed;
 mod encode;
 mod gate;
@@ -223,17 +224,43 @@ async fn handle_conn(server: Arc<Server>, conn: UnixStream, stop: tokio::sync::m
     if reader.read_line(&mut line).await? == 0 || !line.ends_with('\n') {
         return Ok(());
     }
-    let (resp, shutdown) = match serde_json::from_str::<Value>(line.trim_end_matches('\n')) {
+    let (reply, shutdown) = match serde_json::from_str::<Value>(line.trim_end_matches('\n')) {
         Ok(Value::Object(cmd)) => {
             let shutdown = cmd.get("cmd").and_then(|v| v.as_str()) == Some("shutdown");
-            (handle_command(&server, &cmd).await, shutdown)
+            (daemon::dispatch(&server, &cmd).await, shutdown)
         }
-        Ok(_) => (json!({"ok": false, "error": "unknown command: undefined"}), false),
-        Err(_) => (json!({"ok": false, "error": "invalid JSON"}), false),
+        Ok(_) => (daemon::Reply::Line(json!({"ok": false, "error": "unknown command: undefined"})), false),
+        Err(_) => (daemon::Reply::Line(json!({"ok": false, "error": "invalid JSON"})), false),
     };
-    let mut out = serde_json::to_string(&resp)?;
-    out.push('\n');
-    write.write_all(out.as_bytes()).await?;
+    match reply {
+        daemon::Reply::Line(resp) => {
+            let mut out = serde_json::to_string(&resp)?;
+            out.push('\n');
+            write.write_all(out.as_bytes()).await?;
+        }
+        daemon::Reply::Stream(mut rx) => {
+            // startHeartbeat: a heartbeat line every 5 s keeps the client's
+            // watchdog from firing while no progress arrives.
+            let mut beat = tokio::time::interval(std::time::Duration::from_secs(5));
+            beat.tick().await;
+            loop {
+                let line = tokio::select! {
+                    next = rx.recv() => match next {
+                        Some(v) => v,
+                        None => break,
+                    },
+                    _ = beat.tick() => json!({"type": "heartbeat", "ts": walk::watch::recovery::now_ms()}),
+                };
+                let mut out = serde_json::to_string(&line)?;
+                out.push('\n');
+                if write.write_all(out.as_bytes()).await.is_err() {
+                    // The client went away: dropping the receiver tells the
+                    // handler, as Node's abort on close does.
+                    return Ok(());
+                }
+            }
+        }
+    }
     write.shutdown().await?;
     if shutdown {
         let _ = stop.send(()).await;
@@ -264,37 +291,6 @@ fn valid_max_per_file(v: Option<&Value>) -> Result<Option<usize>, ()> {
             _ => Err(()),
         },
         _ => Err(()),
-    }
-}
-
-async fn handle_command(server: &Server, cmd: &Map<String, Value>) -> Value {
-    let name = cmd.get("cmd").map(|v| match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    });
-    match name.as_deref() {
-        Some("ping") => json!({
-            "ok": true,
-            "ready": true,
-            "pid": std::process::id(),
-            "uptime": server.started.elapsed().as_secs(),
-            "version": concat!("gmaxd ", env!("CARGO_PKG_VERSION")),
-            "capabilities": {"searchDiagnostics": 1, "perFileSearch": 1},
-        }),
-        Some("shutdown") => json!({"ok": true}),
-        Some(c @ ("search" | "search-v2")) => match handle_search(server, cmd, c == "search-v2").await {
-            Ok(v) => v,
-            Err(e) => json!({"ok": false, "error": e.to_string()}),
-        },
-        Some(other) => {
-            let store = server.store();
-            let ctx = verbs::Ctx { store: &store, roots: &server.roots };
-            match verbs::dispatch(&ctx, other, cmd).await {
-                Some(v) => v,
-                None => json!({"ok": false, "error": format!("unknown command: {other}")}),
-            }
-        }
-        None => json!({"ok": false, "error": "unknown command: undefined"}),
     }
 }
 
