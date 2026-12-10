@@ -142,3 +142,23 @@ fn a_held_lock_is_an_error_and_numbers_print_as_javascript() {
     assert_eq!(g, embedder_generation());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn the_daemons_threads_take_turns_at_the_registry_lock() {
+    let home = scratch("turns");
+    let threads: Vec<_> = (0..8)
+        .map(|i| {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    register_project(&home, &base(&format!("/turns/{i}"))).unwrap();
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(load_raw(&home).unwrap().len(), 8);
+    let _ = std::fs::remove_dir_all(&home);
+}
