@@ -68,8 +68,20 @@ fn assert_store_home_allowed(store: &Path) -> Result<()> {
 /// version cleanup take it: a short timeout so a live daemon or reader
 /// refuses promptly. `None` keeps the default role.
 pub fn take_exclusive_lease(store: &Path, timeout_ms: i64, role: Option<&str>) -> Result<crate::lease::StoreLease> {
+    take_exclusive_lease_until(store, timeout_ms, role, None)
+}
+
+/// [`take_exclusive_lease`] whose wait ends with the lease's `Aborted` once
+/// `abort` is set (the caller's signal).
+pub fn take_exclusive_lease_until(
+    store: &Path,
+    timeout_ms: i64,
+    role: Option<&str>,
+    abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> Result<crate::lease::StoreLease> {
     let mut options = crate::lease::Options::new(store).timeout_ms(timeout_ms);
     options.role = role.map(str::to_string);
+    options.abort = abort;
     tokio::task::block_in_place(|| crate::lease::StoreLease::acquire_exclusive(options))
 }
 
