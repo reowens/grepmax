@@ -4,7 +4,9 @@
 //! (`projectStats`), on the shared [`crate::daemon::projects::Projects`]
 //! and the operation coordinator in `indexing::ops`.
 
+pub mod add;
 pub mod host;
+pub mod routes;
 pub mod service;
 pub mod startup;
 
@@ -16,7 +18,7 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
         match name {
             "status" => Some(Reply::Line(service::status(server))),
             "pause" => Some(Reply::Line(service::pause(server, cmd))),
-            _ => None,
+            _ => routes::handle(server, name, cmd).await,
         }
     })
 }
