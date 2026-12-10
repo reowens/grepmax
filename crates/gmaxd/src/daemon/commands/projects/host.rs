@@ -311,6 +311,16 @@ pub fn workers(home: &Path) -> Workers {
     }
 }
 
+/// The pool's `GMAX_ONNX_THREADS` for its workers, as `new WorkerPool()` sets
+/// it once: `onnxThreadsFor(effectiveCpus, backgroundIndexingLimit())`. It
+/// replaces an inherited `GMAX_ONNX_THREADS`, as the pool's embedding
+/// environment does over `process.env` at each fork.
+pub fn pool_onnx_threads(home: &Path) -> usize {
+    let w = workers(home);
+    let background = w.cpu["backgroundIndexingLimit"].as_f64().unwrap_or(1.0);
+    crate::embed::onnx_threads_for(effective_cpus(&w.cpu["capacity"]), background)
+}
+
 /// `DEFAULT_MLX_EMBED_MODEL`.
 const DEFAULT_MLX_EMBED_MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
 

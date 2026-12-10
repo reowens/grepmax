@@ -61,16 +61,39 @@ fn load_tokenizer(models: &Path, id: &str) -> Result<Tokenizer> {
     Tokenizer::from_file(models.join(id).join("tokenizer.json")).map_err(|e| anyhow!("{e}"))
 }
 
-/// `cpuSessionOptions()`: CPU provider without its arena, intra-op threads
-/// from GMAX_ONNX_THREADS (1 to 4, default 1), 1 inter-op thread, every graph
-/// optimization, no memory pattern, no intra-op spinning.
-fn session(env: &ort::environment::Environment, model: &Path) -> Result<Session> {
-    let threads = std::env::var("GMAX_ONNX_THREADS")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .map(|n| n.min(4))
-        .unwrap_or(1);
+/// `MAX_ONNX_THREADS` in `onnx-options.ts`.
+const MAX_ONNX_THREADS: usize = 4;
+
+/// `onnxThreadsFor(effectiveCpus, backgroundFiles)`: threads per session so
+/// that every background file admitted at once asks for at most 1.5x the
+/// effective CPUs, from 1 to 4. The worker pool puts it in each worker's
+/// `GMAX_ONNX_THREADS`.
+pub fn onnx_threads_for(effective_cpus: f64, background_files: f64) -> usize {
+    let cpus = effective_cpus.floor().max(1.0);
+    let files = background_files.floor().max(1.0);
+    (MAX_ONNX_THREADS as f64).min(cpus).min((3.0 * cpus / (2.0 * files)).floor()).max(1.0) as usize
+}
+
+/// `onnxThreads(env)`: `GMAX_ONNX_THREADS` as `Number.parseInt` reads it, at
+/// most 4, and 1 when it is unset or not a positive number.
+pub fn onnx_threads(value: Option<&str>) -> usize {
+    let Some(t) = value.map(str::trim_start) else { return 1 };
+    let (neg, rest) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    match digits.parse::<f64>() {
+        Ok(n) if !neg && n > 0.0 => n.min(MAX_ONNX_THREADS as f64) as usize,
+        _ => 1,
+    }
+}
+
+/// `cpuSessionOptions()`: CPU provider without its arena, `threads` intra-op
+/// threads, 1 inter-op thread, every graph optimization, no memory pattern,
+/// no intra-op spinning.
+fn session(env: &ort::environment::Environment, model: &Path, threads: usize) -> Result<Session> {
     let e = |e: ort::Error<_>| anyhow!("{e}");
     Session::builder(env)
         .map_err(|e| anyhow!("{e}"))?
@@ -110,7 +133,15 @@ fn js_round(x: f64) -> f64 {
 }
 
 impl Embedder {
+    /// The sessions with `GMAX_ONNX_THREADS` intra-op threads, as a worker
+    /// started outside the pool reads it (`onnxThreads`).
     pub fn new(models: &Path, ort_lib: &Path) -> Result<Self> {
+        Self::with_threads(models, ort_lib, onnx_threads(std::env::var("GMAX_ONNX_THREADS").ok().as_deref()))
+    }
+
+    /// The sessions with `threads` intra-op threads (1 to 4).
+    pub fn with_threads(models: &Path, ort_lib: &Path, threads: usize) -> Result<Self> {
+        let threads = threads.clamp(1, MAX_ONNX_THREADS);
         let env = ort::init_from(ort_lib).map_err(|e| anyhow!("{e}"))?.build().map_err(|e| anyhow!("{e}"))?;
         let colbert_tok = load_tokenizer(models, COLBERT_MODEL)?;
         let dense_tok = load_tokenizer(models, DENSE_MODEL)?;
@@ -118,8 +149,8 @@ impl Embedder {
         let get = |t: &str, fallback: i64| colbert_tok.token_to_id(t).map(i64::from).unwrap_or(fallback);
         let (cls, sep, doc_marker) = (get("[CLS]", 50281), get("[SEP]", 50282), get("[D] ", 50369));
         let dense_sep = dense_tok.token_to_id("[SEP]").map(i64::from).context("dense tokenizer has no [SEP]")?;
-        let dense = session(&env, &models.join(DENSE_MODEL).join(DENSE_FILE))?;
-        let colbert = session(&env, &models.join(COLBERT_MODEL).join(COLBERT_FILE))?;
+        let dense = session(&env, &models.join(DENSE_MODEL).join(DENSE_FILE), threads)?;
+        let colbert = session(&env, &models.join(COLBERT_MODEL).join(COLBERT_FILE), threads)?;
         Ok(Self {
             _env: env,
             dense_tok,
@@ -401,7 +432,7 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{js_round, lock};
+    use super::{js_round, lock, onnx_threads, onnx_threads_for};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -425,5 +456,33 @@ mod tests {
         assert_eq!(js_round(0.5), 1.0);
         assert_eq!(js_round(-1.5), -1.0);
         assert_eq!(js_round(126.5), 127.0);
+    }
+
+    /// `tests/onnx-options.test.ts`'s `onnxThreadsFor` cases.
+    #[test]
+    fn onnx_threads_for_keeps_files_times_threads_within_one_and_a_half_cpus() {
+        assert_eq!(onnx_threads_for(4.0, 3.0), 2);
+        assert_eq!(onnx_threads_for(2.0, 1.0), 2);
+        assert_eq!(onnx_threads_for(3.0, 2.0), 2);
+        assert_eq!(onnx_threads_for(8.0, 7.0), 1);
+        assert_eq!(onnx_threads_for(1.0, 1.0), 1);
+        assert_eq!(onnx_threads_for(1.0, 4.0), 1);
+        assert_eq!(onnx_threads_for(24.0, 3.0), 4);
+        assert_eq!(onnx_threads_for(0.5, 0.0), 1);
+        assert_eq!(onnx_threads_for(4.0, 1.0), 4);
+    }
+
+    /// `onnxThreads`: 1 when unset or not positive, `parseInt`'s reading, at most 4.
+    #[test]
+    fn onnx_threads_reads_the_env_as_parse_int() {
+        assert_eq!(onnx_threads(None), 1);
+        assert_eq!(onnx_threads(Some("junk")), 1);
+        assert_eq!(onnx_threads(Some("")), 1);
+        assert_eq!(onnx_threads(Some("0")), 1);
+        assert_eq!(onnx_threads(Some("-3")), 1);
+        assert_eq!(onnx_threads(Some("2")), 2);
+        assert_eq!(onnx_threads(Some(" 3x")), 3);
+        assert_eq!(onnx_threads(Some("2.5")), 2);
+        assert_eq!(onnx_threads(Some("16")), 4);
     }
 }
