@@ -1,23 +1,31 @@
-// Node's watcher indexing for real, beside `gmaxd serve --watch`: gmax's own
-// startWatcher, WatcherSubscription and ProjectBatchProcessor with
-// concurrency 1, the real VectorDB on <store dir>, a real MetaCache at
-// <meta.lmdb> and WorkerOrchestrator.processFile (CPU embedding) in process
-// as the worker pool. Prints 1 JSON line per finished batch, the shape
-// `gmaxd watch` and `gmaxd serve --watch` print:
+// Node's daemon watcher indexing for real, beside `gmaxd serve --watch`: the
+// daemon's own WatcherManager.watchProject (the WatcherSubscription, a
+// ProjectBatchProcessor with concurrency 1 and the startup catch-up through
+// catchupScan, which queues only files the MetaCache does not describe), the
+// real VectorDB on <store dir>, a real MetaCache at <meta.lmdb> and
+// WorkerOrchestrator.processFile (CPU embedding) in process as the worker
+// pool. The store is the index owner with its maintenance loop started, as
+// in the daemon's start, so the path and id index checks run. No operation
+// coordinator: each batch and catch-up runs directly, as WatcherManager does
+// without runProjectOperation. Prints 1 JSON line per finished batch, the
+// shape `gmaxd watch` and `gmaxd serve --watch` print:
 //   {"batch":n,"lane":"live"|"background","files":[{"path","action","reason"}]}
 // Per file: "requeue" when the batch requeued it (reason = its requeue reason),
 // else "delete" when the batch deleted its meta entry, else "index" when it
 // wrote one the processor counts as reindexed, else "skip". reason is null
 // but for "requeue". The batch's "N reindexed, M requeued — reasons:" line
-// must agree. Based on node-watch.ts, which has a dry worker and store.
+// must agree. Each catch-up scan's end prints
+// "node-watch-index: catch-up Complete|Incomplete|Aborted|Failed" to stderr,
+// as `gmaxd serve --watch` prints "catch-up <outcome>". Based on node-watch.ts,
+// which has a dry worker and store.
 //
 // usage: HOME=<scratch with models and grammars> GMAX_HOME=<scratch> \
 //   GMAX_NO_DAEMON=1 GMAX_SECONDARY_STORE=1 GMAX_WORKER_THREADS=1 \
 //   tsx node-watch-index.ts --store <dir> --meta <meta.lmdb> [--mark-out <file>] --root <dir>
 // --mark-out writes embeddingGenerationMark(generation), the mark the entries
 // carry, for `gmaxd serve --watch --generation-mark`. SIGTERM stops after the
-// batch in flight, closes the watcher, the MetaCache and the store (lmdb-js
-// commits asynchronously), prints peak memory and CPU and exits 0.
+// batch in flight, unwatches the root, closes the MetaCache and the store
+// (lmdb-js commits asynchronously), prints peak memory and CPU and exits 0.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -131,13 +139,13 @@ function finish(rec: Recording): void {
   if (stopping) void shutdown();
 }
 
-let handle: { close: () => Promise<void> } | null = null;
+let manager: { unwatchProject: (root: string) => Promise<void> } | null = null;
 let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   try {
-    await handle?.close();
+    await manager?.unwatchProject(root);
     await metaCache?.close();
     await vectorDb?.close();
   } catch (err) {
@@ -175,7 +183,7 @@ async function main() {
   const { WorkerOrchestrator } = await import(`${src}/workers/orchestrator`);
   const { resolveEmbeddingGeneration, embeddingGenerationMark } = await import(`${src}/index/embedding-generation`);
   const { ProjectBatchProcessor } = await import(`${src}/index/batch-processor`);
-  const { startWatcher } = await import(`${src}/index/watcher`);
+  const { WatcherManager } = await import(`${src}/daemon/watcher-manager`);
   if (CONFIG.WORKER_THREADS !== 1) throw new Error(`WORKER_THREADS is ${CONFIG.WORKER_THREADS}`);
 
   const generation = resolveEmbeddingGeneration({ modelTier: "small" });
@@ -191,6 +199,11 @@ async function main() {
   };
   fs.mkdirSync(path.dirname(metaPath!), { recursive: true });
   vectorDb = new VectorDB(storeDir!, CONFIG.VECTOR_DIM);
+  // As the daemon's start does before it opens the MetaCache: the index owner's
+  // maintenance loop, which under containment is the forced path and id index
+  // check, run again after committed writes.
+  vectorDb.markIndexOwner();
+  vectorDb.startMaintenanceLoop();
   metaCache = new MetaCache(metaPath!);
   const put = metaCache.put.bind(metaCache);
   const del = metaCache.delete.bind(metaCache);
@@ -252,13 +265,31 @@ async function main() {
     return run.finally(() => finish(rec));
   };
 
-  handle = await startWatcher({
-    projectRoot: root,
-    dataDir: path.join(process.env.GMAX_HOME!, "data"),
-    metaCache,
-    vectorDb,
-    ...({ workerPool, concurrency: 1 } as object),
+  // catchupScan is private; its outcome is the line the check waits for.
+  const managerProto = WatcherManager.prototype as any;
+  const catchupScan = managerProto.catchupScan;
+  managerProto.catchupScan = async function (scanRoot: string, processor: unknown, signal: AbortSignal) {
+    let outcome = "Failed";
+    try {
+      const complete: boolean = await catchupScan.call(this, scanRoot, processor, signal);
+      outcome = signal.aborted ? "Aborted" : complete ? "Complete" : "Incomplete";
+      return complete;
+    } finally {
+      process.stderr.write(`node-watch-index: catch-up ${outcome}\n`);
+    }
+  };
+
+  const watchers = new WatcherManager({
+    processors: new Map(),
+    getVectorDb: () => vectorDb,
+    getMetaCache: () => metaCache,
+    getWorkerPool: () => workerPool as any,
+    getShuttingDown: () => shuttingDown,
+    touchActivity: () => {},
+    evictSearcher: () => {},
   });
+  manager = watchers;
+  await watchers.watchProject(root);
   process.stderr.write(`node-watch-index: watching ${root}\n`);
   process.on("SIGTERM", () => {
     stopping = true;
