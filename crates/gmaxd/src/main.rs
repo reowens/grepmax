@@ -169,6 +169,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     );
     drop(store);
     let encoder = encode::Encoder::on(embedder);
+    // Startup step 6: the model server is made, not started.
+    daemon::commands::llm::init(home.clone())?;
     if socket.exists() {
         if UnixStream::connect(&socket).await.is_ok() {
             bail!("socket {} is in use", socket.display());
@@ -244,6 +246,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     if let Some(t) = sweeping {
         let _ = t.await;
     }
+    daemon::commands::llm::shutdown().await;
     let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
     eprintln!("[gmaxd] {}", process_usage());
     watched.and(stopped)
