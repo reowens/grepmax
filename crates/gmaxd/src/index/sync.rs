@@ -9,9 +9,15 @@
 //! closing `runMaintenance` do nothing, so neither is called.
 //!
 //! Differences from Node, by design of the port:
-//! - Files go through the worker 1 at a time in walk order, after the walk
-//!   (Node walks and embeds `WORKER_THREADS` files at once). Flush points are
-//!   the same as Node's with `GMAX_WORKER_THREADS=1`.
+//! - The walk runs first, then the files in walk order (Node's walk is
+//!   lazy). [`initial_sync`] runs each file's worker step on the caller's
+//!   thread, 1 at a time; [`initial_sync_shared`] keeps up to
+//!   [`SyncOptions::concurrency`] files in flight (`maxConcurrency`), each
+//!   worker step on a blocking thread, and takes their results in the order
+//!   they finish, as Node's continuations run. A cache hit never waits for a
+//!   place. With 1 file at a time the flush points are Node's with
+//!   `GMAX_WORKER_THREADS=1`; with more, rows land in the order files finish,
+//!   which varies from run to run in Node too.
 //! - Each file's worker step runs under `catch_unwind`, as the queue runs
 //!   each file's step: a panic fails that file as Node's throw does. The
 //!   flushes and MetaCache writes are outside it, so a failed cache write
@@ -21,7 +27,9 @@
 //!   target, as Node answers for a root the registry does not hold.
 //! - A stop is [`SyncOptions::stop`], Node's abort signal: it is asked at
 //!   Node's `throwIfSyncAborted` points, between files and between the
-//!   worker's rows, and the run then ends with [`SyncAborted`].
+//!   worker's rows, and the run then ends with [`SyncAborted`]. A file still
+//!   in flight when the stop comes is dropped, as Node's pool rejects it;
+//!   the run waits for its worker step to see the stop.
 //! - A dry run ([`SyncOptions::dry_run`]) follows `dryRun`'s branches: no
 //!   coherence pass and no cached paths, so no stale cleanup; files the
 //!   MetaCache knows are cache hits and every other file counts as indexed;
@@ -29,7 +37,7 @@
 
 use super::coherence::{CURRENT_META_HASH_VERSION, Reconciliation, is_file_cached, reconcile_meta_entry};
 use super::meta_port::{MetaEntry, MetaStore};
-use super::worker::{Worker, WorkerError};
+use super::worker::{FileResult, Worker, WorkerError};
 use crate::generation::project::ProjectGeneration;
 use crate::markdown::refresh::refresh_markdown_doc_status;
 use crate::walk::node_path::{join, resolve};
@@ -38,7 +46,8 @@ use crate::walk::walker::{WalkState, is_path_protected, walk};
 use crate::write::rows::{Record, RowWrite, write_rows};
 use crate::write::table::{WriteTable, path_starts_with, str_at};
 use anyhow::{Result, anyhow};
-use futures::TryStreamExt;
+use futures::stream::FuturesUnordered;
+use futures::{FutureExt, StreamExt, TryStreamExt};
 use indexmap::{IndexMap, IndexSet};
 use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use serde_json::{Value, json};
@@ -64,6 +73,9 @@ pub struct SyncOptions {
     pub on_progress: Option<Box<dyn Fn(&SyncProgress) + Send + Sync>>,
     /// `signal`: set it to stop the run.
     pub stop: Option<Arc<AtomicBool>>,
+    /// `maxConcurrency`: files [`initial_sync_shared`] keeps in flight (0
+    /// counts as 1).
+    pub concurrency: usize,
 }
 
 /// `InitialSyncProgress`; `total` stays 0 while the run goes, as in Node.
@@ -151,6 +163,32 @@ pub async fn distinct_paths_for_prefix(db: &WriteTable, prefix: &str) -> Result<
         }
     }
     Ok(out)
+}
+
+/// What every file's task reads besides the file.
+struct Plan<'p> {
+    resolved_root: &'p str,
+    force_reprocess: bool,
+    reprocess: &'p HashSet<String>,
+    must_rewrite: &'p HashSet<String>,
+    vector_paths: &'p IndexSet<String>,
+    mark: Option<&'p str>,
+}
+
+/// A file whose worker step ran on another thread: its path, its walk path,
+/// its cached entry and the worker's answer.
+type InFlight = (String, String, Option<MetaEntry>, Result<FileResult, WorkerError>);
+
+/// The worker step under `catch_unwind`: a panic fails the file.
+fn run_worker(worker: &dyn Worker, abs_path: &str, root: &str, stop: &dyn Fn() -> bool) -> Result<FileResult, WorkerError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.process_file_until(abs_path, root, None, stop)))
+        .unwrap_or_else(|panic| Err(WorkerError::Failed(crate::walk::watch::queue::panic_message(panic.as_ref()))))
+}
+
+/// Where the files' worker steps run.
+enum Files<'w> {
+    Inline(&'w dyn Worker),
+    Shared(Arc<dyn Worker + Send + Sync>, usize),
 }
 
 struct Syncer<'a> {
@@ -285,96 +323,106 @@ impl Syncer<'_> {
         Ok(())
     }
 
-    /// 1 walked file, the body of `schedule`'s task.
-    #[allow(clippy::too_many_arguments)]
-    async fn file(
-        &mut self,
-        worker: &dyn Worker,
-        resolved_root: &str,
-        abs_path: &str,
-        rel_path: &str,
-        force_reprocess: bool,
-        reprocess: &HashSet<String>,
-        must_rewrite: &HashSet<String>,
-        vector_paths: &IndexSet<String>,
-        mark: Option<&str>,
-    ) {
+    /// 1 walked file run on the caller's thread, the body of `schedule`'s task.
+    async fn file(&mut self, worker: &dyn Worker, plan: &Plan<'_>, abs_path: &str, rel_path: &str) {
         if self.stopped() {
             self.should_skip_cleanup = true;
             return;
         }
-        if let Err(err) = self
-            .file_inner(worker, resolved_root, abs_path, rel_path, force_reprocess, reprocess, must_rewrite, vector_paths, mark)
-            .await
-        {
-            // `isAbortError`: the step was ended by the stop.
-            if self.stopped() {
-                self.abort_observed = true;
-                self.should_skip_cleanup = true;
-                return;
+        let outcome = match self.before_worker(plan, abs_path, rel_path).await {
+            Ok(Some(cached)) => {
+                let stop = || self.stopped();
+                let result = run_worker(worker, abs_path, plan.resolved_root, &stop);
+                self.after_worker(plan, abs_path, rel_path, cached, result).await
             }
-            match err {
-                WorkerError::NotFound(_) => {
-                    self.queue_delete(abs_path);
-                    self.result.processed += 1;
-                    self.progress(rel_path);
-                    let _ = self.flush(false).await;
-                }
-                WorkerError::Failed(msg) => {
-                    self.mark_unstable(abs_path);
-                    self.result.processed += 1;
-                    self.seen.insert(abs_path.to_string());
-                    eprintln!("[sync] Failed to process {rel_path}: {msg}");
-                    self.progress(rel_path);
-                }
+            Ok(None) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(err) = outcome {
+            self.failed(abs_path, rel_path, err).await;
+        }
+    }
+
+    /// A file whose worker step ran elsewhere: the rest of its task.
+    async fn finish(&mut self, plan: &Plan<'_>, done: InFlight) {
+        let (abs_path, rel_path, cached, result) = done;
+        if let Err(err) = self.after_worker(plan, &abs_path, &rel_path, cached, result).await {
+            self.failed(&abs_path, &rel_path, err).await;
+        }
+    }
+
+    /// The task's `catch`.
+    async fn failed(&mut self, abs_path: &str, rel_path: &str, err: WorkerError) {
+        // `isAbortError`: the step was ended by the stop.
+        if self.stopped() {
+            self.abort_observed = true;
+            self.should_skip_cleanup = true;
+            return;
+        }
+        match err {
+            WorkerError::NotFound(_) => {
+                self.queue_delete(abs_path);
+                self.result.processed += 1;
+                self.progress(rel_path);
+                let _ = self.flush(false).await;
+            }
+            WorkerError::Failed(msg) => {
+                self.mark_unstable(abs_path);
+                self.result.processed += 1;
+                self.seen.insert(abs_path.to_string());
+                eprintln!("[sync] Failed to process {rel_path}: {msg}");
+                self.progress(rel_path);
             }
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn file_inner(
+    /// The task up to `processFileWithRetry`: the classify and the cache
+    /// check. `Some(cached)` when the file goes to the worker.
+    async fn before_worker(
         &mut self,
-        worker: &dyn Worker,
-        resolved_root: &str,
+        plan: &Plan<'_>,
         abs_path: &str,
         rel_path: &str,
-        force_reprocess: bool,
-        reprocess: &HashSet<String>,
-        must_rewrite: &HashSet<String>,
-        vector_paths: &IndexSet<String>,
-        mark: Option<&str>,
-    ) -> Result<(), WorkerError> {
-        let flushed = |r: Result<(), String>| r.map_err(WorkerError::Failed);
+    ) -> Result<Option<Option<MetaEntry>>, WorkerError> {
         let stats = match self.policy.classify_file(abs_path) {
             FileStatus::Error { error, protected_path } => {
                 self.protect(protected_path, error);
                 self.mark_unstable(abs_path);
-                return Ok(());
+                return Ok(None);
             }
             FileStatus::Missing => {
                 self.queue_delete(abs_path);
                 self.result.processed += 1;
                 self.progress(rel_path);
-                return flushed(self.flush(false).await);
+                return self.flush(false).await.map(|()| None).map_err(WorkerError::Failed);
             }
-            FileStatus::Excluded(_) => return Ok(()),
+            FileStatus::Excluded(_) => return Ok(None),
             FileStatus::Indexable(stats) => stats,
         };
         let cached = self.meta.get(abs_path);
-        let force_path = force_reprocess || reprocess.contains(abs_path);
+        let force_path = plan.force_reprocess || plan.reprocess.contains(abs_path);
         let (mtime, size) = (crate::walk::content::mtime_ms(&stats), stats.len());
         if !force_path && is_file_cached(cached.as_ref(), mtime, size) {
             self.result.cache_hits += 1;
             self.result.processed += 1;
             self.seen.insert(abs_path.to_string());
             self.progress(rel_path);
-            return Ok(());
+            return Ok(None);
         }
-        let stop = || self.stopped();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            worker.process_file_until(abs_path, resolved_root, None, &stop)
-        }))
-            .unwrap_or_else(|panic| Err(WorkerError::Failed(crate::walk::watch::queue::panic_message(panic.as_ref()))))?;
+        Ok(Some(cached))
+    }
+
+    /// The task from the worker's answer on.
+    async fn after_worker(
+        &mut self,
+        plan: &Plan<'_>,
+        abs_path: &str,
+        rel_path: &str,
+        cached: Option<MetaEntry>,
+        result: Result<FileResult, WorkerError>,
+    ) -> Result<(), WorkerError> {
+        let flushed = |r: Result<(), String>| r.map_err(WorkerError::Failed);
+        let result = result?;
         // The pool rejects `processFile` with an AbortError the moment the
         // signal fires, even while its worker still runs the file.
         if self.stopped() {
@@ -408,7 +456,7 @@ impl Syncer<'_> {
             hash_version: Some(CURRENT_META_HASH_VERSION),
             has_vectors: Some(has_vectors),
             doc_status_refresh: None,
-            generation: mark.map(str::to_string),
+            generation: plan.mark.map(str::to_string),
         };
         if result.should_delete {
             if !self.dry_run {
@@ -423,10 +471,10 @@ impl Syncer<'_> {
             self.progress(rel_path);
             return Ok(());
         }
-        if !force_reprocess
-            && !must_rewrite.contains(abs_path)
+        if !plan.force_reprocess
+            && !plan.must_rewrite.contains(abs_path)
             && cached.as_ref().is_some_and(|c| c.hash == result.hash)
-            && vector_paths.contains(abs_path) == has_vectors
+            && plan.vector_paths.contains(abs_path) == has_vectors
         {
             if !self.dry_run {
                 self.meta.put(abs_path, entry, false);
@@ -490,13 +538,30 @@ impl Syncer<'_> {
     }
 }
 
-/// `initialSync` with the store, the MetaCache and the worker supplied.
+/// `initialSync` with the store, the MetaCache and the worker supplied,
+/// 1 file at a time on the caller's thread.
 pub async fn initial_sync(
     db: &WriteTable,
     meta: &mut dyn MetaStore,
     worker: &dyn Worker,
     options: &SyncOptions,
 ) -> Result<SyncResult> {
+    sync(db, meta, Files::Inline(worker), options).await
+}
+
+/// `initialSync` with up to [`SyncOptions::concurrency`] files in flight,
+/// each worker step on a blocking thread of the current runtime.
+pub async fn initial_sync_shared(
+    db: &WriteTable,
+    meta: &mut dyn MetaStore,
+    worker: Arc<dyn Worker + Send + Sync>,
+    options: &SyncOptions,
+) -> Result<SyncResult> {
+    let window = options.concurrency.max(1);
+    sync(db, meta, Files::Shared(worker, window), options).await
+}
+
+async fn sync(db: &WriteTable, meta: &mut dyn MetaStore, files: Files<'_>, options: &SyncOptions) -> Result<SyncResult> {
     let resolved_root = resolve(&options.project_root);
     // A project migrating in place re-embeds every file not yet on this mark.
     let target = match &options.generation {
@@ -602,7 +667,21 @@ pub async fn initial_sync(
         walked.push(rel);
         true
     });
+    let plan = Plan {
+        resolved_root: &resolved_root,
+        force_reprocess,
+        reprocess: &reprocess,
+        must_rewrite: &must_rewrite,
+        vector_paths: &vector_paths,
+        mark,
+    };
+    let mut in_flight = FuturesUnordered::new();
     for rel in &walked {
+        // Files whose worker answered while the walk went on finish first,
+        // as Node's continuations run as soon as the pool settles them.
+        while let Some(Some(done)) = in_flight.next().now_or_never() {
+            s.finish(&plan, done).await;
+        }
         if s.stopped() {
             eprintln!("[index] abort signal received during walk");
             s.should_skip_cleanup = true;
@@ -612,7 +691,44 @@ pub async fn initial_sync(
         // its loop never reached.
         s.result.walked_files += 1;
         let abs = join(&walk_root, rel);
-        s.file(worker, &resolved_root, &abs, rel, force_reprocess, &reprocess, &must_rewrite, &vector_paths, mark).await;
+        let (worker, window) = match &files {
+            Files::Inline(worker) => {
+                s.file(*worker, &plan, &abs, rel).await;
+                continue;
+            }
+            Files::Shared(worker, window) => (worker.clone(), *window),
+        };
+        if s.stopped() {
+            s.should_skip_cleanup = true;
+            continue;
+        }
+        let cached = match s.before_worker(&plan, &abs, rel).await {
+            Ok(Some(cached)) => cached,
+            Ok(None) => continue,
+            Err(err) => {
+                s.failed(&abs, rel, err).await;
+                continue;
+            }
+        };
+        let (root, path, flag) = (resolved_root.clone(), abs.clone(), options.stop.clone());
+        let step = tokio::task::spawn_blocking(move || {
+            let stop = || flag.as_ref().is_some_and(|f| f.load(Ordering::SeqCst));
+            run_worker(worker.as_ref(), &path, &root, &stop)
+        });
+        let rel = rel.clone();
+        in_flight.push(async move {
+            let result = step.await.unwrap_or_else(|e| Err(WorkerError::Failed(e.to_string())));
+            (abs, rel, cached, result)
+        });
+        // `schedule`: a full window waits for 1 file to finish.
+        if in_flight.len() >= window
+            && let Some(done) = in_flight.next().await
+        {
+            s.finish(&plan, done).await;
+        }
+    }
+    while let Some(done) = in_flight.next().await {
+        s.finish(&plan, done).await;
     }
     if stopped() {
         s.should_skip_cleanup = true;

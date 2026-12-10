@@ -252,3 +252,192 @@ fn a_dry_run_counts_as_a_sync_would_and_writes_nothing() {
     assert!(meta.get(&format!("{root}/two.ts")).is_some());
     assert!(meta.get(&format!("{root}/three.ts")).is_none());
 }
+
+/// [`PanicWorker`] behind a pool's gate, each file held `hold` long; it
+/// records the most files it ran at once, and sets `stop_at`'s flag when
+/// that file starts.
+struct GatedWorker {
+    gate: crate::index::pool::Pool<()>,
+    hold: std::time::Duration,
+    running: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    stop_at: Option<(String, Arc<AtomicBool>)>,
+}
+
+impl GatedWorker {
+    fn new(gate: f64, hold_ms: u64) -> Self {
+        let limits = crate::index::pool::Limits {
+            window: 4,
+            max_workers: 4,
+            gate,
+            threads: 2,
+            scale_up_wait: std::time::Duration::ZERO,
+        };
+        GatedWorker {
+            gate: crate::index::pool::Pool::new(Arc::new(()), limits, Box::new(|| Ok(()))),
+            hold: std::time::Duration::from_millis(hold_ms),
+            running: Default::default(),
+            peak: Default::default(),
+            stop_at: None,
+        }
+    }
+}
+
+impl Worker for GatedWorker {
+    fn process_file_until(
+        &self,
+        abs_path: &str,
+        root: &str,
+        keys: Option<&HashSet<String>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<FileResult, WorkerError> {
+        let Some(_set) = self.gate.acquire(stop).unwrap() else {
+            return Err(WorkerError::Failed("Aborted".into()));
+        };
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        if let Some((path, flag)) = &self.stop_at
+            && abs_path.ends_with(path.as_str())
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+        std::thread::sleep(self.hold);
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        if stop() {
+            return Err(WorkerError::Failed("The operation was aborted".into()));
+        }
+        PanicWorker.process_file_until(abs_path, root, keys, stop)
+    }
+}
+
+fn recorder() -> (Arc<std::sync::Mutex<Vec<String>>>, Box<dyn Fn(&SyncProgress) + Send + Sync>) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let s = seen.clone();
+    (seen, Box::new(move |p: &SyncProgress| s.lock().unwrap().push(format!("{} {} {}", p.processed, p.indexed, p.file_path))))
+}
+
+#[test]
+fn one_file_at_a_time_shared_runs_as_the_inline_sync() {
+    let (_dir, root, store) = scratch("shared-one");
+    for name in ["a", "b", "c", "d"] {
+        write_ts(&root, name);
+    }
+    std::fs::write(format!("{root}/bad.ts"), "export function bad(): number {\n  return 2;\n}\n").unwrap();
+    let rt = runtime();
+    let run = |shared: bool| {
+        let (seen, progress) = recorder();
+        let mut meta = MemoryMeta::new();
+        let options = SyncOptions { project_root: root.clone(), on_progress: Some(progress), concurrency: 1, ..Default::default() };
+        let store = format!("{store}-{shared}");
+        let (result, paths) = rt.block_on(async {
+            let db = WriteTable::connect(&store).await.unwrap();
+            let result = if shared {
+                initial_sync_shared(&db, &mut meta, Arc::new(PanicWorker), &options).await.unwrap()
+            } else {
+                initial_sync(&db, &mut meta, &PanicWorker, &options).await.unwrap()
+            };
+            (result, distinct_paths_for_prefix(&db, &root).await.unwrap())
+        });
+        let seen = seen.lock().unwrap().clone();
+        (format!("{result:?}"), seen, paths, meta.keys_with_prefix(""))
+    };
+    let inline = run(false);
+    let shared = run(true);
+    assert_eq!(inline, shared);
+    assert!(inline.0.contains("failed_files: 1"), "{}", inline.0);
+}
+
+#[test]
+fn the_gate_bounds_the_files_in_flight_and_every_file_lands() {
+    let (_dir, root, store) = scratch("shared-gate");
+    let names: Vec<String> = (0..12).map(|i| format!("f{i}")).collect();
+    for n in &names {
+        write_ts(&root, n);
+    }
+    let rt = runtime();
+    let worker = Arc::new(GatedWorker::new(3.0, 40));
+    let mut meta = MemoryMeta::new();
+    let options = SyncOptions { project_root: root.clone(), concurrency: 4, ..Default::default() };
+    let (result, paths) = rt.block_on(async {
+        let db = WriteTable::connect(&store).await.unwrap();
+        let result = initial_sync_shared(&db, &mut meta, worker.clone(), &options).await.unwrap();
+        (result, distinct_paths_for_prefix(&db, &root).await.unwrap())
+    });
+    assert_eq!((result.processed, result.indexed, result.failed_files, result.flushes), (12, 12, 0, 1), "{result:?}");
+    assert_eq!(worker.peak.load(Ordering::SeqCst), 3);
+    assert_eq!(worker.gate.peak(), 3);
+    let mut want: Vec<String> = names.iter().map(|n| format!("{root}/{n}.ts")).collect();
+    want.sort();
+    let mut got: Vec<String> = paths.into_iter().collect();
+    got.sort();
+    assert_eq!(got, want);
+    assert_eq!(meta.keys_with_prefix("").len(), 12);
+
+    // A window of 2 never runs more than 2, whatever the gate.
+    let worker = Arc::new(GatedWorker::new(3.0, 20));
+    for n in &names {
+        std::fs::write(format!("{root}/{n}.ts"), format!("export const {n} = 2;\n")).unwrap();
+    }
+    let options = SyncOptions { project_root: root.clone(), concurrency: 2, ..Default::default() };
+    let result = rt.block_on(async {
+        let db = WriteTable::connect(&store).await.unwrap();
+        initial_sync_shared(&db, &mut meta, worker.clone(), &options).await.unwrap()
+    });
+    assert_eq!((result.processed, result.indexed), (12, 12), "{result:?}");
+    assert_eq!(worker.peak.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_stop_with_files_in_flight_writes_none_of_them() {
+    let (_dir, root, store) = scratch("shared-stop");
+    let names: Vec<String> = (0..9).map(|i| format!("f{i}")).collect();
+    for n in &names {
+        write_ts(&root, n);
+    }
+    let rt = runtime();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut gated = GatedWorker::new(3.0, 60);
+    gated.stop_at = Some(("/f4.ts".into(), stop.clone()));
+    let worker = Arc::new(gated);
+    let (seen, progress) = recorder();
+    let mut meta = MemoryMeta::new();
+    let options = SyncOptions {
+        project_root: root.clone(),
+        concurrency: 4,
+        stop: Some(stop),
+        on_progress: Some(progress),
+        ..Default::default()
+    };
+    let (err, paths) = rt.block_on(async {
+        let db = WriteTable::connect(&store).await.unwrap();
+        let err = initial_sync_shared(&db, &mut meta, worker.clone(), &options).await.unwrap_err();
+        (err, distinct_paths_for_prefix(&db, &root).await.unwrap())
+    });
+    assert!(err.is::<SyncAborted>(), "{err:#}");
+    assert!(paths.is_empty());
+    assert!(meta.keys_with_prefix("").is_empty());
+    // f4 started with 2 others in flight; none of the 3 is counted, and no
+    // file after them was reached.
+    let seen = seen.lock().unwrap().clone();
+    assert!(!seen.iter().any(|l| l.ends_with("f4.ts")), "{seen:?}");
+    assert!(seen.len() <= 5, "{seen:?}");
+}
+
+#[test]
+fn a_panicking_worker_step_fails_only_its_file_in_flight() {
+    let (_dir, root, store) = scratch("shared-panic");
+    for name in ["a", "b", "c", "bad"] {
+        write_ts(&root, name);
+    }
+    let rt = runtime();
+    let mut meta = MemoryMeta::new();
+    let options = SyncOptions { project_root: root.clone(), concurrency: 3, ..Default::default() };
+    let (result, paths) = rt.block_on(async {
+        let db = WriteTable::connect(&store).await.unwrap();
+        let result = initial_sync_shared(&db, &mut meta, Arc::new(PanicWorker), &options).await.unwrap();
+        (result, distinct_paths_for_prefix(&db, &root).await.unwrap())
+    });
+    assert_eq!((result.failed_files, result.indexed), (1, 3), "{result:?}");
+    assert_eq!(paths.len(), 3);
+    assert!(meta.get(&format!("{root}/bad.ts")).is_none());
+}

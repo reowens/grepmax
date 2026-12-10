@@ -8,8 +8,8 @@ use crate::daemon::projects::Projects;
 use crate::daemon::{done, progress};
 use crate::generation::project::ProjectGeneration;
 use crate::generation::registry::{FullSyncStamp, get_project, get_project_raw, stamp_project_full_sync};
-use crate::index::sync::{SyncOptions, SyncProgress, SyncResult, initial_sync};
-use crate::index::worker::EmbedWorker;
+use crate::index::sync::{SyncOptions, SyncProgress, SyncResult, initial_sync_shared};
+use crate::index::pool::PoolWorker;
 use crate::lease::{Options, StoreLease};
 use crate::walk::node_path::{basename, resolve};
 use crate::write::table::{WriteTable, path_starts_with};
@@ -73,6 +73,7 @@ fn run_sync(projects: &Projects, job: Reindex) -> Result<Synced> {
     let store = projects.store_dir().to_string();
     std::fs::create_dir_all(&store)?;
     let mark = projects.generation_mark()?;
+    let pool = crate::index::pool::installed();
     let options = SyncOptions {
         project_root: job.root.clone(),
         reset: job.reset,
@@ -81,16 +82,17 @@ fn run_sync(projects: &Projects, job: Reindex) -> Result<Synced> {
         generation_mark: Some(mark),
         on_progress: Some(job.on_progress),
         stop: Some(job.stop),
+        concurrency: pool.as_ref().map_or(1, |p| p.limits().window),
     };
     let mut lease =
         if job.shared_lease { Some(StoreLease::acquire_shared(Options::new(&store).role("gmaxd index"))?) } else { None };
     let outcome = (|| {
         let mut meta = projects.meta()?;
-        let worker = EmbedWorker { embedder: projects.embedder() };
+        let worker = Arc::new(PoolWorker { pool, embedder: projects.embedder() });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         rt.block_on(async {
             let db = WriteTable::connect(&store).await?;
-            let result = initial_sync(&db, &mut meta, &worker, &options).await?;
+            let result = initial_sync_shared(&db, &mut meta, worker, &options).await?;
             let chunk_count = if !options.dry_run && !result.degraded {
                 let table = db.ensure_table().await?;
                 Some(table.count_rows(Some(path_starts_with(&format!("{resolved}/")))).await? as f64)

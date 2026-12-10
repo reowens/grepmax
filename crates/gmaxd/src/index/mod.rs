@@ -5,6 +5,7 @@
 pub mod cli;
 pub mod coherence;
 pub mod meta_port;
+pub mod pool;
 pub mod processor;
 pub mod sync;
 pub mod worker;

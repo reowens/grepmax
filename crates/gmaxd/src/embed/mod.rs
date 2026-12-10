@@ -46,7 +46,7 @@ pub struct DocEmbedding {
 }
 
 pub struct Embedder {
-    _env: ort::environment::Environment,
+    env: ort::environment::Environment,
     dense_tok: Tokenizer,
     colbert_tok: Tokenizer,
     dense_sep: i64,
@@ -141,8 +141,18 @@ impl Embedder {
 
     /// The sessions with `threads` intra-op threads (1 to 4).
     pub fn with_threads(models: &Path, ort_lib: &Path, threads: usize) -> Result<Self> {
-        let threads = threads.clamp(1, MAX_ONNX_THREADS);
         let env = ort::init_from(ort_lib).map_err(|e| anyhow!("{e}"))?.build().map_err(|e| anyhow!("{e}"))?;
+        Self::on_env(env, models, threads)
+    }
+
+    /// Another set of sessions, as each pool worker loads its own models, in
+    /// this process's environment: ONNX Runtime allows 1 per process.
+    pub fn sibling(&self, models: &Path, threads: usize) -> Result<Self> {
+        Self::on_env(self.env.clone(), models, threads)
+    }
+
+    fn on_env(env: ort::environment::Environment, models: &Path, threads: usize) -> Result<Self> {
+        let threads = threads.clamp(1, MAX_ONNX_THREADS);
         let colbert_tok = load_tokenizer(models, COLBERT_MODEL)?;
         let dense_tok = load_tokenizer(models, DENSE_MODEL)?;
         // ColBERTTokenizer.init: the same names, the same fallbacks.
@@ -152,7 +162,7 @@ impl Embedder {
         let dense = session(&env, &models.join(DENSE_MODEL).join(DENSE_FILE), threads)?;
         let colbert = session(&env, &models.join(COLBERT_MODEL).join(COLBERT_FILE), threads)?;
         Ok(Self {
-            _env: env,
+            env,
             dense_tok,
             colbert_tok,
             dense_sep,
