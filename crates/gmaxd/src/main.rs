@@ -150,7 +150,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         let root = paths::resolve(&std::env::current_dir()?.to_string_lossy(), &one(args, "root")?);
         let p = projects.clone();
         let r = root.clone();
-        tokio::task::spawn_blocking(move || p.watch(&r)).await??;
+        tokio::task::spawn_blocking(move || p.watch_for_life(&r)).await??;
         Some(root)
     } else {
         None

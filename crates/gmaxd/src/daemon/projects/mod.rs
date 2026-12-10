@@ -74,6 +74,9 @@ pub struct Projects {
     leases: Mutex<WatchLeases>,
     /// Serializes watch and unwatch, as `pendingOps` keeps 1 per root.
     ops: Mutex<()>,
+    /// Roots watched for the daemon's whole life (`serve --watch --root`),
+    /// wanted whatever the leases say.
+    for_life: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Projects {
@@ -87,6 +90,7 @@ impl Projects {
             health: Mutex::new(HashMap::new()),
             leases,
             ops: Mutex::new(()),
+            for_life: Mutex::new(Default::default()),
         }
     }
 
@@ -246,7 +250,17 @@ impl Projects {
 
     /// `shouldWatch(root)`.
     pub fn should_watch(&self, root: &str) -> bool {
-        watch_all() || self.leases.lock().unwrap_or_else(|e| e.into_inner()).is_wanted(root)
+        watch_all()
+            || self.for_life.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
+            || self.leases.lock().unwrap_or_else(|e| e.into_inner()).is_wanted(root)
+    }
+
+    /// Watches `root` for the daemon's whole life: a lease sweep or release
+    /// never unwatches it (`serve --watch --root`, which gmaxd adds; Node has
+    /// no such root).
+    pub fn watch_for_life(&self, root: &str) -> Result<()> {
+        self.for_life.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string());
+        self.watch(root)
     }
 
     /// `Daemon.watchProject`: watched only while something wants it.
