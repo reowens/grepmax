@@ -6,8 +6,11 @@
 //   node --import tsx scripts/record-ipc-fixtures.ts            # rewrite the fixtures
 //   node --import tsx scripts/record-ipc-fixtures.ts --out DIR  # write elsewhere
 //   ... --stop-after STEP --keep   # stop after STEP and keep the store there
-//   ... --against SOCKET --only RE  # replay the steps named by RE against
-//                                   # another daemon already serving that store
+//   ... --prepare                   # write a fresh, empty recording root and
+//                                   # its env.sh, for a daemon started by hand
+//   ... --against SOCKET --only RE --out DIR
+//                                   # replay the steps named by RE against
+//                                   # another daemon serving the root
 //
 // Never touches the live ~/.gmax: the daemon runs with HOME and GMAX_HOME in a
 // temp directory, gets a copy of the ONNX models and grammars, embeds on CPU,
@@ -167,7 +170,13 @@ function writeTree(root: string, files: Record<string, string>): void {
   for (const [rel, body] of Object.entries(files)) {
     const file = path.join(root, rel);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, body);
+    // A file already holding its text is left alone, so a replay against a
+    // watching daemon does not touch its modification time.
+    let current: string | undefined;
+    try {
+      current = fs.readFileSync(file, "utf8");
+    } catch {}
+    if (current !== body) fs.writeFileSync(file, body);
   }
 }
 
@@ -377,6 +386,10 @@ async function main(): Promise<void> {
   const stopAfter = stopIdx >= 0 ? args[stopIdx + 1] : null;
   const againstIdx = args.indexOf("--against");
   if (againstIdx >= 0) {
+    if (outIdx < 0)
+      throw new Error(
+        "--against needs --out, so a replay never overwrites the fixtures",
+      );
     const onlyIdx = args.indexOf("--only");
     await replayAgainst(
       args[againstIdx + 1],
@@ -385,62 +398,32 @@ async function main(): Promise<void> {
     );
     return;
   }
-
-  const realModels = path.join(os.homedir(), ".gmax", "models");
-  const realGrammars = path.join(os.homedir(), ".gmax", "grammars");
-  for (const dir of [realModels, realGrammars]) {
-    if (!fs.existsSync(dir))
-      throw new Error(`${dir} is missing; run gmax setup first`);
+  if (args.includes("--prepare")) {
+    const root = prepareRoot();
+    const lines = [
+      "# Source before starting a daemon on this root, as the recorder starts one.",
+      "for v in $(compgen -e | grep -E '^(GMAX_|VITEST)'); do unset \"$v\"; done",
+      ...Object.entries(daemonOverrides(root)).map(
+        ([k, v]) => `export ${k}='${v}'`,
+      ),
+    ];
+    fs.writeFileSync(path.join(root.tmp, "env.sh"), `${lines.join("\n")}\n`);
+    console.log(root.tmp);
+    return;
   }
 
   const started = Date.now();
   const phase = (label: string) =>
     console.error(`[${((Date.now() - started) / 1000).toFixed(1)}s] ${label}`);
-  const tmp = claimRecordingRoot();
-  const home = path.join(tmp, "home");
-  const gmaxHome = path.join(tmp, "data");
-  const repo = path.join(tmp, "repo");
-  const scratch = path.join(tmp, "scratch");
-  const socketPath = path.join(gmaxHome, "daemon.sock");
-  fs.mkdirSync(path.join(home, ".gmax"), { recursive: true });
-  fs.mkdirSync(gmaxHome, { recursive: true, mode: 0o700 });
-  fs.cpSync(realModels, path.join(home, ".gmax", "models"), {
-    recursive: true,
-  });
-  fs.cpSync(realGrammars, path.join(home, ".gmax", "grammars"), {
-    recursive: true,
-  });
-  writeTree(repo, REPO_FILES);
-  writeTree(scratch, SCRATCH_FILES);
-
-  const n: Normalizer = {
-    // Longest first so <repo> wins over <tmp>.
-    replacements: [
-      [repo, "<repo>"],
-      [scratch, "<scratch>"],
-      [gmaxHome, "<home>"],
-      [home, "<user-home>"],
-      [tmp, "<tmp>"],
-      [GMAX_ROOT, "<gmax>"],
-    ],
-    uuids: new Map(),
-  };
+  const root = prepareRoot();
+  const { tmp, gmaxHome, repo, scratch, socketPath } = root;
+  const n = normalizerFor(root);
 
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (!k.startsWith("GMAX_") && !k.startsWith("VITEST")) env[k] = v;
   }
-  Object.assign(env, {
-    HOME: home,
-    GMAX_HOME: gmaxHome,
-    GMAX_EMBED_MODE: "cpu",
-    GMAX_WORKER_THREADS: "1",
-    // The LLM stays off (no llmEnabled in config.json); these make sure that
-    // even a regression cannot reach a real model or server.
-    GMAX_LLM_MODEL: path.join(tmp, "no-model.gguf"),
-    GMAX_LLM_BINARY: path.join(tmp, "no-llama-server"),
-    GMAX_LLM_PORT: "9",
-  });
+  Object.assign(env, daemonOverrides(root));
 
   phase("fixture repos written; starting daemon");
   const logFile = path.join(tmp, "daemon.log");
@@ -469,27 +452,8 @@ async function main(): Promise<void> {
     [];
 
   const run = async (step: Step): Promise<Exchange> => {
-    if (step.request.generation === "<generation>") {
-      // The document bridge echoes the generation ping reported.
-      const { lines } = await send(socketPath, { cmd: "ping" }, 10_000);
-      step.request.generation = lines[0]?.resourceGeneration;
-    }
-    const exchange = await send(socketPath, step.request);
+    const { entry, exchange } = await exchangeStep(socketPath, step, n);
     rawLog.push({ name: step.name, request: step.request, exchange });
-    n.uuids.clear();
-    const entry: RecordedStep = {
-      name: step.name,
-      ...(step.note ? { note: step.note } : {}),
-      request: normalizeValue(step.request, n),
-    };
-    const streamed =
-      STREAMING.has(String(step.request.cmd)) &&
-      exchange.lines.some((l) => l.type === "done" || l.type === "progress");
-    if (streamed) entry.stream = summarizeStream(exchange.lines, n);
-    else if (exchange.lines.length === 1)
-      entry.response = normalizeValue(exchange.lines[0], n);
-    else entry.response = exchange.lines.map((l) => normalizeValue(l, n));
-    if (exchange.transportError) entry.transportError = exchange.transportError;
     recorded.push(entry);
     return exchange;
   };
@@ -521,10 +485,7 @@ async function main(): Promise<void> {
 
     phase("commands recorded; shutting down");
     // shutdown is last: its answer is followed by the process exiting.
-    await run({
-      name: "shutdown",
-      request: { cmd: "shutdown", reason: "ipc-fixture" },
-    });
+    await run(SHUTDOWN_STEP);
     // An IPC shutdown releases the store but leaves process exit to the event
     // loop; give it a moment, then end it the way a service manager would.
     await Promise.race([exitPromise, new Promise((r) => setTimeout(r, 5_000))]);
@@ -590,57 +551,164 @@ async function main(): Promise<void> {
   }
 }
 
+const SHUTDOWN_STEP: Step = {
+  name: "shutdown",
+  request: { cmd: "shutdown", reason: "ipc-fixture" },
+};
+
+/**
+ * Sends 1 step and normalizes the answer as a fixture: a streaming command's
+ * progress key sets and done line, else its answer line(s).
+ */
+async function exchangeStep(
+  socketPath: string,
+  step: Step,
+  n: Normalizer,
+): Promise<{ entry: RecordedStep; exchange: Exchange }> {
+  if (step.request.generation === "<generation>") {
+    // The document bridge echoes the generation ping reported.
+    const { lines } = await send(socketPath, { cmd: "ping" }, 10_000);
+    step.request.generation = lines[0]?.resourceGeneration;
+  }
+  const exchange = await send(socketPath, step.request);
+  n.uuids.clear();
+  const entry: RecordedStep = {
+    name: step.name,
+    ...(step.note ? { note: step.note } : {}),
+    request: normalizeValue(step.request, n),
+  };
+  const streamed =
+    STREAMING.has(String(step.request.cmd)) &&
+    exchange.lines.some((l) => l.type === "done" || l.type === "progress");
+  if (streamed) entry.stream = summarizeStream(exchange.lines, n);
+  else if (exchange.lines.length === 1)
+    entry.response = normalizeValue(exchange.lines[0], n);
+  else entry.response = exchange.lines.map((l) => normalizeValue(l, n));
+  if (exchange.transportError) entry.transportError = exchange.transportError;
+  return { entry, exchange };
+}
+
 /**
  * Replays the steps whose names match `only` against a daemon some other
- * process already serves on `socketPath` (the Rust daemon, over a copy of a
- * store kept with `--stop-after STEP --keep`), and writes them normalized the
- * same way. The fixture repositories are rewritten at the fixed root, since
- * some verbs read source files.
+ * process serves on `socketPath` at the fixed root: a fresh one from
+ * `--prepare`, or a store copy kept with `--stop-after STEP --keep`. Each is
+ * normalized as recording does. A `__settle` runs when a step since the
+ * previous one was replayed, and `shutdown` is sent last (written as a
+ * fixture when `only` matches it). The fixture trees are rewritten where
+ * they differ, since some verbs read source files.
  */
 async function replayAgainst(
   socketPath: string,
   only: RegExp,
   outDir: string,
 ): Promise<void> {
-  const tmp = path.join("/tmp", "gmax-ipc-contract");
-  const repo = path.join(tmp, "repo");
-  const scratch = path.join(tmp, "scratch");
+  const root = rootPaths(path.join("/tmp", "gmax-ipc-contract"));
+  writeTree(root.repo, REPO_FILES);
+  writeTree(root.scratch, SCRATCH_FILES);
+  const n = normalizerFor(root);
+  fs.mkdirSync(path.join(outDir, "commands"), { recursive: true });
+  const replayed: string[] = [];
+  const write = (entry: RecordedStep) => {
+    fs.writeFileSync(
+      path.join(outDir, "commands", `${entry.name}.json`),
+      `${JSON.stringify(entry, null, 2)}\n`,
+    );
+    replayed.push(entry.name);
+  };
+  let sinceSettle = false;
+  for (const step of buildSteps(root.repo, root.scratch, root.gmaxHome)) {
+    if (step.name === "__settle") {
+      if (sinceSettle) await settle(socketPath);
+      sinceSettle = false;
+      continue;
+    }
+    if (!only.test(step.name)) continue;
+    write((await exchangeStep(socketPath, step, n)).entry);
+    sinceSettle = true;
+  }
+  const { entry } = await exchangeStep(socketPath, { ...SHUTDOWN_STEP }, n);
+  if (only.test(SHUTDOWN_STEP.name)) write(entry);
+  fs.writeFileSync(
+    path.join(outDir, "sequence.json"),
+    `${JSON.stringify(replayed, null, 2)}\n`,
+  );
+  console.log(`replayed ${replayed.length} requests into ${outDir}`);
+}
+
+interface RecordingRoot {
+  tmp: string;
+  home: string;
+  gmaxHome: string;
+  repo: string;
+  scratch: string;
+  socketPath: string;
+}
+
+function rootPaths(tmp: string): RecordingRoot {
   const gmaxHome = path.join(tmp, "data");
-  writeTree(repo, REPO_FILES);
-  writeTree(scratch, SCRATCH_FILES);
-  const n: Normalizer = {
+  return {
+    tmp,
+    home: path.join(tmp, "home"),
+    gmaxHome,
+    repo: path.join(tmp, "repo"),
+    scratch: path.join(tmp, "scratch"),
+    socketPath: path.join(gmaxHome, "daemon.sock"),
+  };
+}
+
+function normalizerFor(root: RecordingRoot): Normalizer {
+  return {
+    // Longest first so <repo> wins over <tmp>.
     replacements: [
-      [repo, "<repo>"],
-      [scratch, "<scratch>"],
-      [gmaxHome, "<home>"],
-      [path.join(tmp, "home"), "<user-home>"],
-      [tmp, "<tmp>"],
+      [root.repo, "<repo>"],
+      [root.scratch, "<scratch>"],
+      [root.gmaxHome, "<home>"],
+      [root.home, "<user-home>"],
+      [root.tmp, "<tmp>"],
       [GMAX_ROOT, "<gmax>"],
     ],
     uuids: new Map(),
   };
-  fs.mkdirSync(path.join(outDir, "commands"), { recursive: true });
-  let count = 0;
-  for (const step of buildSteps(repo, scratch, gmaxHome)) {
-    if (step.name.startsWith("__") || !only.test(step.name)) continue;
-    const exchange = await send(socketPath, step.request);
-    n.uuids.clear();
-    const entry: RecordedStep = {
-      name: step.name,
-      ...(step.note ? { note: step.note } : {}),
-      request: normalizeValue(step.request, n),
-    };
-    if (exchange.lines.length === 1)
-      entry.response = normalizeValue(exchange.lines[0], n);
-    else entry.response = exchange.lines.map((l) => normalizeValue(l, n));
-    if (exchange.transportError) entry.transportError = exchange.transportError;
-    fs.writeFileSync(
-      path.join(outDir, "commands", `${step.name}.json`),
-      `${JSON.stringify(entry, null, 2)}\n`,
-    );
-    count++;
+}
+
+/** The variables the daemon runs with, over the caller's minus GMAX_* and VITEST*. */
+function daemonOverrides(root: RecordingRoot): Record<string, string> {
+  return {
+    HOME: root.home,
+    GMAX_HOME: root.gmaxHome,
+    GMAX_EMBED_MODE: "cpu",
+    GMAX_WORKER_THREADS: "1",
+    // The LLM stays off (no llmEnabled in config.json); these make sure that
+    // even a regression cannot reach a real model or server.
+    GMAX_LLM_MODEL: path.join(root.tmp, "no-model.gguf"),
+    GMAX_LLM_BINARY: path.join(root.tmp, "no-llama-server"),
+    GMAX_LLM_PORT: "9",
+  };
+}
+
+/**
+ * A fresh recording root: an empty gmax home, a user home holding copies of
+ * the ONNX models and grammars, and the 2 fixture projects.
+ */
+function prepareRoot(): RecordingRoot {
+  const realModels = path.join(os.homedir(), ".gmax", "models");
+  const realGrammars = path.join(os.homedir(), ".gmax", "grammars");
+  for (const dir of [realModels, realGrammars]) {
+    if (!fs.existsSync(dir))
+      throw new Error(`${dir} is missing; run gmax setup first`);
   }
-  console.log(`replayed ${count} requests into ${outDir}`);
+  const root = rootPaths(claimRecordingRoot());
+  fs.mkdirSync(path.join(root.home, ".gmax"), { recursive: true });
+  fs.mkdirSync(root.gmaxHome, { recursive: true, mode: 0o700 });
+  fs.cpSync(realModels, path.join(root.home, ".gmax", "models"), {
+    recursive: true,
+  });
+  fs.cpSync(realGrammars, path.join(root.home, ".gmax", "grammars"), {
+    recursive: true,
+  });
+  writeTree(root.repo, REPO_FILES);
+  writeTree(root.scratch, SCRATCH_FILES);
+  return root;
 }
 
 /**
