@@ -240,8 +240,12 @@ fn save_registry(home: &Path, entries: &[RawEntry]) -> Result<()> {
 
 /// `withRegistryLock`: the registry file is created as `[]` if missing, then
 /// locked; a lock another process holds is an error, as `lockSync` with no
-/// retries throws ELOCKED.
+/// retries throws ELOCKED. The daemon's threads (each watcher's reindex and
+/// the commands) take turns first, as Node's 1 thread runs its synchronous
+/// writes one after another and never finds its own lock held.
 fn with_registry_lock<T>(home: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    static IN_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
     let path = registry_path(home);
     std::fs::create_dir_all(home)?;
     if !path.exists() {
