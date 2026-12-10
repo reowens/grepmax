@@ -16,6 +16,7 @@ use super::ignore::{
 };
 use super::native::{Delivery, NativeWatch, ParcelEvent, ParcelKind};
 use super::recovery::WatcherRecoveryTracker;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -69,7 +70,9 @@ pub struct Attached {
     pub wanted: String,
 }
 
-pub struct WatcherSubscription {
+pub struct WatcherSubscription<'s> {
+    /// The watcher's stop flag: a subscribe in progress ends when it is set.
+    stop: Option<&'s AtomicBool>,
     root: String,
     out: Sender<Delivery>,
     platform: Platform,
@@ -92,9 +95,10 @@ pub struct WatcherSubscription {
     pub subscribes: usize,
 }
 
-impl WatcherSubscription {
+impl<'s> WatcherSubscription<'s> {
     pub fn new(root: &str, out: Sender<Delivery>) -> Self {
         WatcherSubscription {
+            stop: None,
             root: root.to_string(),
             out,
             platform: Platform::current(),
@@ -114,6 +118,11 @@ impl WatcherSubscription {
             #[cfg(test)]
             subscribes: 0,
         }
+    }
+
+    pub fn with_stop(mut self, stop: &'s AtomicBool) -> Self {
+        self.stop = Some(stop);
+        self
     }
 
     pub fn failed(&self) -> bool {
@@ -243,7 +252,7 @@ impl WatcherSubscription {
                 return Err(self.fail_next.remove(0));
             }
         }
-        NativeWatch::subscribe(&self.root, ignores, generation, self.out.clone())
+        NativeWatch::subscribe(&self.root, ignores, generation, self.out.clone(), self.stop)
     }
 
     /// `subscribeWithNativeExclusions`: attach, verify the ignore set

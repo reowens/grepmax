@@ -15,6 +15,7 @@ use notify::{EventKind, EventKindMask, RecursiveMode, Watcher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -158,13 +159,21 @@ fn notify_strerror(e: &notify::Error) -> String {
 /// are skipped whole, symbolic links are not followed, a folder that cannot
 /// be opened for lack of permission is left out, and any other failure
 /// fails the crawl with `strerror`.
-pub fn crawl(root: &str, matcher: &NativeMatcher) -> Result<Vec<String>, WatchError> {
+pub fn crawl(root: &str, matcher: &NativeMatcher, stop: Option<&AtomicBool>) -> Result<Vec<String>, WatchError> {
     let mut dirs = Vec::new();
-    iterate(root, matcher, &mut dirs)?;
+    iterate(root, matcher, &mut dirs, stop)?;
     Ok(dirs)
 }
 
-fn iterate(dir: &str, matcher: &NativeMatcher, dirs: &mut Vec<String>) -> Result<(), WatchError> {
+/// The error a subscribe ends with when its watcher is stopped mid-way.
+pub const SUBSCRIBE_STOPPED: &str = "subscribe stopped";
+
+fn stopped(stop: Option<&AtomicBool>) -> Result<(), WatchError> {
+    if stop.is_some_and(|s| s.load(Ordering::SeqCst)) { Err(WatchError::message(SUBSCRIBE_STOPPED)) } else { Ok(()) }
+}
+
+fn iterate(dir: &str, matcher: &NativeMatcher, dirs: &mut Vec<String>, stop: Option<&AtomicBool>) -> Result<(), WatchError> {
+    stopped(stop)?;
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(()),
@@ -178,7 +187,7 @@ fn iterate(dir: &str, matcher: &NativeMatcher, dirs: &mut Vec<String>) -> Result
             continue;
         }
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            iterate(&full, matcher, dirs)?;
+            iterate(&full, matcher, dirs, stop)?;
         }
     }
     Ok(())
@@ -197,10 +206,17 @@ pub struct NativeWatch {
 }
 
 impl NativeWatch {
-    /// `watcher.subscribe(root, callback, { ignore, backend: "inotify" })`.
-    pub fn subscribe(root: &str, ignores: &[NativeIgnore], generation: u64, out: Sender<Delivery>) -> Result<Self, WatchError> {
+    /// `watcher.subscribe(root, callback, { ignore, backend: "inotify" })`;
+    /// `stop` set mid-way ends it with [`SUBSCRIBE_STOPPED`].
+    pub fn subscribe(
+        root: &str,
+        ignores: &[NativeIgnore],
+        generation: u64,
+        out: Sender<Delivery>,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Self, WatchError> {
         let matcher = NativeMatcher::new(root, ignores);
-        let dirs = crawl(root, &matcher)?;
+        let dirs = crawl(root, &matcher, stop)?;
         let (tx, rx) = channel();
         let handler_tx = tx.clone();
         let config = notify::Config::default().with_event_kinds(EventKindMask::CORE);
@@ -213,6 +229,7 @@ impl NativeWatch {
         .map_err(|e| WatchError::message(notify_strerror(&e)))?;
         let mut watched = BTreeSet::new();
         for dir in dirs {
+            stopped(stop)?;
             watcher
                 .watch(Path::new(&dir), RecursiveMode::NonRecursive)
                 .map_err(|e| WatchError::message(format!("inotify_add_watch on '{dir}' failed: {}", notify_strerror(&e))))?;
@@ -454,6 +471,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_watcher_ends_its_subscribe() {
+        let dir = std::env::temp_dir().join(format!("gmaxd-native-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let stop = AtomicBool::new(true);
+        let (tx, _rx) = channel();
+        let err = NativeWatch::subscribe(&root, &[], 1, tx, Some(&stop)).err().expect("stopped");
+        assert_eq!(err.message, SUBSCRIBE_STOPPED);
+        stop.store(false, Ordering::SeqCst);
+        let (tx, _rx) = channel();
+        assert_eq!(NativeWatch::subscribe(&root, &[], 1, tx, Some(&stop)).unwrap().watched_count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn subscribes_one_watch_per_folder_and_watches_new_folders() {
         let dir = std::env::temp_dir().join(format!("gmaxd-native-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -462,7 +495,7 @@ mod tests {
         let root = dir.to_string_lossy().into_owned();
         let ignores = vec![NativeIgnore::Glob("**/node_modules/**".into()), NativeIgnore::Glob("**/node_modules".into())];
         let (tx, rx) = channel();
-        let watch = NativeWatch::subscribe(&root, &ignores, 7, tx).unwrap();
+        let watch = NativeWatch::subscribe(&root, &ignores, 7, tx, None).unwrap();
         let mut watched: Vec<String> = watch.watched.lock().unwrap().iter().cloned().collect();
         watched.sort();
         assert_eq!(watched, vec![root.clone(), format!("{root}/src"), format!("{root}/src/deep")]);

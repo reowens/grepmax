@@ -191,7 +191,7 @@ struct Owner<'a> {
     root: String,
     tag: String,
     policy: Rc<ProjectFilePolicy>,
-    sub: WatcherSubscription,
+    sub: WatcherSubscription<'a>,
     rx: Receiver<Delivery>,
     reconcile_requested: bool,
     reconcile_retry_at: Option<Instant>,
@@ -651,7 +651,7 @@ pub fn run_held<P: WatchProcessor>(
         tag: format!("watch:{}", root.rsplit('/').next().unwrap_or_default()),
         root: root.clone(),
         policy,
-        sub: WatcherSubscription::new(&root, tx),
+        sub: WatcherSubscription::new(&root, tx).with_stop(stop),
         rx,
         reconcile_requested: false,
         reconcile_retry_at: None,
@@ -667,6 +667,10 @@ pub fn run_held<P: WatchProcessor>(
     let mut signals = Vec::new();
     match owner.sub.update(Instant::now(), &mut signals) {
         Ok(_) => {}
+        Err(_) if owner.stopped() => {
+            eprintln!("[{}] stopped after 0 batches", owner.tag);
+            return Ok(());
+        }
         Err(WatchError { message, .. }) => return Err(anyhow!("subscribe failed: {message}")),
     }
     owner.apply(signals, &mut queue, &*proc);
