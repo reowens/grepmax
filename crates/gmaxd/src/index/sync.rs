@@ -375,6 +375,11 @@ impl Syncer<'_> {
             worker.process_file_until(abs_path, resolved_root, None, &stop)
         }))
             .unwrap_or_else(|panic| Err(WorkerError::Failed(crate::walk::watch::queue::panic_message(panic.as_ref()))))?;
+        // The pool rejects `processFile` with an AbortError the moment the
+        // signal fires, even while its worker still runs the file.
+        if self.stopped() {
+            return Err(WorkerError::Failed("The operation was aborted".into()));
+        }
         match self.policy.classify_file(abs_path) {
             FileStatus::Error { error, protected_path } => {
                 self.protect(protected_path, error);
