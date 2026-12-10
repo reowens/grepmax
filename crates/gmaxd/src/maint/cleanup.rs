@@ -15,6 +15,28 @@ use lance::index::DatasetIndexExt;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A stop flag set where Node's `signal.throwIfAborted()` throws the
+/// signal's reason; the caller answers it with that reason.
+#[derive(Debug)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Aborted")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+fn stopped(stop: Option<&AtomicBool>) -> bool {
+    stop.is_some_and(|s| s.load(Ordering::SeqCst))
+}
+
+/// The helper's abort (`runCleanupProcess`'s `stop("Cleanup cancelled")`).
+const CANCELLED: &str = "Cleanup cancelled; cleanup completion is uncertain";
 
 pub const VERSION_RETENTION_MS: i64 = 2 * 60_000;
 pub const MAX_CLEANUP_VERSIONS: usize = 128;
@@ -81,6 +103,7 @@ async fn prune(
     cutoff_ms: i64,
     max_versions: usize,
     owner: &ExclusiveCheck,
+    stop: Option<&AtomicBool>,
 ) -> Result<Value> {
     ensure!(root.is_dir() && root.extension().is_some_and(|e| e == "lance"), "Cleanup requires a local Lance table directory");
     owner.verify(store)?;
@@ -120,6 +143,7 @@ async fn prune(
         protected_state.insert(*v, snapshot(&open(root, Some(*v)).await?).await?);
     }
     // The deletion admission: the parent's check again before deleting.
+    ensure!(!stopped(stop), CANCELLED);
     check(store)?;
     ensure!(ds.latest_version_id().await? == expected, "Table or exclusive ownership changed at deletion boundary");
     owner.verify(store)?;
@@ -241,6 +265,22 @@ pub async fn run(store: &Path, max_versions: usize) -> Result<Value> {
 /// exclusive lease is held and the version read, before the prune
 /// (`performVersionCleanup`'s `allowCurrentReads`).
 pub async fn run_with(store: &Path, max_versions: usize, allow_current_reads: impl FnOnce(u64)) -> Result<Value> {
+    run_until(store, max_versions, None, allow_current_reads).await
+}
+
+/// [`run_with`] with the caller's stop flag, checked where Node's version
+/// cleanup checks its signal: the exclusive lease wait ends with the lease's
+/// `Aborted`; after the lease, before the read window and again before the
+/// receipt, [`Stopped`]; after the running receipt, before the prune,
+/// `Cleanup cancelled before launch`; at the deletion admission and after
+/// the prune, the helper's cancelled error. The last 2 leave the receipt
+/// uncertain.
+pub async fn run_until(
+    store: &Path,
+    max_versions: usize,
+    stop: Option<Arc<AtomicBool>>,
+    allow_current_reads: impl FnOnce(u64),
+) -> Result<Value> {
     let started = now_ms();
     check(store)?;
     let table = host::realpath(&store.join("chunks.lance"))?;
@@ -248,8 +288,8 @@ pub async fn run_with(store: &Path, max_versions: usize, allow_current_reads: im
     let store_dir = table.parent().context("store")?.to_path_buf();
     // The daemon's `upgradeStoreLease(signal, 750)` before it reads the
     // version; Node passes no role there, so the default stands.
-    let mut lease = host::take_exclusive_lease(&store_dir, 750, None)?;
-    let result = run_leased(&table, &store_dir, max_versions, started, &lease, allow_current_reads).await;
+    let mut lease = host::take_exclusive_lease_until(&store_dir, 750, None, stop.clone())?;
+    let result = run_leased(&table, &store_dir, max_versions, started, &lease, stop.as_deref(), allow_current_reads).await;
     lease.release()?;
     result
 }
@@ -260,11 +300,19 @@ async fn run_leased(
     max_versions: usize,
     started: i64,
     lease: &StoreLease,
+    stop: Option<&AtomicBool>,
     allow_current_reads: impl FnOnce(u64),
 ) -> Result<Value> {
     let owner = lease.check();
     let version = open(table, None).await?.version().version;
+    if stopped(stop) {
+        return Err(Stopped.into());
+    }
     allow_current_reads(version);
+    // `runVersionCleanup`'s `check(storeDir, signal)`.
+    if stopped(stop) {
+        return Err(Stopped.into());
+    }
     // `pruneVersions`: `withExclusiveUse` verifies before the receipt and the
     // prune, and again after the result checks.
     owner.verify(store_dir)?;
@@ -288,7 +336,14 @@ async fn run_leased(
         attempt["previousUncertainAttemptId"] = prior.clone();
     }
     write_prune_state(&attempt)?;
-    let outcome = prune(store_dir, table, version, cutoff, max_versions, &owner).await.and_then(|r| {
+    let outcome = async {
+        ensure!(!stopped(stop), "Cleanup cancelled before launch");
+        let r = prune(store_dir, table, version, cutoff, max_versions, &owner, stop).await?;
+        ensure!(!stopped(stop), CANCELLED);
+        Ok(r)
+    }
+    .await
+    .and_then(|r| {
         let counts = ["fragments", "bytesRemoved", "versionsRemoved", "fileBytesBefore", "fileBytesAfter",
             "allocatedBytesBefore", "allocatedBytesAfter", "freeBytesBefore", "freeBytesAfter"];
         ensure!(

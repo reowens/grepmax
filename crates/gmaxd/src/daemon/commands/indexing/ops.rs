@@ -16,15 +16,21 @@
 //! again and resumes every waiter.
 //!
 //! Every admitted operation, shared or exclusive, has an id and may carry a
-//! stop flag (its abort signal; [`admit_with_stop`]). `abortAndDrain` is
-//! [`begin_pause`] and [`drain_pause`]: the pause sets the flags of the
-//! operations admitted before it and waits for exactly those to end.
+//! stop flag (its abort signal; [`admit_with_stop`], [`exclusive_with_stop`]).
+//! `abortAndDrain` is [`begin_pause`] and [`drain_pause`]: the pause sets the
+//! flags of the operations admitted before it and waits for exactly those to
+//! end. An exclusive operation whose flag is set while it quiesces ends
+//! after the drain with the pause's error ([`abort_reason`]), as
+//! `runExclusive` checks its controller there. [`close`] is shutdown's part:
+//! every flag set and the project locks closed (`operations.close()`,
+//! `projectMutex.close()` and `shutdownAbortControllers`).
 //!
-//! Differs from Node: no closing or closed state (the connection loop stops
-//! accepting once `shutdown` arrives), no reader drain deadline and no
-//! protected maintenance read window (gmaxd runs no bounded maintenance).
-//! Only `index`, `add` and `ensure-project` pass a stop flag; the other
-//! operations a pause drains are waited for, not stopped.
+//! Differs from Node: no closing or closed admission state (the connection
+//! loop stops accepting once `shutdown` arrives), no reader drain deadline
+//! and no protected maintenance read window (gmaxd runs no bounded
+//! maintenance). `index`, `add`, `ensure-project`, `index-pending`,
+//! `optimize` and `repair-v2` pass a stop flag; the other operations a pause
+//! drains are waited for, not stopped, as Node never reads their signal.
 //!
 //! The paused service lives here too (`pausedReason`, `pausedReadGate`,
 //! `pausePromise`): [`admit`] is `Daemon.runSharedOperation`, which refuses
@@ -88,6 +94,8 @@ struct Inner {
     /// `shutdownAbortControllers`: the stop flags of the requests registered
     /// before their project lock ([`Request`]).
     requests: Vec<Weak<AtomicBool>>,
+    /// `projectMutex.close()` has run: no project lock is given any more.
+    closed: bool,
 }
 
 enum Admission {
@@ -122,6 +130,7 @@ impl Coordinator {
                 next_id: 0,
                 paused: None,
                 requests: Vec::new(),
+                closed: false,
             }),
             drained: Notify::new(),
             ended: Notify::new(),
@@ -177,10 +186,29 @@ impl Coordinator {
 
     /// `runShared(name, signal)`.
     async fn shared(&'static self, name: &'static str, stop: Stop) -> Result<Running, Refusal> {
+        self.shared_reserved(name, stop, None).await.map(|(op, _)| op)
+    }
+
+    /// [`Self::shared`] for a request whose task was registered as its
+    /// project lock came, before a pause ([`Request::project_lock`]): run
+    /// now, it keeps that id and counts as admitted before the pause, as
+    /// Node's lock and admission are 1 synchronous step. Refused or queued,
+    /// the reservation is dropped and it is admitted as any other. True
+    /// when it ran on its reservation.
+    async fn shared_reserved(&'static self, name: &'static str, stop: Stop, reserved: Option<u64>) -> Result<(Running, bool), Refusal> {
         let rx = {
             let mut inner = self.lock();
-            match Self::admission(&inner, name) {
-                Admission::Run => return Ok(self.admit_shared(&mut inner, name, stop)),
+            let admission = Self::admission(&inner, name);
+            if let Some(id) = reserved {
+                if let Admission::Run = admission {
+                    inner.shared += 1;
+                    inner.active.push(name);
+                    return Ok((Running { name, id, paused: None, coord: self, _paused_read: None }, true));
+                }
+                self.unregister(&mut inner, id);
+            }
+            match admission {
+                Admission::Run => return Ok((self.admit_shared(&mut inner, name, stop), false)),
                 Admission::Refuse(refusal) => return Err(refusal),
                 Admission::Queue => {
                     // A waiter whose request went away has left the queue.
@@ -197,7 +225,7 @@ impl Coordinator {
         };
         // A waiter is resumed already admitted, so no exclusive operation
         // can start between its wake and its run.
-        rx.await.map_err(|_| Refusal::closed())
+        rx.await.map(|op| (op, false)).map_err(|_| Refusal::closed())
     }
 
     /// Resumes the waiters `which` admits, as `waiter.resume()` re-runs
@@ -229,7 +257,7 @@ impl Coordinator {
     }
 
     /// `runExclusive(name, quiesce, fn, options)`'s admission.
-    fn exclusive(&'static self, name: &'static str, queue_shared: bool, pending_reads: Option<Window>) -> Result<Exclusive, Refusal> {
+    fn exclusive(&'static self, name: &'static str, queue_shared: bool, pending_reads: Option<Window>, stop: Stop) -> Result<Exclusive, Refusal> {
         if pending_reads.is_some() && (!["version-cleanup", "bounded-maintenance"].contains(&name) || !queue_shared) {
             return Err(Refusal::plain("pending reads require queued prune-only or bounded cleanup"));
         }
@@ -241,8 +269,8 @@ impl Coordinator {
         inner.queue_shared = queue_shared;
         inner.window = pending_reads;
         inner.active.push(name);
-        let id = Self::register(&mut inner, None);
-        Ok(Exclusive { name, id, coord: self })
+        let id = Self::register(&mut inner, stop.clone());
+        Ok(Exclusive { name, id, stop, coord: self })
     }
 
     fn active_names(&self) -> Vec<&'static str> {
@@ -258,6 +286,17 @@ impl Coordinator {
             }
         }
         inner.tasks.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// The error an operation stopped by its flag ends with: the pause's
+    /// `DaemonPausedError`, or shutdown's `OperationClosedError` (a flag is
+    /// set only by a pause or by [`close`], and a closing daemon never
+    /// pauses).
+    fn abort_reason(inner: &Inner) -> Refusal {
+        match &inner.paused {
+            Some(reason) => Refusal::paused(reason),
+            None => Refusal::closed(),
+        }
     }
 
     /// `abortAndDrain`'s second half: waits until none of `ids` runs.
@@ -279,13 +318,16 @@ impl Coordinator {
 pub struct Exclusive {
     name: &'static str,
     id: u64,
+    stop: Stop,
     coord: &'static Coordinator,
 }
 
 impl Exclusive {
     /// After the quiesce: closes the read window, waits for every shared
-    /// operation running to end and makes the coordinator `exclusive`.
-    pub async fn enter(&self) {
+    /// operation running to end and makes the coordinator `exclusive`; a
+    /// stop flag set by then ends it with [`abort_reason`]'s error, as
+    /// `runExclusive` checks its controller after the drain.
+    pub async fn enter(&self) -> Result<(), Refusal> {
         self.coord.lock().window = None;
         loop {
             let drained = self.coord.drained.notified();
@@ -296,7 +338,12 @@ impl Exclusive {
             }
             drained.await;
         }
-        self.coord.lock().state = State::Exclusive(self.name);
+        let mut inner = self.coord.lock();
+        if self.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Err(Coordinator::abort_reason(&inner));
+        }
+        inner.state = State::Exclusive(self.name);
+        Ok(())
     }
 
     /// `openVersionCleanupReadWindow(allowed)`: only prune-only cleanup,
@@ -395,7 +442,22 @@ impl Pause {
         let mut inner = self.coord.lock();
         inner.requests.retain(|w| w.strong_count() > 0);
         inner.requests.push(Arc::downgrade(&stop));
-        Request { stop, pause: self }
+        Request { stop, pause: self, reserved: Mutex::new(None) }
+    }
+
+    /// Shutdown's part: sets every operation's and every request's stop flag
+    /// and closes the project locks, so lock waiters end `Aborted` and no
+    /// lock is given after.
+    fn close(&self) {
+        {
+            let mut inner = self.coord.lock();
+            inner.closed = true;
+            Coordinator::abort_running(&inner);
+            for stop in inner.requests.iter().filter_map(Weak::upgrade) {
+                stop.store(true, Ordering::SeqCst);
+            }
+        }
+        self.stopped.notify_waiters();
     }
 
     /// Waits for the operations running when the pause began.
@@ -405,7 +467,14 @@ impl Pause {
     }
 
     async fn admit(&'static self, name: &'static str, stop: Stop) -> Result<Running, Refusal> {
-        let mut op = self.coord.shared(name, stop).await?;
+        let op = self.coord.shared(name, stop).await?;
+        self.finish_admit(op, name).await
+    }
+
+    /// `runSharedOperation`'s callback once the coordinator admitted `op`:
+    /// heavy admission while active; while paused, only a paused read, on
+    /// the paused read gate after the transition.
+    async fn finish_admit(&'static self, mut op: Running, name: &'static str) -> Result<Running, Refusal> {
         let Some(reason) = op.paused.clone() else {
             crate::daemon::pressure::admit_active(name).map_err(|m| Refusal::plain(&m))?;
             return Ok(op);
@@ -442,6 +511,8 @@ impl Pause {
 pub struct Request {
     stop: Arc<AtomicBool>,
     pause: &'static Pause,
+    /// The task id registered as the lock came, before any pause.
+    reserved: Mutex<Option<u64>>,
 }
 
 /// `KeyedMutex`'s `abortError()`, a plain `Error`.
@@ -461,8 +532,15 @@ impl Request {
 
     /// `withProjectLock(root, signal)`: 1 operation per project root at a
     /// time; `Aborted` when the flag is set before the lock comes, while it
-    /// waits or as it comes.
+    /// waits or as it comes, or once shutdown closed the locks. As the lock
+    /// comes, under the coordinator's lock, the request's task is registered
+    /// with its flag, so a pause from then on drains it and its admission
+    /// runs it as admitted before the pause, as Node's lock and admission
+    /// are 1 synchronous step.
     pub async fn project_lock(&self, root: &str) -> Result<OwnedMutexGuard<()>, Refusal> {
+        if self.pause.coord.lock().closed {
+            return Err(aborted());
+        }
         let lock = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_string()).or_default().clone();
         let acquire = lock.lock_owned();
         tokio::pin!(acquire);
@@ -478,17 +556,34 @@ impl Request {
                 () = &mut stopped => {}
             }
         };
-        if self.stopped() {
+        let mut inner = self.pause.coord.lock();
+        if self.stopped() || inner.closed {
             return Err(aborted());
+        }
+        if inner.paused.is_none() {
+            let id = Coordinator::register(&mut inner, Some(self.stop.clone()));
+            *self.reserved.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
         }
         Ok(guard)
     }
 
-    /// [`admit_with_stop`] with the request's flag. A pause that begins
-    /// between the lock and the admission set the flag, so it answers
-    /// `Aborted` too.
+    /// [`admit_with_stop`] with the request's flag. After a lock that came
+    /// before the pause, the request runs as admitted before it, with its
+    /// flag set; otherwise a pause that began before it refuses it, and a
+    /// request the pause stopped answers `Aborted`.
     pub async fn admit(&self, name: &'static str) -> Result<Running, Refusal> {
-        match self.pause.admit(name, Some(self.stop.clone())).await {
+        let reserved = self.reserved.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let admitted = match self.pause.coord.shared_reserved(name, Some(self.stop.clone()), reserved).await {
+            // Admitted before the pause: heavy admission ran then, so only
+            // an active daemon runs it now.
+            Ok((op, true)) => match self.pause.reason() {
+                None => crate::daemon::pressure::admit_active(name).map(|()| op).map_err(|m| Refusal::plain(&m)),
+                Some(_) => Ok(op),
+            },
+            Ok((op, false)) => self.pause.finish_admit(op, name).await,
+            Err(refusal) => Err(refusal),
+        };
+        match admitted {
             Err(refusal) if refusal.code == Some("DAEMON_PAUSED") && self.stopped() => Err(aborted()),
             other => other,
         }
@@ -499,6 +594,9 @@ impl Drop for Request {
     fn drop(&mut self) {
         let mut inner = self.pause.coord.lock();
         inner.requests.retain(|w| w.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &self.stop)));
+        if let Some(id) = self.reserved.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.pause.coord.unregister(&mut inner, id);
+        }
     }
 }
 
@@ -592,7 +690,33 @@ pub async fn shared(name: &'static str) -> Result<Running, Refusal> {
 /// `exclusive-pending` until [`Exclusive::enter`]. The caller quiesces in
 /// between.
 pub fn exclusive(name: &'static str, queue_shared: bool, pending_reads: Option<Window>) -> Result<Exclusive, Refusal> {
-    COORD.exclusive(name, queue_shared, pending_reads)
+    COORD.exclusive(name, queue_shared, pending_reads, None)
+}
+
+/// [`exclusive`] with the operation's stop flag, its controller, which a
+/// pause or shutdown sets; [`Exclusive::enter`] then ends it after the
+/// drain with [`abort_reason`]'s error.
+pub fn exclusive_with_stop(
+    name: &'static str,
+    queue_shared: bool,
+    pending_reads: Option<Window>,
+    stop: &Arc<AtomicBool>,
+) -> Result<Exclusive, Refusal> {
+    COORD.exclusive(name, queue_shared, pending_reads, Some(stop.clone()))
+}
+
+/// The error an operation stopped by its flag throws (`signal.reason`): the
+/// pause's `DaemonPausedError`, or `OperationClosedError` at shutdown.
+pub fn abort_reason() -> Refusal {
+    Coordinator::abort_reason(&COORD.lock())
+}
+
+/// Shutdown's part (`shutdownAbortControllers`, `operations.close()`,
+/// `projectMutex.close()`): sets every running operation's and every
+/// request's stop flag, ends every project lock wait of a request with
+/// `Aborted` and gives no project lock to a request after.
+pub fn close() {
+    PAUSE.close()
 }
 
 /// `operations.status`: `open`, `exclusive-pending` or `exclusive`.
@@ -698,11 +822,11 @@ mod tests {
     async fn an_exclusive_operation_waits_for_the_shared_ones_and_ends_open() {
         let c = coord();
         let s = c.shared("fts-build", None).await.unwrap();
-        let gate = c.exclusive("repair", false, None).unwrap();
+        let gate = c.exclusive("repair", false, None, None).unwrap();
         assert_eq!(c.status(), "exclusive-pending");
         assert_eq!(c.active_names(), ["fts-build", "repair"]);
         let waiting = tokio::spawn(async move {
-            gate.enter().await;
+            gate.enter().await.unwrap();
             gate
         });
         settle().await;
@@ -719,12 +843,12 @@ mod tests {
     #[tokio::test]
     async fn without_a_queue_everything_shared_is_refused_busy() {
         let c = coord();
-        let gate = c.exclusive("repair", false, None).unwrap();
+        let gate = c.exclusive("repair", false, None, None).unwrap();
         let busy = c.shared("search", None).await.err().unwrap();
         assert_eq!(busy.response(), json!({"ok": false, "error": "daemon busy: exclusive operation repair is pending", "code": "DAEMON_BUSY"}));
         assert_eq!(c.shared("documents", None).await.err().unwrap().code, Some("DAEMON_BUSY"));
-        assert_eq!(c.exclusive("version-cleanup", true, Some(read)).err().unwrap(), Refusal::busy("repair"));
-        gate.enter().await;
+        assert_eq!(c.exclusive("version-cleanup", true, Some(read), None).err().unwrap(), Refusal::busy("repair"));
+        gate.enter().await.unwrap();
         assert_eq!(c.shared("watch", None).await.err().unwrap(), Refusal::busy("repair"));
         drop(gate);
         assert!(c.shared("search", None).await.is_ok());
@@ -733,7 +857,7 @@ mod tests {
     #[tokio::test]
     async fn version_cleanup_reads_run_while_it_quiesces_and_again_during_the_prune() {
         let c = coord();
-        let gate = c.exclusive("version-cleanup", true, Some(read)).unwrap();
+        let gate = c.exclusive("version-cleanup", true, Some(read), None).unwrap();
         // Pending: reads run, other work queues, watching is refused.
         let early = c.shared("search", None).await.unwrap();
         let index = tokio::spawn(c.shared("index-project", None));
@@ -742,7 +866,7 @@ mod tests {
         let gate = Arc::new(gate);
         let entering = tokio::spawn({
             let gate = gate.clone();
-            async move { gate.enter().await }
+            async move { gate.enter().await.unwrap() }
         });
         settle().await;
         // The window is closed, so a new read queues, and the drain waits
@@ -772,7 +896,7 @@ mod tests {
     #[tokio::test]
     async fn at_most_64_wait() {
         let c = coord();
-        let gate = c.exclusive("version-cleanup", true, Some(read)).unwrap();
+        let gate = c.exclusive("version-cleanup", true, Some(read), None).unwrap();
         let queued: Vec<_> = (0..64).map(|_| tokio::spawn(c.shared("index-project", None))).collect();
         settle().await;
         assert_eq!(c.shared("add-project", None).await.err().unwrap(), Refusal::busy("version-cleanup"));
@@ -797,28 +921,28 @@ mod tests {
     async fn read_windows_belong_to_queued_prune_only_cleanup() {
         let c = coord();
         assert_eq!(
-            c.exclusive("repair", true, Some(read)).err().unwrap(),
+            c.exclusive("repair", true, Some(read), None).err().unwrap(),
             Refusal::plain("pending reads require queued prune-only or bounded cleanup")
         );
         assert_eq!(c.status(), "open");
-        let gate = c.exclusive("repair", false, None).unwrap();
-        gate.enter().await;
+        let gate = c.exclusive("repair", false, None, None).unwrap();
+        gate.enter().await.unwrap();
         assert_eq!(gate.open_read_window(read).err().unwrap().message, "current-version reads require exclusive prune-only cleanup");
         drop(gate);
-        let gate = c.exclusive("version-cleanup", true, Some(read)).unwrap();
+        let gate = c.exclusive("version-cleanup", true, Some(read), None).unwrap();
         assert!(gate.open_read_window(read).is_err(), "only once exclusive");
     }
 
     #[tokio::test]
     async fn a_failed_quiesce_leaves_the_coordinator_open() {
         let c = coord();
-        let gate = c.exclusive("version-cleanup", true, Some(read)).unwrap();
+        let gate = c.exclusive("version-cleanup", true, Some(read), None).unwrap();
         let queued = tokio::spawn(c.shared("index-project", None));
         settle().await;
         drop(gate);
         assert!(queued.await.unwrap().is_ok());
         assert_eq!(c.status(), "open");
-        assert!(c.exclusive("repair", false, None).is_ok());
+        assert!(c.exclusive("repair", false, None, None).is_ok());
     }
 
     /// On its own `Pause`, so tests running beside it never see a pause.
@@ -845,7 +969,7 @@ mod tests {
     async fn the_coordinator_refuses_before_the_pause_does() {
         let c = coord();
         let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
-        let _gate = c.exclusive("repair", false, None).unwrap();
+        let _gate = c.exclusive("repair", false, None, None).unwrap();
         assert!(pause.begin("test"));
         assert_eq!(pause.admit("graph.resolve", None).await.err().unwrap(), Refusal::busy("repair"));
     }
@@ -918,9 +1042,10 @@ mod tests {
         assert!(pause.begin("test"));
         // Registered before the pause, the lock free: KeyedMutex refuses it.
         assert_eq!(before.project_lock("/r6-3l/free").await.err().unwrap(), Refusal::plain("Aborted"));
-        // The lock already held when the pause began: admission answers the
-        // abort, not the pause.
-        assert_eq!(locked.admit("add-project").await.err().unwrap(), Refusal::plain("Aborted"));
+        // The lock already held when the pause began: Node admitted it with
+        // the lock, so it runs with its flag set and stops on its own.
+        assert!(locked.admit("add-project").await.is_ok());
+        assert!(locked.stop().load(Ordering::SeqCst));
     }
 
     #[tokio::test]
@@ -940,5 +1065,63 @@ mod tests {
         pause.drain().await;
         pause.settled.send_replace(true);
         assert!(pause.admit("graph.resolve", None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_exclusive_ends_after_the_drain_with_the_pause_error() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let running = c.shared("llm-start", None).await.unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(c.exclusive("version-cleanup", true, Some(read), Some(stop.clone())).unwrap());
+        let entering = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.enter().await }
+        });
+        assert!(pause.begin("test"));
+        assert!(stop.load(Ordering::SeqCst));
+        settle().await;
+        assert!(!entering.is_finished(), "the drain comes first");
+        drop(running);
+        assert_eq!(entering.await.unwrap().err().unwrap(), Refusal::paused("test"));
+        drop(gate);
+        assert_eq!(c.status(), "open");
+    }
+
+    #[tokio::test]
+    async fn a_pause_after_the_lock_came_drains_the_request_it_admits() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let request = pause.request();
+        let _lock = request.project_lock("/r6-3j2/window").await.unwrap();
+        assert!(pause.begin("test"));
+        // Node admitted it in the same step as the lock, before the pause.
+        let op = request.admit("remove-project").await.unwrap();
+        assert!(request.stop().load(Ordering::SeqCst));
+        let drain = tokio::spawn(pause.drain());
+        settle().await;
+        assert!(!drain.is_finished());
+        drop(op);
+        drain.await.unwrap();
+        // A request whose lock came after the pause is refused paused.
+        let late = pause.request();
+        let _lock = late.project_lock("/r6-3j2/late").await.unwrap();
+        assert_eq!(late.admit("remove-project").await.err().unwrap().code, Some("DAEMON_PAUSED"));
+    }
+
+    #[tokio::test]
+    async fn close_aborts_lock_waits_and_gives_no_lock_after() {
+        let c = coord();
+        let pause: &'static Pause = Box::leak(Box::new(Pause::new(c)));
+        let holder = pause.request();
+        let _held = holder.project_lock("/r6-3j2/close").await.unwrap();
+        let op = holder.admit("index-pending").await.unwrap();
+        let waiting = tokio::spawn(async move { pause.request().project_lock("/r6-3j2/close").await.map(drop) });
+        settle().await;
+        pause.close();
+        assert!(holder.stop().load(Ordering::SeqCst));
+        assert_eq!(waiting.await.unwrap().err().unwrap(), Refusal::plain("Aborted"));
+        assert_eq!(pause.request().project_lock("/r6-3j2/other").await.err().unwrap(), Refusal::plain("Aborted"));
+        drop(op);
     }
 }

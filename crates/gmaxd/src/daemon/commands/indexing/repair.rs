@@ -43,7 +43,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
-/// The run's flags: the client gone (`clientAbort`), the daemon stopping
+/// The run's flags: the client gone (`clientAbort`), the exclusive
+/// operation's stop flag, set by a pause, shutdown or a signal
 /// (`operationSignal`), and the drop committed (`dropCommitted`), after
 /// which a closed client no longer aborts.
 #[derive(Clone, Default)]
@@ -58,10 +59,11 @@ impl Flags {
         self.dropped.load(Ordering::SeqCst)
     }
 
-    /// `throwIfPreDropCancelled`.
+    /// `throwIfPreDropCancelled`: a stop throws its reason, the pause's
+    /// error or `daemon is closing`.
     fn check(&self) -> Result<()> {
         if self.stop.load(Ordering::SeqCst) {
-            bail!("daemon shutting down");
+            bail!(ops::abort_reason().message);
         }
         if !self.dropped() && self.client_gone.load(Ordering::SeqCst) {
             bail!("client disconnected");
@@ -134,11 +136,14 @@ pub async fn repair_rebuild(ctx: Ctx, tx: UnboundedSender<Value>) {
 struct Failed {
     error: anyhow::Error,
     shutdown: bool,
+    /// The failure came after the reservation and the old store was put
+    /// back, which republishes the resources even on a paused daemon.
+    restored: bool,
 }
 
 impl From<anyhow::Error> for Failed {
     fn from(error: anyhow::Error) -> Self {
-        Failed { error, shutdown: false }
+        Failed { error, shutdown: false, restored: false }
     }
 }
 
@@ -155,15 +160,17 @@ async fn run(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags) -> Value {
     // its end every shared operation is refused busy. Watchers are restored
     // after it, as Node does.
     let mut desired: Vec<String> = Vec::new();
-    let outcome = match ops::exclusive("repair", false, None) {
+    let outcome = match ops::exclusive_with_stop("repair", false, None, &flags.stop) {
         Err(refusal) => Err(anyhow::Error::msg(refusal.message).into()),
         Ok(gate) => match admit("repair") {
             Ok(()) => {
                 desired = quiesce_all(ctx).await;
-                gate.enter().await;
-                match admit("repair") {
-                    Ok(()) => rebuild(ctx, tx, flags, &target).await,
-                    Err(e) => Err(e.into()),
+                match gate.enter().await {
+                    Err(refusal) => Err(anyhow::Error::msg(refusal.message).into()),
+                    Ok(()) => match admit("repair") {
+                        Ok(()) => rebuild(ctx, tx, flags, &target).await,
+                        Err(e) => Err(e.into()),
+                    },
                 }
             }
             Err(e) => Err(e.into()),
@@ -176,10 +183,12 @@ async fn run(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags) -> Value {
             }
             result.answer()
         }
-        Err(Failed { error, mut shutdown }) => {
+        Err(Failed { error, mut shutdown, restored }) => {
             let dropped = flags.dropped();
             let mut message = format!("{error:#}");
-            if !dropped && !shutdown {
+            // `this.ready && this.resources`: a pause drops the resources,
+            // and only the recovery after the reservation puts them back.
+            if !dropped && !shutdown && (restored || ops::paused_reason().is_none()) {
                 let failed = restore_watchers(ctx, &desired, false).await;
                 if let Some(watch_error) = failed.into_iter().next() {
                     shutdown = true;
@@ -341,7 +350,7 @@ async fn rebuild(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags, target: 
             ensure_row_indexes(&store_dir).await;
             let (slot, handle) = (ctx.slot.clone(), tokio::runtime::Handle::current());
             let _ = tokio::task::spawn_blocking(move || slot.after_commit(&handle)).await;
-            release(lease).await.map_err(|e| Failed { error: e, shutdown: true })?;
+            release(lease).await.map_err(|e| Failed { error: e, shutdown: true, restored: false })?;
             let finish = (|| {
                 let current = resolve_generation(&crate::generation::config::read_global_config(&ctx.home))?;
                 result.config_changed = current.fingerprint != target.fingerprint;
@@ -350,12 +359,12 @@ async fn rebuild(ctx: &Ctx, tx: &UnboundedSender<Value>, flags: &Flags, target: 
                 }
                 Ok::<_, anyhow::Error>(())
             })();
-            finish.map_err(|e| Failed { error: e, shutdown: true })?;
+            finish.map_err(|e| Failed { error: e, shutdown: true, restored: false })?;
             Ok(result)
         }
         Err(e) if flags.dropped() => {
             let _ = release(lease).await;
-            Err(Failed { error: e, shutdown: true })
+            Err(Failed { error: e, shutdown: true, restored: false })
         }
         Err(e) => Err(resumed(&store_dir, recover(release(lease).await.err(), Some((&ctx.home, &reservation)), e))),
     }
@@ -382,10 +391,11 @@ fn recover(release_error: Option<anyhow::Error>, reserved: Option<(&Path, &Reser
         recovery_error.get_or_insert(e);
     }
     match recovery_error {
-        None => Failed { error, shutdown: false },
+        None => Failed { error, shutdown: false, restored: reserved.is_some() },
         Some(cause) => Failed {
             error: anyhow!("Pre-drop rebuild recovery failed: {}; {}", js_error(&error), js_error(&cause)),
             shutdown: true,
+            restored: false,
         },
     }
 }
@@ -486,7 +496,7 @@ async fn index_all(
     let mut failures = Vec::new();
     for project in &reservation.reserved {
         if flags.stop.load(Ordering::SeqCst) {
-            bail!("daemon shutting down");
+            bail!(ops::abort_reason().message);
         }
         let root = str_field(project, "root").unwrap_or_default().to_string();
         let name = str_field(project, "name").map(str::to_string);

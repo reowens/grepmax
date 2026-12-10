@@ -16,6 +16,13 @@
 //! interrupted or that asked for one meanwhile walks again; a daemon paused
 //! or stopping meanwhile keeps its watchers detached (`quiesceAll`).
 //!
+//! A pause or shutdown stops the pass (`runExclusive`'s controller): while
+//! it quiesces, it ends after the drain with the pause's error; in the
+//! exclusive lease wait with a plain `Aborted`; after the lease, before the
+//! read window and before the receipt, with the pause's error again; during
+//! the prune, with Node's cancelled cleanup errors and an uncertain receipt
+//! (`crate::maint::cleanup::run_until`).
+//!
 //! Differs from Node: each held watcher releases its own shared store lease
 //! for the cleanup's exclusive one and takes it back on resume (Node's 1
 //! `VectorDB` upgrades its lease). The prune's read window opens only when
@@ -105,9 +112,10 @@ async fn version_cleanup(ctx: Ctx) -> Result<Value, Refusal> {
         return Ok(skipped(DEFERRED));
     }
     heavy()?;
-    let gate = ops::exclusive("version-cleanup", true, Some(cleanup_read))?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = ops::exclusive_with_stop("version-cleanup", true, Some(cleanup_read), &stop)?;
     let mut paused_watchers = false;
-    let outcome = exclusive_pass(&ctx, &gate, &mut paused_watchers).await;
+    let outcome = exclusive_pass(&ctx, &gate, &stop, &mut paused_watchers).await;
     drop(gate);
     // `finally`: the watchers resume, or stay detached on a daemon paused
     // meanwhile.
@@ -129,12 +137,17 @@ async fn version_cleanup(ctx: Ctx) -> Result<Value, Refusal> {
 }
 
 /// The quiesce (every watcher's writes held) and the pass.
-async fn exclusive_pass(ctx: &Ctx, gate: &ops::Exclusive, paused_watchers: &mut bool) -> Result<Value, Refusal> {
+async fn exclusive_pass(
+    ctx: &Ctx,
+    gate: &ops::Exclusive,
+    stop: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    paused_watchers: &mut bool,
+) -> Result<Value, Refusal> {
     heavy()?;
     *paused_watchers = true;
     let projects = ctx.projects.clone();
     tokio::task::spawn_blocking(move || projects.pause_all(0)).await.map_err(|e| Refusal::plain(&e.to_string()))?;
-    gate.enter().await;
+    gate.enter().await?;
     heavy()?;
     let store_dir = ctx.projects.store_dir().to_string();
     if !Path::new(&store_dir).join("chunks.lance").is_dir() {
@@ -148,9 +161,16 @@ async fn exclusive_pass(ctx: &Ctx, gate: &ops::Exclusive, paused_watchers: &mut 
             }
         }
     };
-    let mut compaction = crate::maint::cleanup::run_with(Path::new(&store_dir), crate::maint::cleanup::MAX_CLEANUP_VERSIONS, allow_reads)
-        .await
-        .map_err(|e| Refusal::plain(&format!("{e:#}")))?;
+    let mut compaction =
+        crate::maint::cleanup::run_until(Path::new(&store_dir), crate::maint::cleanup::MAX_CLEANUP_VERSIONS, Some(stop.clone()), allow_reads)
+            .await
+            .map_err(|e| {
+                if e.downcast_ref::<crate::maint::cleanup::Stopped>().is_some() {
+                    ops::abort_reason()
+                } else {
+                    Refusal::plain(&format!("{e:#}"))
+                }
+            })?;
     // Node's CompactionResult carries no helper receipt.
     if let Some(m) = compaction.as_object_mut() {
         m.shift_remove("prune");
