@@ -282,6 +282,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     drop(listener);
     let _ = std::fs::remove_file(&socket);
+    // Shutdown's aborts: every operation's and request's stop flag, and the
+    // project locks closed, whichever way the loop ended.
+    daemon::commands::indexing::ops::close();
     daemon::pending::shutdown().await;
     let _ = step8.await;
     daemon::pending::shutdown().await;
