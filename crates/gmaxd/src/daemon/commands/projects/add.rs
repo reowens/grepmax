@@ -276,3 +276,20 @@ async fn sync_and_stamp(
         "scanErrors": r.scan_errors,
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_keeps_its_key_order_and_drops_absent_fields() {
+        let e = entry(&[
+            ("root", Some(json!("/r"))),
+            ("name", Some(json!("r"))),
+            ("vectorDim", None),
+            ("status", Some(json!("pending"))),
+            ("chunkerVersion", Some(json!(7))),
+        ]);
+        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"root":"/r","name":"r","status":"pending","chunkerVersion":7}"#);
+    }
+}
