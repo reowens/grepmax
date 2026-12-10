@@ -238,6 +238,7 @@ impl Projects {
                 health: health.clone(),
                 hold: hold.clone(),
                 store: self.config.watchers.clone(),
+                home: self.config.home.clone(),
             })?;
             let hook = self.on_commit.clone();
             let on_commit: OnCommit = Box::new(move || hook());
@@ -365,6 +366,7 @@ impl Projects {
                 h.unwatched();
             }
             self.unregister(&root);
+            eprintln!("[daemon] Unwatched {root}");
         }
         *self.meta.lock().unwrap_or_else(|e| e.into_inner()) = None;
         first_err.map_or(Ok(()), Err)

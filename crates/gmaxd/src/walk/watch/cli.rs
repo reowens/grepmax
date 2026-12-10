@@ -99,6 +99,9 @@ pub trait WatchProcessor: FileProcessor {
     fn resume_writes(&mut self) -> Result<()> {
         Ok(())
     }
+    /// The processor's `onReindex`: `files` were reindexed in `ms` since the
+    /// last commit.
+    fn reindexed(&self, _files: usize, _ms: u64) {}
 }
 
 impl WatchProcessor for DryProcessor {
@@ -303,10 +306,10 @@ impl Owner<'_> {
                 ),
             }
         }
-        self.notices(queue);
+        self.notices(queue, proc);
     }
 
-    fn notices(&mut self, queue: &mut Queue) {
+    fn notices<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &P) {
         let mut events = Vec::new();
         for notice in std::mem::take(&mut queue.notices) {
             match notice {
@@ -317,7 +320,10 @@ impl Owner<'_> {
                     events.push(StoreEvent::TerminalFailure(p));
                 }
                 Notice::PathSuccess(p) => events.push(StoreEvent::PathSuccess(p)),
-                Notice::Reindex(..) => events.push(StoreEvent::Reindex),
+                Notice::Reindex(files, ms) => {
+                    proc.reindexed(files, ms);
+                    events.push(StoreEvent::Reindex);
+                }
                 Notice::BatchSettled => events.push(StoreEvent::BatchSettled { pending: queue.progress().pending_files }),
                 Notice::Activity => {
                     crate::daemon::control::idle::touch();
@@ -476,7 +482,7 @@ impl Owner<'_> {
         let mut purged = 0usize;
         for known_path in known {
             if self.interrupted() {
-                self.notices(queue);
+                self.notices(queue, &*proc);
                 return self.abort_scan(scan, started_ms);
             }
             if !seen.contains(&known_path) && !is_path_protected(&known_path, &state) {
@@ -501,7 +507,7 @@ impl Owner<'_> {
                 eprintln!("[daemon:{name}] Catchup: {} file(s) while offline", parts.join(", "));
             }
         }
-        self.notices(queue);
+        self.notices(queue, &*proc);
         let mut retry = false;
         let outcome = if !state.root_complete || !state.errors.is_empty() {
             // `startWatcher` prints it; `catchupScan` prints nothing.
@@ -570,7 +576,7 @@ impl Owner<'_> {
             if let Some(report) = report {
                 self.print(report);
             }
-            self.notices(queue);
+            self.notices(queue, &*proc);
         }
     }
 

@@ -683,6 +683,8 @@ impl Queue {
         let files: Vec<(String, FileEvent)> = batch.iter().map(|(p, e)| (p.clone(), *e)).collect();
         let names: Vec<&str> = batch.keys().map(|p| basename(p)).collect();
         self.log(format!("Processing {} changed files: {}", batch.len(), names.join(", ")));
+        // The line prints before the processor's own lines for the batch.
+        drain(self, proc);
         let concurrency = if kind == WorkKind::Live { self.concurrency } else { self.concurrency.min(1) }
             .min(batch.len().div_ceil(FILES_PER_BATCH_SLOT).max(1));
 
@@ -1139,6 +1141,7 @@ mod tests {
 
     struct Stub {
         meta: RefCell<HashMap<String, ()>>,
+        processed: Cell<usize>,
     }
 
     impl FileProcessor for Stub {
@@ -1147,6 +1150,7 @@ mod tests {
             self.meta.borrow().contains_key(path)
         }
         fn process_one(&mut self, _: &str, event: FileEvent, _: bool, _: bool) -> FileOutcome<()> {
+            self.processed.set(self.processed.get() + 1);
             if event == FileEvent::Unlink {
                 FileOutcome::PureDelete
             } else {
@@ -1175,7 +1179,7 @@ mod tests {
         let policy = Rc::new(ProjectFilePolicy::new(&dir.to_string_lossy()));
         let mut q = Queue::new(policy, Rc::new(move || c.get()), 1);
         q.set_route_check(Box::new(|| None));
-        (clock, q, Stub { meta: RefCell::new(HashMap::new()) })
+        (clock, q, Stub { meta: RefCell::new(HashMap::new()), processed: Cell::new(0) })
     }
 
     #[test]
@@ -1198,6 +1202,19 @@ mod tests {
         }
         // Saves every 600 ms never leave 2 s of quiet; the 10 s maximum wins.
         assert_eq!(q.due(), Some(1_010_000));
+    }
+
+    #[test]
+    fn the_processing_line_is_drained_before_the_first_file() {
+        let (clock, mut q, mut stub) = setup();
+        let file = format!("{}/a.ts", q.policy.project_root);
+        q.handle_file_event(FileEvent::Change, &file, EventOptions { force_reprocess: true, ..Default::default() }, &|_| false);
+        q.notices.clear();
+        clock.set(q.due().unwrap());
+        let mut drained: Vec<(usize, Vec<Notice>)> = Vec::new();
+        q.fire(&mut stub, &mut |q, p| drained.push((p.processed.get(), std::mem::take(&mut q.notices)))).unwrap();
+        let tag = format!("[watch:{}]", basename(&q.policy.project_root));
+        assert_eq!(drained[0], (0, vec![Notice::Log(format!("{tag} Processing 1 changed files: a.ts"))]), "{drained:?}");
     }
 
     #[test]
