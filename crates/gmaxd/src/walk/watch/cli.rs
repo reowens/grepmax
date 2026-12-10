@@ -138,6 +138,28 @@ pub trait WatchObserver {
     fn watcher_error(&self) {}
     /// The recovery evidence and the queue's progress, after each step.
     fn publish(&self, _recovery: WatcherRecoveryState, _progress: Progress) {}
+    /// The events of 1 step that `WatcherManager` registers the watcher on
+    /// (`registerWatcher`), in order.
+    fn store(&self, _events: Vec<StoreEvent>) {}
+}
+
+/// A point where the daemon's `WatcherManager` writes the watcher store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreEvent {
+    /// Subscribed; `busy` is `processing || pendingFiles > 0`.
+    Subscribed { busy: bool },
+    /// The processor's `onActivity`: a file event was queued.
+    Activity,
+    /// `onReindex`: files were reindexed.
+    Reindex,
+    /// `onBatchSettled`, with the files still pending.
+    BatchSettled { pending: usize },
+    /// `onTerminalFailure(path)`.
+    TerminalFailure(String),
+    /// `onPathSuccess(path)`.
+    PathSuccess(String),
+    /// `catchupScan` finished a scan, complete or not, with its error count.
+    Scanned { complete: bool, errors: usize },
 }
 
 /// Prints batch lines and keeps no health: `gmaxd watch`.
@@ -284,13 +306,23 @@ impl Owner<'_> {
     }
 
     fn notices(&mut self, queue: &mut Queue) {
+        let mut events = Vec::new();
         for notice in std::mem::take(&mut queue.notices) {
             match notice {
                 Notice::Log(line) => eprintln!("{line}"),
                 Notice::PolicyChange => self.reconcile_requested = true,
-                Notice::TerminalFailure(p) => eprintln!("[{}] terminal failure {p}", self.tag),
-                _ => {}
+                Notice::TerminalFailure(p) => {
+                    eprintln!("[{}] terminal failure {p}", self.tag);
+                    events.push(StoreEvent::TerminalFailure(p));
+                }
+                Notice::PathSuccess(p) => events.push(StoreEvent::PathSuccess(p)),
+                Notice::Reindex(..) => events.push(StoreEvent::Reindex),
+                Notice::BatchSettled => events.push(StoreEvent::BatchSettled { pending: queue.progress().pending_files }),
+                Notice::Activity => events.push(StoreEvent::Activity),
             }
+        }
+        if !events.is_empty() {
+            self.observer.store(events);
         }
     }
 
@@ -487,6 +519,8 @@ impl Owner<'_> {
         };
         self.sub.recovery.finish_scan(scan, outcome);
         self.observer.catchup_finished(outcome, started_ms, now_ms());
+        let complete = outcome == ScanOutcome::Complete;
+        self.observer.store(vec![StoreEvent::Scanned { complete, errors: state.errors.len() }]);
         // The run goes on while a retry waits or a trigger asked for another
         // scan during this one (`active.dirty`).
         if !retry && !self.reconcile_requested {
@@ -611,6 +645,8 @@ pub fn run_held<P: WatchProcessor>(
     }
     owner.apply(signals, &mut queue, &*proc);
     eprintln!("[{}] subscribed, {} folders watched", owner.tag, owner.sub.watched_count());
+    let progress = queue.progress();
+    observer.store(vec![StoreEvent::Subscribed { busy: progress.processing || progress.pending_files > 0 }]);
     owner.reconcile_requested = true;
 
     let mut failed = None;

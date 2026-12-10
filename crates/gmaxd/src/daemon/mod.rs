@@ -15,6 +15,7 @@ pub mod pending;
 pub mod pressure;
 pub mod projects;
 pub mod store_slot;
+pub mod watcher_store;
 
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};

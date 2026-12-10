@@ -191,6 +191,8 @@ pub enum Notice {
     PathSuccess(String),
     Reindex(usize, u64),
     BatchSettled,
+    /// `onActivity`: a file event was queued (1 for a run of them).
+    Activity,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -444,6 +446,9 @@ impl Queue {
         self.retry_at.remove(&normalized);
         let work = PendingWork::new(options.work_kind.unwrap_or(WorkKind::Live), self.now(), options.force_reprocess);
         self.enqueue_work(&normalized, event, work, true);
+        if self.notices.last() != Some(&Notice::Activity) {
+            self.notices.push(Notice::Activity);
+        }
         self.schedule_batch(DEBOUNCE_MS);
         HandleResult::Queued
     }

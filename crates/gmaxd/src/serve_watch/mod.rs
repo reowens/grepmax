@@ -20,6 +20,7 @@
 //! text, as Node's search does while that index is missing.
 
 use crate::daemon::projects::health::ProjectHealth;
+use crate::daemon::watcher_store::{Recorder, WatcherStore};
 use crate::embed::Embedder;
 use crate::index::processor::IndexProcessor;
 use crate::index::worker::EmbedWorker;
@@ -48,6 +49,8 @@ pub struct WatchOptions {
     pub health: Arc<ProjectHealth>,
     /// The daemon's write hold for this project (`pauseAll`).
     pub hold: Arc<WriteHold>,
+    /// The watcher store this watch registers in, if the daemon keeps one.
+    pub store: Option<Arc<WatcherStore>>,
 }
 
 /// Called after each committed write, on the watcher thread.
@@ -103,7 +106,7 @@ impl Drop for Ended {
 }
 
 fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go: Receiver<OnCommit>) -> Result<()> {
-    let WatchOptions { root, store_dir, meta, generation_mark, embedder, stop, health, hold } = options;
+    let WatchOptions { root, store_dir, meta, generation_mark, embedder, stop, health, hold, store } = options;
     let _ended = Ended(hold.clone());
     let opened = (|| {
         let policy = Rc::new(ProjectFilePolicy::new(&root));
@@ -125,7 +128,12 @@ fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go
     let _ = ready.send(Ok(()));
     let Ok(on_commit) = go.recv() else { return proc.close() };
     proc.set_on_commit(on_commit);
-    let outcome = cli::run_held(&root, policy, &mut proc, &stop, health.as_ref(), Some(&hold));
+    let recorder = store.map(|store| Recorder::new(health.clone(), store));
+    let observer: &dyn cli::WatchObserver = match &recorder {
+        Some(r) => r,
+        None => health.as_ref(),
+    };
+    let outcome = cli::run_held(&root, policy, &mut proc, &stop, observer, Some(&hold));
     let closed = proc.close();
     outcome.and(closed)
 }
