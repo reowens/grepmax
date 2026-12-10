@@ -8,8 +8,9 @@
 //! is `optimize`'s pass (`commands::indexing::optimize`) with a 30 s watcher
 //! grace; it runs when the last attempt is older than its interval: 1 min,
 //! or 5 min once a completed pass left no eligible versions, and after
-//! failures 5, 10, 20, 40, then 60 min. Then the full-text refresh
-//! loop, new in gmaxd (`fts`).
+//! failures 5, 10, 20, 40, then 60 min. Then bounded deleted-row
+//! maintenance (`bounded`) and the full-text refresh loop, new in gmaxd
+//! (`fts`).
 
 use serde_json::Value;
 use std::sync::Mutex;

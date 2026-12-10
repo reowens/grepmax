@@ -92,7 +92,7 @@ pub fn due(coverage: &Value) -> Result<bool, String> {
 /// 1 tick of the loop, from the maintenance interval.
 pub fn tick(ctx: &Ctx) {
     use crate::daemon::commands::indexing::optimize;
-    if !idle_daemon(ctx) || optimize::running() {
+    if !idle_daemon(ctx) || optimize::running() || super::bounded::running() {
         return;
     }
     {

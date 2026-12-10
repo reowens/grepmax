@@ -48,7 +48,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 const USAGE: &str = "usage:
   gmaxd serve --store <dir with chunks.lance> --socket <path>
-              --models <models dir> --ort-lib <libonnxruntime.so>
+              --models <models dir> --ort-lib <libonnxruntime.so> [--bounded-helper <dir>]
               [--meta <meta.lmdb>] [--generation-mark <mark>] [--watch 1 --root <dir>]
               [--control 1] [--daemon-version <version>]
               (--control 1: own the home's daemon.lock, daemon.pid and draining marker as
@@ -263,12 +263,18 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                 daemon::commands::projects::service::pause(&server, &json!({"reason": reason}).as_object().cloned().unwrap_or_default());
             }
         }));
-        if let Some(reason) = start_paused {
+        if let Some(reason) = &start_paused {
             daemon::commands::projects::service::pause(&server, &json!({"reason": reason}).as_object().cloned().unwrap_or_default());
         }
     }
     // Startup step 7: the daemon's own entry in the watcher store.
     watchers.register_daemon()?;
+    // A bounded maintenance receipt left pending is recovered before any
+    // watcher can move the head it checks.
+    daemon::maintenance::bounded::install(daemon::maintenance::bounded::helper_dir(opt("bounded-helper"), &one(args, "ort-lib")?));
+    if start_paused.is_none() {
+        daemon::maintenance::bounded::recover_before_writers(&walk::node_path::resolve(&store_dir)).await;
+    }
     // Startup step 8, while the socket answers: the registered projects some
     // session still holds a lease on.
     let registered = daemon::pending::snapshot(&server.home);
@@ -342,7 +348,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                 daemon::pressure::heartbeat();
             }
             _ = idle.tick(), if idle_timeout.is_some_and(|t| t > 0.0) => {
-                let maintenance = write::index_check::running(&store_dir) || daemon::commands::indexing::optimize::running();
+                let maintenance = write::index_check::running(&store_dir)
+                    || daemon::commands::indexing::optimize::running()
+                    || daemon::maintenance::bounded::running();
                 let paused = daemon::commands::indexing::ops::paused_reason().is_some();
                 let timeout = idle_timeout.unwrap_or_default();
                 if let Some(line) = daemon::control::idle::check(timeout, lease::now_ms(), paused, maintenance) {
