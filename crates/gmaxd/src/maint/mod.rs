@@ -6,9 +6,9 @@
 //!   `--fts-check` plans it without writing (`--check`), `--fts-status`
 //!   reads the receipt, `--coverage` counts what the index does not cover.
 
-mod cleanup;
+pub(crate) mod cleanup;
 mod fts;
-mod host;
+pub(crate) mod host;
 
 use anyhow::{Result, anyhow, bail};
 use std::path::PathBuf;
