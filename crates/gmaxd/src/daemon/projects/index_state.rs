@@ -2,7 +2,7 @@
 //! (`src/lib/output/index-state-footer.ts`), which a search answers with.
 //!
 //! Differs from Node: gmaxd has no full index in flight (`indexProgress`),
-//! no embedding migration progress, no paused mode, no polling fallback and
+//! no embedding migration progress, no polling fallback and
 //! no terminal-failure or coverage-gap tracking, so `degraded` is false,
 //! `watcherMode` is `native` and `migration` never appears.
 
@@ -47,6 +47,17 @@ pub fn index_state(health: Option<HealthState>, watched: bool, status: Option<&s
         m.insert("queue".into(), progress_json(p)["queue"].clone());
     }
     Value::Object(m)
+}
+
+/// A paused daemon's index state: nothing indexing, pending or verifying,
+/// and no queue (`this.pausedReason == null && ...` in `indexState`).
+pub fn paused(state: &mut Value) {
+    if let Value::Object(m) = state {
+        m.insert("indexing".into(), json!(false));
+        m.insert("pendingFiles".into(), json!(0));
+        m.insert("verifying".into(), json!(false));
+        m.shift_remove("queue");
+    }
 }
 
 /// `formatIndexStateFooter(state, { agent: true })`.

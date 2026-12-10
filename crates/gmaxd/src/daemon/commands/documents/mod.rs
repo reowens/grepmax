@@ -3,9 +3,13 @@
 //! `document-contract.ts`, [`handler`] is `handleDocumentSearch`, and
 //! [`ServerDeps`] supplies the daemon's side.
 //!
-//! Differs from Node: gmaxd has no paused mode, operation coordinator or
-//! worker pool, so the query state is always `ready` and `busy` and
-//! `cancelled` never appear (a closed connection does not stop a request);
+//! Paused, both answer `host_pressure` before any other check but the
+//! contract version, as Node's `state()` does; documents never take the
+//! paused read gate.
+//!
+//! Differs from Node: gmaxd has no worker pool, so an active query state is
+//! always `ready`, and `cancelled` never appears (a closed connection does
+//! not stop a request);
 //! the configuration check compares the configured generation with the one
 //! gmaxd embeds, not the embed mode or MLX model the daemon started with.
 
@@ -14,6 +18,7 @@ pub mod handler;
 #[cfg(test)]
 mod tests;
 
+use crate::daemon::commands::indexing::ops;
 use crate::daemon::{Cmd, Reply};
 use crate::generation::registry::{get_project, get_project_raw};
 use crate::generation::{CHUNKER_VERSION, GEMMA2, State, compare_generation};
@@ -57,13 +62,13 @@ impl handler::Deps for ServerDeps<'_> {
         std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1")
     }
 
-    /// `host_pressure` under `daemonStartDeniedReason()` (the safety stop or
-    /// a startup quarantine, the inputs of `storeMutationDeniedReason`),
-    /// `store_unavailable` without the store or MetaCache, and
-    /// `embedding_mismatch` when the configured generation is not the one
-    /// gmaxd embeds.
+    /// `host_pressure` while paused or under `daemonStartDeniedReason()`
+    /// (the safety stop or a startup quarantine, the inputs of
+    /// `storeMutationDeniedReason`), `store_unavailable` without the store or
+    /// MetaCache, and `embedding_mismatch` when the configured generation is
+    /// not the one gmaxd embeds.
     fn state(&self) -> String {
-        if crate::meta::store_mutation_denied_reason().is_some() {
+        if ops::paused_reason().is_some() || crate::meta::store_mutation_denied_reason().is_some() {
             "host_pressure"
         } else if self.server.store.get().is_none() || self.server.projects.meta().is_err() {
             "store_unavailable"
@@ -76,9 +81,10 @@ impl handler::Deps for ServerDeps<'_> {
     }
 
     /// `resourceGenerationId()`: the store and MetaCache open before the
-    /// socket listens and are never replaced, so generation 1.
+    /// socket listens and are never replaced, so generation 1; a pause drops
+    /// the resources (`this.resources = null`), so none.
     fn generation(&self) -> Option<f64> {
-        Some(1.0)
+        ops::paused_reason().is_none().then_some(1.0)
     }
 
     fn embedding_state(&self, wire_root: &str) -> Result<String, Fail> {
@@ -99,8 +105,10 @@ impl handler::Deps for ServerDeps<'_> {
         self.server.projects.meta().map_err(|_| contract::fail("store_unavailable"))?.get(file).map_err(fail_of)
     }
 
+    /// `workerPool?.existingQueryState() ?? "embedding_unavailable"`: a
+    /// pause destroys the worker pool.
     fn query_state(&self) -> String {
-        "ready".into()
+        if ops::paused_reason().is_some() { "embedding_unavailable" } else { "ready" }.into()
     }
 
     fn encode(&self, query: &str) -> Result<Vec<f32>, Fail> {

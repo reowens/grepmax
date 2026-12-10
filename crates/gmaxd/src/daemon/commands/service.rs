@@ -46,7 +46,9 @@ fn ping(server: &crate::Server) -> Value {
     m.insert("version".into(), json!(*DAEMON_VERSION));
     m.insert("operationStatus".into(), json!("open"));
     m.insert("service".into(), crate::daemon::commands::projects::service::service_status());
-    m.insert("resourceGeneration".into(), json!(1));
+    // A pause drops the resources (`this.resources = null`).
+    let paused = crate::daemon::commands::indexing::ops::paused_reason().is_some();
+    m.insert("resourceGeneration".into(), if paused { Value::Null } else { json!(1) });
     m.insert("rebuildPending".into(), json!(rebuild_pending(&generation.home)));
     let migrations = generation.migrating_projects();
     if !migrations.is_empty() {
