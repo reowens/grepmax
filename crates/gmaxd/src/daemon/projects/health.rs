@@ -6,7 +6,11 @@
 //! As in Node, an unwatch clears the recovery evidence and the queue but
 //! keeps `overflowCount`, `lastReconciledAt` and `catchupMs`; `catchupMs` is
 //! set by every scan that finishes, complete or not, and never by an aborted
-//! one, and `lastReconciledAt` only by a complete one.
+//! one, and `lastReconciledAt` only by a complete one. `catchupRunning`
+//! holds from a run's first scan until the run settles, through the delay
+//! before an incomplete scan's retry, as `catchups.has(root)` does.
+//! `degraded` is `degradedRoots`: set by an incomplete scan, cleared by a
+//! complete one or an unwatch, unchanged by an aborted one.
 
 use crate::walk::watch::cli::WatchObserver;
 use crate::walk::watch::queue::Progress;
@@ -16,8 +20,10 @@ use std::sync::Mutex;
 
 #[derive(Debug, Clone, Default)]
 pub struct HealthState {
-    /// `catchups.has(root)`: a catch-up scan is running.
+    /// `catchups.has(root)`: a catch-up run is in progress.
     pub catchup_running: bool,
+    /// `degradedRoots.has(root)`: the last finished scan was incomplete.
+    pub degraded: bool,
     /// `reconciledAt`: when the last complete scan ended (ms).
     pub last_reconciled_at: Option<u64>,
     /// `catchupDurations`: the last finished scan's length (ms).
@@ -66,6 +72,7 @@ impl ProjectHealth {
     pub fn unwatched(&self) {
         let mut s = self.lock();
         s.catchup_running = false;
+        s.degraded = false;
         s.recovery = None;
         s.progress = None;
     }
@@ -133,18 +140,20 @@ impl WatchObserver for ProjectHealth {
 
     fn catchup_finished(&self, outcome: ScanOutcome, started_ms: u64, ended_ms: u64) {
         let mut s = self.lock();
-        s.catchup_running = false;
         if outcome == ScanOutcome::Aborted {
             return;
         }
         s.catchup_ms = Some(ended_ms.saturating_sub(started_ms));
+        s.degraded = outcome == ScanOutcome::Incomplete;
         if outcome == ScanOutcome::Complete {
             s.last_reconciled_at = Some(ended_ms);
         }
     }
 
     fn catchup_settled(&self) {
-        self.lock().settled_catchups += 1;
+        let mut s = self.lock();
+        s.catchup_running = false;
+        s.settled_catchups += 1;
     }
 
     fn watcher_error(&self) {
@@ -170,23 +179,29 @@ mod tests {
         assert!(h.snapshot().catchup_running);
         h.catchup_finished(ScanOutcome::Incomplete, 1_000, 1_250);
         let s = h.snapshot();
-        assert_eq!((s.catchup_running, s.catchup_ms, s.last_reconciled_at), (false, Some(250), None));
-        h.catchup_started();
+        assert_eq!((s.catchup_running, s.catchup_ms, s.last_reconciled_at, s.degraded), (true, Some(250), None, true));
         h.catchup_finished(ScanOutcome::Aborted, 2_000, 9_000);
-        assert_eq!(h.snapshot().catchup_ms, Some(250));
+        h.catchup_settled();
+        let s = h.snapshot();
+        assert_eq!((s.catchup_running, s.catchup_ms, s.degraded), (false, Some(250), true));
+        h.catchup_started();
         h.catchup_finished(ScanOutcome::Complete, 3_000, 3_100);
+        assert!(!h.snapshot().degraded);
+        h.catchup_finished(ScanOutcome::Incomplete, 3_200, 3_300);
         h.watcher_error();
         h.watcher_error();
         h.publish(crate::walk::watch::recovery::WatcherRecoveryTracker::default().snapshot(), Progress::default());
         let j = h.to_json();
         assert_eq!(j["lastReconciledAt"], json!(3_100));
         assert_eq!(j["catchupMs"], json!(100));
+        assert!(h.snapshot().degraded);
         assert_eq!(j["overflowCount"], json!(2));
         assert_eq!(j["progress"]["queue"]["oldestLiveEditAgeMs"], Value::Null);
         assert!(j.get("watcherRecovery").is_some());
         h.unwatched();
         let j = h.to_json();
         assert!(j.get("watcherRecovery").is_none() && j.get("progress").is_none());
+        assert!(!h.snapshot().degraded);
         assert_eq!(j["overflowCount"], json!(2));
         assert_eq!(j["lastReconciledAt"], json!(3_100));
     }

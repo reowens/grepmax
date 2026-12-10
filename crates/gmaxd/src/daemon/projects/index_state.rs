@@ -3,8 +3,9 @@
 //!
 //! Differs from Node: gmaxd has no full index in flight (`indexProgress`),
 //! no embedding migration progress, no polling fallback and
-//! no terminal-failure or coverage-gap tracking, so `degraded` is false,
-//! `watcherMode` is `native` and `migration` never appears.
+//! no terminal-failure or coverage-gap tracking, so `degraded` is only an
+//! incomplete catch-up scan's (`degradedRoots`), `watcherMode` is `native`
+//! and `migration` never appears.
 
 use super::health::{HealthState, progress_json};
 use crate::walk::watch::queue::Progress;
@@ -30,7 +31,7 @@ pub fn index_state(health: Option<HealthState>, watched: bool, status: Option<&s
     m.insert("verifying".into(), json!(verifying));
     // `failedFiles` keeps its first place when the spread sets it again.
     m.insert("failedFiles".into(), json!(progress.as_ref().map_or(0, |p| p.failed_files)));
-    m.insert("degraded".into(), json!(false));
+    m.insert("degraded".into(), json!(health.degraded));
     m.insert("watcherMode".into(), json!("native"));
     m.insert("catchupRunning".into(), json!(health.catchup_running));
     if let Some(t) = health.last_reconciled_at {
@@ -134,6 +135,7 @@ mod tests {
     fn a_watched_root_carries_its_health_and_queue_in_node_order() {
         let health = HealthState {
             catchup_running: false,
+            degraded: false,
             last_reconciled_at: Some(5),
             catchup_ms: Some(7),
             overflow_count: 1,
