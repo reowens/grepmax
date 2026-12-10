@@ -10,11 +10,15 @@
 //! Node runs a batch as a promise while events keep arriving; here a batch
 //! runs to its end inside [`Queue::run_batch`], which calls `drain` after each
 //! file and before the end-of-batch rechecks, the points where Node's event
-//! loop would have delivered them. Files run 1 at a time. The pause, the
-//! watchdog and the maintenance grace live in a shared [`BatchControl`], so a
-//! pause from another thread and a long step checking between chunks see the
-//! same abort reason. Each file's step runs under `catch_unwind`: a panic
-//! fails that file as a throw from Node's `processOne` does. A remote
+//! loop would have delivered them. A processor whose [`FileProcessor::begin`]
+//! hands back a worker step runs up to the batch's concurrency of files at
+//! once, each step on a thread of its own, and the files settle in the order
+//! they finish, as Node's tasks do; otherwise files run 1 at a time. The
+//! pause, the watchdog and the maintenance grace live in a shared
+//! [`BatchControl`], so a pause from another thread and a long step checking
+//! between chunks see the same abort reason. Each file's step runs under
+//! `catch_unwind`: a panic fails that file as a throw from Node's
+//! `processOne` does. A remote
 //! background-embedding route starts no batch (gmaxd has no remote worker).
 
 use super::super::node_path::{basename, dirname};
@@ -149,7 +153,29 @@ pub enum WriteError {
     Other(String),
 }
 
-pub trait FileProcessor {
+/// What a file's step does once its worker step is back, on the batch's
+/// thread.
+pub type Then<P> = Box<dyn FnOnce(&mut P, &BatchControl) -> FileOutcome<<P as FileProcessor>::Meta> + Send>;
+
+/// A file's worker step, run on a thread of its own.
+pub type Work<P> = Box<dyn FnOnce(&BatchControl) -> Then<P> + Send>;
+
+/// [`FileProcessor::begin`]: the file's outcome, or its worker step.
+pub enum Begun<P: FileProcessor> {
+    Done(FileOutcome<P::Meta>),
+    Work(Work<P>),
+}
+
+/// The worker step under `catch_unwind`: a panic fails the file.
+fn run_work<P: FileProcessor>(work: Work<P>, control: &BatchControl) -> Then<P> {
+    catch_unwind(AssertUnwindSafe(|| work(control))).unwrap_or_else(|panic| {
+        let message = panic_message(panic.as_ref());
+        Box::new(move |_: &mut P, _: &BatchControl| FileOutcome::Failed(message))
+    })
+}
+
+/// `'static` so a worker step can go to another thread.
+pub trait FileProcessor: 'static {
     type Meta: Clone;
     /// `metaCache.get(path)` is set.
     fn meta_has(&self, path: &str) -> bool;
@@ -171,6 +197,15 @@ pub trait FileProcessor {
     ) -> FileOutcome<Self::Meta> {
         let _ = control;
         self.process_one(path, event, force_reprocess, disk_critical)
+    }
+    /// `processOne` split at `pool.processFile`: [`Begun::Work`] is the
+    /// worker step, which the queue may run on another thread. By default
+    /// the whole step runs here.
+    fn begin(&mut self, path: &str, event: FileEvent, force_reprocess: bool, disk_critical: bool, control: &BatchControl) -> Begun<Self>
+    where
+        Self: Sized,
+    {
+        Begun::Done(self.process_one_controlled(path, event, force_reprocess, disk_critical, control))
     }
     fn recheck(&mut self, path: &str) -> Recheck;
     /// `writeRows` with these deletes, then the meta puts and deletes.
@@ -278,6 +313,8 @@ pub struct Queue {
     policy_changed_during_batch: bool,
     recent_batches: VecDeque<(usize, usize)>,
     concurrency: usize,
+    /// `pool.backgroundIndexingAllowance()`.
+    background_allowance: usize,
     pub notices: Vec<Notice>,
 }
 
@@ -323,6 +360,7 @@ impl Queue {
             policy_changed_during_batch: false,
             recent_batches: VecDeque::new(),
             concurrency: concurrency.max(1),
+            background_allowance: 1,
             notices: Vec::new(),
         }
     }
@@ -351,6 +389,12 @@ impl Queue {
     }
 
     /// Replaces the background-embedding route check (tests).
+    /// Files a background batch runs at once before its size cap, the
+    /// pool's `backgroundIndexingAllowance()` (1 until set).
+    pub fn set_background_allowance(&mut self, files: usize) {
+        self.background_allowance = files.max(1);
+    }
+
     pub fn set_route_check(&mut self, check: Box<dyn Fn() -> Option<String>>) {
         self.route_check = check;
     }
@@ -691,12 +735,13 @@ impl Queue {
         self.log(format!("Processing {} changed files: {}", batch.len(), names.join(", ")));
         // The line prints before the processor's own lines for the batch.
         drain(self, proc);
-        let concurrency = if kind == WorkKind::Live { self.concurrency } else { self.concurrency.min(1) }
+        let concurrency = if kind == WorkKind::Live { self.concurrency } else { self.concurrency.min(self.background_allowance) }
             .min(batch.len().div_ceil(FILES_PER_BATCH_SLOT).max(1));
 
         let start = self.now();
         let mut st = BatchRun::<P::Meta>::new(start);
-        let result = self.run_files(proc, drain, &mut batch, &batch_work, &batch_force, kind, fair_background, disk_critical, &mut st);
+        let result =
+            self.run_files(proc, drain, &mut batch, &batch_work, &batch_force, kind, fair_background, disk_critical, concurrency, &mut st);
         self.control.end_batch();
         let mut backoff_override: u64 = 0;
         match result {
@@ -774,6 +819,7 @@ impl Queue {
         kind: WorkKind,
         fair_background: bool,
         disk_critical: bool,
+        concurrency: usize,
         st: &mut BatchRun<P::Meta>,
     ) -> Result<(), WriteError> {
         let total = batch.len();
@@ -781,25 +827,53 @@ impl Queue {
         let mut stop_dispatch: Option<&'static str> = None;
         let mut write_error: Option<WriteError> = None;
         let mut backend_unavailable = false;
-        let snapshot: Vec<(String, FileEvent)> = batch.iter().map(|(p, e)| (p.clone(), *e)).collect();
-        for (abs_path, event) in snapshot {
-            let aborted = self.observe_abort();
-            let pause = self.control.pause_reason();
-            if aborted.is_some() || pause.is_some() || stop_dispatch.is_some() {
-                // The abort reason wins over the pause reason.
-                let reason = match aborted {
-                    Some(r) => r.requeue_reason(),
-                    None => pause.map(|p| p.name()).or(stop_dispatch).unwrap_or_default(),
-                };
-                dispatch_yield = Some(reason.to_string());
-                break;
-            }
-            if kind != WorkKind::Live && st.settled > 0 && !fair_background && self.has_ready_live_work() {
-                dispatch_yield = Some("live-edit-yield".into());
-                break;
-            }
-            let force = batch_force.contains_key(&abs_path);
-            let outcome = self.compute(proc, &abs_path, event, force, disk_critical);
+        let mut queued = batch.iter().map(|(p, e)| (p.clone(), *e)).collect::<Vec<_>>().into_iter().peekable();
+        let control = self.control.clone();
+        let (back_tx, back) = std::sync::mpsc::channel::<(String, Then<P>)>();
+        let mut in_flight = 0usize;
+        'files: loop {
+            // The next file to settle: a worker step already back, else the
+            // next file dispatched that settles at once, else, with the
+            // window full or nothing left to dispatch, the next step back.
+            let (abs_path, outcome) = 'next: {
+                if let Ok((path, then)) = back.try_recv() {
+                    in_flight -= 1;
+                    let outcome = self.finish(proc, then);
+                    break 'next (path, outcome);
+                }
+                while dispatch_yield.is_none() && in_flight < concurrency && queued.peek().is_some() {
+                    dispatch_yield = self.dispatch_stop(stop_dispatch, kind, st.settled, fair_background);
+                    if dispatch_yield.is_some() {
+                        break;
+                    }
+                    let Some((abs_path, event)) = queued.next() else { break };
+                    let force = batch_force.contains_key(&abs_path);
+                    match self.begin(proc, &abs_path, event, force, disk_critical) {
+                        Begun::Done(outcome) => break 'next (abs_path, outcome),
+                        Begun::Work(work) if concurrency == 1 => {
+                            let then = run_work(work, &control);
+                            let outcome = self.finish(proc, then);
+                            break 'next (abs_path, outcome);
+                        }
+                        Begun::Work(work) => {
+                            let (tx, control) = (back_tx.clone(), control.clone());
+                            std::thread::spawn(move || {
+                                let then = run_work(work, &control);
+                                let _ = tx.send((abs_path, then));
+                            });
+                            in_flight += 1;
+                        }
+                    }
+                }
+                if in_flight == 0 {
+                    break 'files;
+                }
+                let (path, then) = back.recv().expect("a worker step's thread always answers");
+                in_flight -= 1;
+                let outcome = self.finish(proc, then);
+                (path, outcome)
+            };
+            let outcome = self.caught(&abs_path, outcome);
             match &outcome {
                 FileOutcome::PureDelete => st.act(&abs_path, "delete"),
                 FileOutcome::Unchanged | FileOutcome::Updated { reindexed: false, .. } => st.act(&abs_path, "skip"),
@@ -989,22 +1063,45 @@ impl Queue {
         Ok(())
     }
 
-    /// One file's step under `catch_unwind`, and the `catch` of `processOne`:
-    /// a failure while the batch is aborted is deferred with the cancellation
-    /// reason, any other is logged and retried.
-    fn compute<P: FileProcessor>(
-        &mut self,
-        proc: &mut P,
-        abs_path: &str,
-        event: FileEvent,
-        force: bool,
-        disk_critical: bool,
-    ) -> FileOutcome<P::Meta> {
+    /// Why dispatch stops before the next file, if it does: the abort, the
+    /// pause, a file's stop, or background work yielding to a waiting live
+    /// edit once a file has settled.
+    fn dispatch_stop(&mut self, stop_dispatch: Option<&'static str>, kind: WorkKind, settled: usize, fair_background: bool) -> Option<String> {
+        let aborted = self.observe_abort();
+        let pause = self.control.pause_reason();
+        if aborted.is_some() || pause.is_some() || stop_dispatch.is_some() {
+            // The abort reason wins over the pause reason.
+            let reason = match aborted {
+                Some(r) => r.requeue_reason(),
+                None => pause.map(|p| p.name()).or(stop_dispatch).unwrap_or_default(),
+            };
+            return Some(reason.to_string());
+        }
+        if kind != WorkKind::Live && settled > 0 && !fair_background && self.has_ready_live_work() {
+            return Some("live-edit-yield".into());
+        }
+        None
+    }
+
+    /// The file's step up to its worker step, under `catch_unwind`.
+    fn begin<P: FileProcessor>(&mut self, proc: &mut P, abs_path: &str, event: FileEvent, force: bool, disk_critical: bool) -> Begun<P> {
         let control = self.control.clone();
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            proc.process_one_controlled(abs_path, event, force, disk_critical, &control)
-        }))
-        .unwrap_or_else(|panic| FileOutcome::Failed(panic_message(panic.as_ref())));
+        catch_unwind(AssertUnwindSafe(|| proc.begin(abs_path, event, force, disk_critical, &control)))
+            .unwrap_or_else(|panic| Begun::Done(FileOutcome::Failed(panic_message(panic.as_ref()))))
+    }
+
+    /// The rest of the file's step once its worker step is back, under
+    /// `catch_unwind`.
+    fn finish<P: FileProcessor>(&mut self, proc: &mut P, then: Then<P>) -> FileOutcome<P::Meta> {
+        let control = self.control.clone();
+        catch_unwind(AssertUnwindSafe(|| then(proc, &control)))
+            .unwrap_or_else(|panic| FileOutcome::Failed(panic_message(panic.as_ref())))
+    }
+
+    /// The `catch` of `processOne`: a failure while the batch is aborted is
+    /// deferred with the cancellation reason, any other is logged and
+    /// retried.
+    fn caught<M>(&mut self, abs_path: &str, outcome: FileOutcome<M>) -> FileOutcome<M> {
         let aborted = self.observe_abort();
         match outcome {
             FileOutcome::Failed(message) => match aborted {
@@ -1421,5 +1518,85 @@ mod tests {
         p.panic_on = None;
         let r = run_due(&mut q, &mut p);
         assert_eq!(actions(&r), [("b.ts", "index", None)], "retried after its backoff");
+    }
+    /// Worker steps that each hold their place 40 ms on a thread of their
+    /// own, counting how many run at once; `panic_on` panics in its step.
+    struct Fanned {
+        running: Arc<std::sync::atomic::AtomicUsize>,
+        peak: Arc<std::sync::atomic::AtomicUsize>,
+        panic_on: Option<&'static str>,
+    }
+
+    impl FileProcessor for Fanned {
+        type Meta = ();
+        fn meta_has(&self, _: &str) -> bool {
+            false
+        }
+        fn process_one(&mut self, _: &str, _: FileEvent, _: bool, _: bool) -> FileOutcome<()> {
+            unreachable!("the queue calls begin")
+        }
+        fn begin(&mut self, path: &str, _: FileEvent, _: bool, _: bool, _: &BatchControl) -> Begun<Self> {
+            use std::sync::atomic::Ordering::SeqCst;
+            let (running, peak, panics) = (self.running.clone(), self.peak.clone(), self.panic_on == Some(basename(path)));
+            Begun::Work(Box::new(move |_: &BatchControl| {
+                let now = running.fetch_add(1, SeqCst) + 1;
+                peak.fetch_max(now, SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                running.fetch_sub(1, SeqCst);
+                if panics {
+                    panic!("injected panic in a worker step");
+                }
+                Box::new(|_: &mut Fanned, _: &BatchControl| FileOutcome::Updated { meta: (), replace: true, reindexed: true })
+            }))
+        }
+        fn recheck(&mut self, _: &str) -> Recheck {
+            Recheck::Gone
+        }
+        fn write(&mut self, _: &[String], _: &[(String, (), bool)], _: &[String]) -> Result<(), WriteError> {
+            Ok(())
+        }
+    }
+
+    /// `files` queued as `kind` on a queue of `concurrency` with a
+    /// background allowance of `allowance`, run as 1 batch: its report and
+    /// the most worker steps that ran at once.
+    fn fanned(concurrency: usize, allowance: usize, kind: WorkKind, files: usize, panic_on: Option<&'static str>) -> (BatchReport, usize) {
+        let dir = std::env::temp_dir().join(format!("gmaxd-queue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Rc::new(Cell::new(1_000_000u64));
+        let c = clock.clone();
+        let mut q = Queue::new(Rc::new(ProjectFilePolicy::new(&dir.to_string_lossy())), Rc::new(move || c.get()), concurrency);
+        q.set_route_check(Box::new(|| None));
+        q.set_background_allowance(allowance);
+        let options = EventOptions { work_kind: Some(kind), force_reprocess: true, ..Default::default() };
+        for i in 0..files {
+            q.handle_file_event(FileEvent::Change, &format!("{}/f{i:02}.ts", q.policy.project_root), options, &|_| false);
+        }
+        clock.set(q.due().unwrap());
+        let peak = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut p = Fanned { running: Arc::default(), peak: peak.clone(), panic_on };
+        let report = q.fire(&mut p, &mut |_, _| {}).unwrap();
+        (report, peak.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_batch_runs_node_s_files_at_once() {
+        // Live: `concurrency`, capped at 1 file per 4 in the batch.
+        let (r, peak) = fanned(3, 1, WorkKind::Live, 9, None);
+        assert_eq!((r.concurrency, peak, r.settled, r.reindexed), (3, 3, 9, 9));
+        assert!(r.results.iter().all(|f| f.action == "index"), "{:?}", r.results);
+        let (r, peak) = fanned(3, 1, WorkKind::Live, 4, None);
+        assert_eq!((r.concurrency, peak), (1, 1));
+        // Background: also capped at the pool's allowance.
+        let (r, peak) = fanned(3, 2, WorkKind::Catchup, 9, None);
+        assert_eq!((r.concurrency, peak, r.settled), (2, 2, 9));
+    }
+
+    #[test]
+    fn a_panic_in_a_worker_step_on_its_own_thread_fails_only_its_file() {
+        let (r, _) = fanned(3, 1, WorkKind::Live, 9, Some("f04.ts"));
+        let failed: Vec<_> = r.results.iter().filter(|f| f.action != "index").map(|f| (basename(&f.path), f.reason.as_deref())).collect();
+        assert_eq!(failed, [("f04.ts", Some("file-retry"))]);
+        assert_eq!(r.settled, 9);
     }
 }

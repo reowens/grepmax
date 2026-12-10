@@ -66,6 +66,16 @@ impl Limits {
             scale_up_wait: scale_up_wait(std::env::var("GMAX_WORKER_SCALE_UP_WAIT_MS").ok().as_deref()),
         }
     }
+
+    /// A watcher batch's files at once before its size cap: live,
+    /// `DEFAULT_BATCH_CONCURRENCY` (`max(1, WORKER_THREADS - 1)`), and
+    /// background, that capped at `backgroundIndexingAllowance()`. Node
+    /// compares the tasks in flight with the cap, so a fraction admits its
+    /// ceiling.
+    pub fn batch_concurrency(&self) -> (usize, usize) {
+        let live = self.window.saturating_sub(1).max(1);
+        (live, live.min(self.gate.ceil() as usize).max(1))
+    }
 }
 
 /// `SCALE_UP_WAIT_MS`: the env value as `Number.parseInt` reads it when it is
@@ -338,6 +348,10 @@ impl Worker for PoolWorker {
             Err(e) => return Err(WorkerError::Failed(format!("{e:#}"))),
         };
         EmbedWorker { embedder: set.item.clone() }.process_file_until(abs_path, project_root, reusable_keys, stop)
+    }
+
+    fn shared(&self) -> Option<Arc<dyn Worker + Send + Sync>> {
+        Some(Arc::new(PoolWorker { pool: self.pool.clone(), embedder: self.embedder.clone() }))
     }
 }
 
