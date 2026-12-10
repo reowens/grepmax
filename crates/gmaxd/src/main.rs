@@ -155,7 +155,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     } else {
         None
     };
-    let store = match slot.open().await {
+    let opened = match daemon::commands::projects::startup::prepare(&home, &store_dir).await {
+        Ok(()) => slot.open().await,
+        Err(e) => Err(e),
+    };
+    let store = match opened {
         Ok(s) => s,
         Err(e) => {
             let p = projects.clone();
