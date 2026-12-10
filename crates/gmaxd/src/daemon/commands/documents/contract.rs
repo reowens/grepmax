@@ -61,9 +61,9 @@ pub fn inside(parent: &str, child: &str) -> bool {
     rel.is_empty() || (!rel.starts_with("../") && rel != ".." && !rel.starts_with('/'))
 }
 
-/// `fs.realpathSync`.
+/// `fs.realpathSync`, which reads `""` as the working directory.
 pub fn realpath(p: &str) -> std::io::Result<String> {
-    Ok(std::fs::canonicalize(p)?.to_string_lossy().into_owned())
+    Ok(std::fs::canonicalize(if p.is_empty() { "." } else { p })?.to_string_lossy().into_owned())
 }
 
 fn missing(e: &std::io::Error) -> bool {

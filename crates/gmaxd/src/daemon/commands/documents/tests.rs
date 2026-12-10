@@ -144,6 +144,7 @@ fn a_state_no_one_names_is_search_unavailable() {
 
 #[test]
 fn trim_and_length_are_javascript_s() {
+    assert_eq!(contract::realpath("").ok(), contract::realpath(".").ok());
     assert!(js_blank(" \u{FEFF}\t\u{3000}"));
     assert!(!js_blank("\u{85}"));
     assert_eq!(js_len("a\u{1F600}"), 3);
