@@ -175,6 +175,7 @@ impl Projects {
     pub fn index_state(&self, root: &str, status: Option<&str>) -> Value {
         let health = self.health_handle(root).map(|h| h.snapshot());
         let mut state = index_state::index_state(health, self.is_watched(root), status);
+        index_state::with_migration(&mut state, crate::daemon::migration::snapshot(root));
         if self.paused.load(Ordering::SeqCst) {
             index_state::paused(&mut state);
         }

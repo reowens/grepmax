@@ -183,6 +183,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         },
         on_commit,
     ));
+    daemon::migration::install(daemon::migration::for_daemon(projects.clone()));
     walk::watch::cli::install_stop_handler();
     // The daemon owns the store (`markIndexOwner`), and its maintenance loop
     // starts by checking the path and id indexes.
@@ -368,6 +369,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     daemon::commands::llm::shutdown().await;
     let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
+    daemon::migration::close();
     // Each root left the watcher store as its watcher stopped; then the daemon's own entry.
     if owns {
         watchers.unregister_daemon();

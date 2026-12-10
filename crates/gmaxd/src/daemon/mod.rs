@@ -11,6 +11,7 @@
 pub mod commands;
 pub mod control;
 pub mod eligibility;
+pub mod migration;
 pub mod paused;
 pub mod pending;
 pub mod pressure;

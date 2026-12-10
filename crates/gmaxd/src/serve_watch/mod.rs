@@ -132,7 +132,8 @@ fn watch_thread(options: WatchOptions, ready: SyncSender<Result<(), String>>, go
         Some(r) => r,
         None => health.as_ref(),
     };
-    let outcome = cli::run_held(&root, policy, &mut proc, &stop, observer, Some(&hold));
+    let observer = crate::daemon::migration::observer::Observer::new(&root, observer);
+    let outcome = cli::run_held(&root, policy, &mut proc, &stop, &observer, Some(&hold));
     let closed = proc.close();
     outcome.and(closed)
 }
