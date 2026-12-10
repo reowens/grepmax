@@ -6,9 +6,11 @@
 
 pub mod add;
 pub mod host;
+pub mod remove;
 pub mod routes;
 pub mod service;
 pub mod startup;
+pub mod watch;
 
 use crate::daemon::{Cmd, Reply};
 use futures::future::BoxFuture;
