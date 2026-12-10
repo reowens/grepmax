@@ -1,0 +1,131 @@
+# The gmaxd cutover on the P3
+
+The flip that makes `gmaxd` serve the live socket in place of Node's daemon, and its rollback. The switch is `config.json`'s `"gmaxd"` key (gmax `a43cf3a9`, `src/lib/utils/rust-daemon.ts`): the foreground `watch --daemon` that `gmax.service`'s `ExecStart` runs reads it and replaces itself with `gmaxd serve --control 1` through `process.execve`, so the PID, cgroup, CPU quota, environment, socket, store and MetaCache stay the unit's. No unit drop-in is needed. Nothing here has been run against the live service; every step was rehearsed on a scratch home (`~/.local/state/gmax-handover/r6-3q/rehearse.sh`).
+
+Run every command as the unit's user, in a shell whose `HOME` is that user's home. `G` is the gmax checkout and `ROOT` the largest registered project, the one searches are timed on:
+
+```bash
+G=<path to the gmax checkout>
+ROOT=<a registered project root>
+```
+
+## 1. Install the binary
+
+Build the release binary at the commit being cut over and install it at a path no build overwrites. Nothing reads it until the key is set:
+
+```bash
+cd $G/crates/gmaxd && cargo build --release
+B=~/.local/lib/gmaxd/gmaxd-$(git -C $G rev-parse --short HEAD)
+install -D -m 0755 $G/crates/gmaxd/target/release/gmaxd $B   # or $CARGO_TARGET_DIR/release/gmaxd
+```
+
+## 2. Before the flip: 3 checks, all must pass
+
+1. **Node's sep256 migration has finished.** `gmaxd` has no port of `src/lib/daemon/embedding-migration.ts`: it never stamps a migrated project, so a project still migrating at the flip stays migrating. Read the live registry with the installed binary (it only reads `config.json` and `projects.json`):
+
+   ```bash
+   $B generation --home ~/.gmax | python3 -m json.tool
+   ```
+
+   Every entry under `projects` must show `"state": "current"` and `"built"` equal to `configured.fingerprint`, which is the sep256 fingerprint (`configured.onnxProfile` is `dense=model_quantized.onnx;sep256;colbert=1-per-call`, `mark` ends `/chunker-7`). On 2026-12-09 a copy of the live registry read `"state": "migrating"` for all 4 entries, built `8e2958f0...`, target `3d8b95d9.../chunker-7` (`~/.local/state/gmax-handover/r6-3q/generation-livecopy.json`). While any entry reads `migrating`, stop here.
+
+2. **The installed grepmax has the switch.** The unit runs the installed package (`ExecStart=/usr/local/bin/node ~/.local/lib/node_modules/grepmax/dist/bin.js watch --daemon`). 0.26.126 predates `a43cf3a9` and ignores the key, so the flip needs a grepmax release that contains it, installed by the release rules in `$G/AGENTS.md`:
+
+   ```bash
+   test -f ~/.local/lib/node_modules/grepmax/dist/lib/utils/rust-daemon.js && echo switch-present
+   /usr/local/bin/node --version   # process.execve needs Node 23.11 or later
+   ```
+
+3. **A Node baseline exists.** Run `measure.sh` for 24 h on Node before the flip (section 5 has the command; use `--out ~/.local/state/gmax-cutover/node-24h.jsonl`), so the gmaxd figures have Node's beside them.
+
+## 3. The flip
+
+1. Set the key to the installed binary's absolute path, keeping every other key:
+
+   ```bash
+   python3 - "$B" <<'EOF'
+   import json, os, sys
+   p = os.path.expanduser("~/.gmax/config.json")
+   c = json.load(open(p)); c["gmaxd"] = os.path.abspath(os.path.expanduser(sys.argv[1]))
+   open(p, "w").write(json.dumps(c, indent=2) + "\n")
+   EOF
+   ```
+
+2. Restart the unit. Node's daemon drains and exits; the restart runs `watch --daemon`, which execs `gmaxd`:
+
+   ```bash
+   systemctl --user restart gmax.service
+   ```
+
+## 4. Right after the restart
+
+1. **The unit is up and stays up.** With `Restart=on-failure` and `RestartSec=1s`, a refused start restarts about every 2 s until systemd's start limit (5 starts in 10 s by default) leaves the unit `failed`; under a transient unit with these properties a missing binary showed `SubState=auto-restart NRestarts=3 ExecMainStatus=2` after 8 s:
+
+   ```bash
+   systemctl --user status gmax.service --no-pager
+   sleep 10; systemctl --user show gmax.service -p NRestarts -p MainPID -p ActiveState
+   journalctl --user -u gmax.service -n 40 --no-pager
+   ```
+
+   `ActiveState=active` and `NRestarts` unchanged after 10 s. A line `gmax: config.json sets gmaxd to ...; no daemon was started` means the switch refused (exit 2): a path that is not absolute or not executable, no ONNX Runtime, or a Node without `process.execve`. Roll back (section 6).
+
+2. **gmaxd is the daemon:**
+
+   ```bash
+   P=$(systemctl --user show gmax.service -p MainPID --value)
+   readlink /proc/$P/exe          # ~/.local/lib/gmaxd/gmaxd-<commit>
+   cat ~/.gmax/daemon.pid         # the same pid
+   stat -c %a ~/.gmax/daemon.sock # 600
+   ls ~/.gmax | grep ^daemon      # daemon.lock daemon.lock.lock daemon.pid daemon.sock
+   ```
+
+3. **Clients answer through it:**
+
+   ```bash
+   cd $ROOT
+   gmax status
+   gmax search "where does the daemon take its lock and write its pid" --agent
+   ```
+
+   `ping`'s version is the installed CLI's (`--daemon-version`), so the CLI does not restart it on a version check.
+
+4. **Nothing is re-embedded at startup:** `journalctl --user -u gmax.service --since "-5 min" | grep -E 'Embedded |Embed: [1-9]'` prints nothing beyond files edited since the restart.
+
+## 5. The 24 h measurement
+
+`measure.sh` only reads `/proc`, the unit's cgroup and sends 1 search to the socket every 5 minutes; it cannot start a daemon. Run it the same way on each side:
+
+```bash
+mkdir -p ~/.local/state/gmax-cutover
+systemd-run --user --unit gmax-measure -p Nice=10 \
+  $G/crates/gmaxd/check/cutover/measure.sh --unit gmax.service \
+  --socket ~/.gmax/daemon.sock --root $ROOT \
+  --minutes 1440 --out ~/.local/state/gmax-cutover/gmaxd-24h.jsonl
+```
+
+Each line has `impl` (`node` or `gmaxd`), `rssKb`, `cpuSeconds`, the cgroup's `memoryCurrent`, `cgroupRssKb`, `cpuUsageUsec`, and every 5 minutes a `probe` with `latencyMs`. A sample with `impl` other than the side being measured means the unit restarted onto the other side: stop and read the journal.
+
+## 6. Rollback
+
+Remove the key and restart; Node's daemon starts as before on the same store, socket and MetaCache:
+
+```bash
+python3 - <<'EOF'
+import json, os
+p = os.path.expanduser("~/.gmax/config.json")
+c = json.load(open(p)); c.pop("gmaxd", None)
+open(p, "w").write(json.dumps(c, indent=2) + "\n")
+EOF
+systemctl --user restart gmax.service
+systemctl --user status gmax.service --no-pager
+readlink /proc/$(systemctl --user show gmax.service -p MainPID --value)/exe   # node
+```
+
+The rehearsal (`~/.local/state/gmax-handover/r6-3q/rehearse.sh`, `unit.sh`) flipped Node to gmaxd to Node on 1 scratch home, by hand-started daemons and under a transient unit with this unit's properties: `status`, 2 searches, MCP `semantic_search` and `project-stats` answered byte for byte the same on each side, Node's MetaCache entries were unchanged, nothing was re-embedded at either start, and `systemctl stop` left only `daemon.lock`.
+
+## What gmaxd does not do yet
+
+- No in-place embedding migration (check 1 above).
+- No idle shutdown (`GMAX_DAEMON_IDLE_TIMEOUT_MS`; the unit sets 0) and no log rotation (the unit logs to the journal).
+- No proper-lockfile `onCompromised` handling.
+- A client running a grepmax older than the switch restarts the daemon into Node on a version mismatch; under the unit the CLI only prints the restart command, so this does not apply on the P3.
