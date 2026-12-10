@@ -29,18 +29,32 @@ pub fn with_lock<T>(root: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Resul
     if !acquire(&lock, STALE_MS)? {
         return Ok(None);
     }
-    struct Release(PathBuf);
-    impl Drop for Release {
-        fn drop(&mut self) {
-            if let Err(e) = std::fs::remove_dir(&self.0) {
-                if e.kind() != io::ErrorKind::NotFound {
-                    eprintln!("[store-lease] could not remove {}: {e}", self.0.display());
-                }
-            }
-        }
+    let _release = Release(lock);
+    f().map(Some)
+}
+
+/// `lockSync(file, { stale: 10_000 })` with proper-lockfile's default
+/// `realpath: true`: the lock is `<realpath of file>.lock`, so `file` must
+/// exist. `Ok(None)` is ELOCKED.
+pub fn with_file_lock<T>(file: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<Option<T>> {
+    let lock = lock_path(&std::fs::canonicalize(file)?);
+    if !acquire(&lock, STALE_MS)? {
+        return Ok(None);
     }
     let _release = Release(lock);
     f().map(Some)
+}
+
+struct Release(PathBuf);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir(&self.0) {
+            if e.kind() != io::ErrorKind::NotFound {
+                eprintln!("[store-lease] could not remove {}: {e}", self.0.display());
+            }
+        }
+    }
 }
 
 fn acquire(lock: &Path, stale: i64) -> io::Result<bool> {
