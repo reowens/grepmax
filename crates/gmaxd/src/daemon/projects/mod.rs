@@ -15,6 +15,7 @@
 //! ready or joined, so an async caller runs them on a blocking thread.
 
 pub mod health;
+pub mod index_state;
 pub mod leases;
 
 use crate::embed::Embedder;
@@ -133,6 +134,12 @@ impl Projects {
     /// The root's health, if it was ever watched in this daemon.
     pub fn health(&self, root: &str) -> Option<Value> {
         self.health.lock().unwrap_or_else(|e| e.into_inner()).get(root).map(|h| h.to_json())
+    }
+
+    /// `Daemon.indexState(root)` for a root whose registry status is `status`.
+    pub fn index_state(&self, root: &str, status: Option<&str>) -> Value {
+        let health = self.health_handle(root).map(|h| h.snapshot());
+        index_state::index_state(health, self.is_watched(root), status)
     }
 
     /// The root's shared health handle, if it was ever watched.

@@ -84,7 +84,7 @@ impl Decoded {
 /// into `pathPrefix`.
 fn decode_scope(ctx: &Ctx<'_>, payload: &Row) -> Result<Decoded, VerbError> {
     let project_root = paths::resolve(&require_string(payload, "projectRoot")?, "");
-    if !ctx.roots.iter().any(|r| *r == project_root) {
+    if !ctx.readable(&project_root)? {
         return Err(VerbError::new("project not registered"));
     }
     let in_prefixes = require_prefixes(&project_root, payload.get("inPrefixes"), "inPrefixes")?;

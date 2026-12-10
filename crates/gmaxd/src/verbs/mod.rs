@@ -64,8 +64,17 @@ pub type VerbResult = std::result::Result<Value, VerbError>;
 
 pub struct Ctx<'a> {
     pub store: &'a Store,
-    /// The projects this daemon serves (`listProjects()` minus `error`).
-    pub roots: &'a [String],
+    /// The gmax home whose registry names the projects this daemon serves,
+    /// read on each check (`listProjects()` minus `error`).
+    pub home: &'a std::path::Path,
+}
+
+impl Ctx<'_> {
+    /// Whether `root` is a registered project whose status is not `error`.
+    pub fn readable(&self, root: &str) -> Result<bool, VerbError> {
+        let entries = crate::generation::registry::load_registry(self.home)?;
+        Ok(crate::daemon::eligibility::readable(&entries).contains(&root))
+    }
 }
 
 pub const VERB_NAMES: [&str; 17] = [
@@ -111,7 +120,7 @@ pub fn assert_readable_project(ctx: &Ctx<'_>, v: Option<&Value>) -> Result<Strin
         Some(Value::String(s)) if !s.is_empty() => s.clone(),
         _ => return Err(VerbError::new("missing projectRoot")),
     };
-    if !ctx.roots.iter().any(|r| *r == root) {
+    if !ctx.readable(&root)? {
         return Err(VerbError::hint("project not registered", format!("run: gmax add {root}")));
     }
     Ok(root)
