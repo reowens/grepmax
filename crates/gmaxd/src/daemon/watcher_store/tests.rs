@@ -169,3 +169,48 @@ fn the_recorder_registers_as_watcher_manager_does() {
     assert_eq!((s.0.as_str(), s.1), ("degraded", Some(JsValue::Str("1 file(s) exhausted automatic retries".into()))));
     assert_eq!(s.2, format!("{base},lastError"));
 }
+
+/// `node-lz4.mjs`'s `lastError` of `n` characters: a repeated phrase, or an
+/// LCG's printable characters that LZ4 cannot shrink.
+fn long_error(kind: char, n: usize) -> String {
+    if kind == 'p' {
+        return "1 scan path(s) incomplete; ".repeat(n / 27 + 1)[..n].to_string();
+    }
+    let mut x: u32 = 7;
+    (0..n)
+        .map(|_| {
+            x = x.wrapping_mul(1103515245).wrapping_add(12345) & 0x7fff_ffff;
+            char::from(33 + ((x >> 16) % 94) as u8)
+        })
+        .collect()
+}
+
+#[test]
+fn long_values_are_stored_as_lmdb_js_compresses_them() {
+    let dir = temp("lz4");
+    let store = WatcherStore::open_at(&dir.join("watchers.lmdb"), 4242.0).unwrap();
+    let mut compressed = 0;
+    for line in include_str!("node-lz4.txt").lines() {
+        let (key, node) = line.split_once(' ').unwrap();
+        let fields = if key.starts_with("/r/d") {
+            store.fields(&reg(key, "watching", None, false, None), T)
+        } else {
+            let size: usize = key[4..].parse().unwrap();
+            let error = long_error(key.as_bytes()[3] as char, size - 95 - key.len());
+            store.fields(&reg(key, "degraded", Some(&error), true, None), T)
+        };
+        let (_, mine) = store.encode(key, &fields).unwrap();
+        assert_eq!(hex(&mine), node, "{key}");
+        compressed += usize::from(mine[0] == 254);
+        let k = codec::encode_key(key).unwrap();
+        assert_eq!(decode::entry(&k, &unhex(node)).unwrap().fields, fields, "{key}");
+        put_fields(&store, key, &fields);
+        assert_eq!(get(&store, key).unwrap().fields, fields);
+    }
+    assert_eq!(compressed, 7);
+    // The heartbeat rewrites a compressed entry whole.
+    store.heartbeat().unwrap();
+    let p = get(&store, "/r/p1500").unwrap();
+    assert_eq!(p.fields.len(), 6);
+    assert!(matches!(field(&p, "lastHeartbeat"), Some(JsValue::Number(t)) if *t > T));
+}

@@ -17,9 +17,8 @@
 //! Differs from Node: lmdb-js queues each put and remove into its next batched
 //! transaction; a [`Recorder`] writes the last registration of each step's
 //! events in 1 transaction, the same entry Node's batch ends with. A value of
-//! 1000 bytes or more (a root path near 900 bytes) needs lmdb-js's LZ4
-//! compression, which is not ported: it is not written and an error is logged.
-//! `registerWatcher`'s removal of a dead entry before its put is left out, as
+//! 1000 bytes or more is LZ4-compressed with lmdb-js's own LZ4, as Node
+//! writes it. `registerWatcher`'s removal of a dead entry before its put is left out, as
 //! the put replaces it. `isRootDegraded`'s coverage gaps are not tracked (nor
 //! by `status`'s `degraded`), and there is no poll mode to register.
 
@@ -133,10 +132,7 @@ impl WatcherStore {
     }
 
     fn encode(&self, key: &str, fields: &[(String, JsValue)]) -> Result<(Vec<u8>, Vec<u8>)> {
-        let value = codec::encode_record(fields);
-        if value.len() >= codec::COMPRESSION_THRESHOLD {
-            bail!("watcher store value of {} bytes needs lmdb-js compression, which gmaxd does not write", value.len());
-        }
+        let value = codec::compress(&codec::encode_record(fields), lmdb_js_sys::DICT)?;
         Ok((codec::encode_key(key)?, value))
     }
 

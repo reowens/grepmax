@@ -14,6 +14,8 @@ const PINNED: &[(&str, &str)] = &[
     ("dependencies/lmdb/libraries/liblmdb/midl.h", "29fc745755226b890f14fa9a79282f9b5aef4a031951773a1fe62c04dbab052d"),
     ("dependencies/lmdb/libraries/liblmdb/chacha8.h", "de4f7ddf454bc0dc091d3be372fb8ca2c9f52632bd88771a93a77ead038121c7"),
     ("dict/dict.txt", "7ce5943f129acb0603ee487a1f45b358b8ddf829a6814be32e42286d31928104"),
+    ("dependencies/lz4/lib/lz4.c", "aba04f8c20e7f7396bed55e0ee041f762d9ee123e175d1b48cf8a9533a360074"),
+    ("dependencies/lz4/lib/lz4.h", "774f26afe507c3ea4e781faca51dfcad719f60804526cef7fe223e3c3e534eef"),
 ];
 
 fn sha256(path: &Path) -> String {
@@ -47,6 +49,13 @@ fn main() {
         .warnings(false)
         .opt_level(3)
         .compile("lmdbjs");
+    cc::Build::new()
+        .file(manifest.join("lz4js.c"))
+        .include(lmdb_js.join("dependencies/lz4/lib"))
+        .warnings(false)
+        .opt_level(3)
+        .compile("lmdbjslz4");
+    println!("cargo:rerun-if-changed={}", manifest.join("lz4js.c").display());
     println!("cargo:rustc-link-lib=pthread");
     println!("cargo:rustc-env=LMDB_JS_DICT={}", lmdb_js.join("dict/dict.txt").display());
     println!("cargo:rerun-if-env-changed=GMAX_LMDB_JS_DIR");

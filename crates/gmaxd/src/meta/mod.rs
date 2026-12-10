@@ -158,15 +158,10 @@ fn entry_of(stored: &[u8]) -> Result<Option<MetaEntry>> {
     })
 }
 
-/// The stored bytes for an entry. lmdb-js LZ4-compresses a value of 1000
-/// bytes or more; that is not ported, so such a value is refused rather than
-/// written in a form Node would misread.
+/// The stored bytes for an entry, LZ4-compressed from 1000 bytes as lmdb-js
+/// writes them.
 fn encode_entry(entry: &MetaEntry) -> Result<Vec<u8>> {
-    let bytes = codec::encode_record(entry.fields());
-    if bytes.len() >= codec::COMPRESSION_THRESHOLD {
-        bail!("MetaCache value of {} bytes needs lmdb-js compression, which gmaxd does not write", bytes.len());
-    }
-    Ok(bytes)
+    codec::compress(&codec::encode_record(entry.fields()), lmdb_js_sys::DICT)
 }
 
 impl MetaCache {
