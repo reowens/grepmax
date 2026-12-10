@@ -349,8 +349,19 @@ pub fn schedule(root: &str) {
 pub fn status(home: &Path) -> Vec<Value> {
     match TRACKER.get() {
         Some(t) => t.status(),
-        None => crate::generation::project::ProjectGeneration::embedder(home.to_path_buf()).migrating_projects(),
+        None => untracked_status(home, configured(home).as_ref()),
     }
+}
+
+/// The tracker's list with no counts: the projects migrating to the
+/// configured generation when gmaxd embeds it, else none, as a refused
+/// migration is listed by neither.
+fn untracked_status(home: &Path, configured: Option<&Generation>) -> Vec<Value> {
+    let generation = crate::generation::project::ProjectGeneration::embedder(home.to_path_buf());
+    if configured.is_none_or(|c| c.fingerprint != generation.generation.fingerprint) {
+        return Vec::new();
+    }
+    generation.migrating_projects()
 }
 
 /// `embeddingMigrations.close()` at shutdown.
