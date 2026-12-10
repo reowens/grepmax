@@ -39,6 +39,9 @@ const USAGE: &str = "usage:
   gmaxd serve --store <dir with chunks.lance> --socket <path>
               --models <models dir> --ort-lib <libonnxruntime.so>
               [--meta <meta.lmdb>] [--generation-mark <mark>] [--watch 1 --root <dir>]
+              [--control 1] [--daemon-version <version>]
+              (--control 1: own the home's daemon.lock, daemon.pid and draining marker as
+              Node's daemon does; --daemon-version: the version ping answers, the CLI's)
               (the projects come from the registry in GMAX_HOME; --project-root is ignored)
   gmaxd gate --socket <path> --project-root <root> --queries <queries.json>
              --baseline-off <json> --baseline-on <json> --out <dir>
@@ -136,6 +139,21 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     if start_paused.is_none() {
         watchers.assert_standalone_watchers_stopped()?;
     }
+    if let Some(v) = opt("daemon-version") {
+        daemon::control::set_version(v);
+    }
+    // `--control 1`: the home's markers and lock before anything opens.
+    let control = if args.iter().any(|(k, v)| k == "control" && v != "0") {
+        match daemon::control::Control::acquire(daemon::control::Paths::new(&home, &socket))? {
+            daemon::control::Start::Owned(c) => Some(c),
+            daemon::control::Start::Locked => {
+                eprintln!("[daemon] Another daemon is already running");
+                std::process::exit(0);
+            }
+        }
+    } else {
+        None
+    };
     // The models run as the pool's workers run them, on the pool's threads.
     let onnx_threads = daemon::commands::projects::host::pool_onnx_threads(&home);
     let embedder = Arc::new(embed::Embedder::with_threads(
@@ -205,6 +223,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         std::fs::remove_file(&socket)?;
     }
     let listener = UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
+    if let Some(c) = &control {
+        c.listening()?;
+    }
     eprintln!("[gmaxd] listening on {} after {} ms", socket.display(), started.elapsed().as_millis());
     // `recordMaintenanceContainment` as the maintenance loop starts.
     let service = Arc::new(daemon::commands::projects::service::Service::new(&home, Path::new(&store_dir)));
@@ -297,6 +318,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         }
     }
     drop(listener);
+    if let Some(c) = &control {
+        c.begin_shutdown();
+    }
     let _ = std::fs::remove_file(&socket);
     // Shutdown's aborts: every operation's and request's stop flag, and the
     // project locks closed, whichever way the loop ended.
@@ -315,6 +339,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let closing = store_dir.clone();
     tokio::task::spawn_blocking(move || write::index_check::close(&closing, std::time::Duration::from_secs(10))).await?;
     eprintln!("[gmaxd] {}", process_usage());
+    if let Some(c) = &control {
+        c.finish();
+    }
     watched.and(stopped)
 }
 
