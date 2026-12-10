@@ -77,14 +77,142 @@ fn js(v: f64) -> Value {
     crate::generation::js_number(v)
 }
 
-/// `os.availableParallelism()`: the CPUs this process may run on.
+/// `os.availableParallelism()` on Linux: libuv 1.52.1's
+/// `uv_available_parallelism`, the affinity count lowered to the cgroup CPU
+/// limit `uv__get_constrained_cpu` reads.
 pub fn affinity_cpus() -> Option<usize> {
+    Some(available_parallelism(affinity_count(), &slurp))
+}
+
+/// `sched_getaffinity`'s count, or `sysconf(_SC_NPROCESSORS_ONLN)`.
+fn affinity_count() -> i64 {
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-    let r = unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) };
-    if r != 0 {
-        return std::thread::available_parallelism().ok().map(|n| n.get());
+    if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } == 0 {
+        return unsafe { libc::CPU_COUNT(&set) } as i64;
     }
-    Some(unsafe { libc::CPU_COUNT(&set) } as usize)
+    unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) as i64 }
+}
+
+fn available_parallelism(mut rc: i64, slurp: &dyn Fn(&[u8], usize) -> Option<Vec<u8>>) -> usize {
+    if let Some(quota) = constrained_cpu(slurp)
+        && quota > 0
+        && quota < rc
+    {
+        rc = quota;
+    }
+    rc.max(1) as usize
+}
+
+/// `uv__slurp(file, buf, len)`: 1 read of at most `len - 1` bytes, as a C
+/// string.
+fn slurp(file: &[u8], len: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::ffi::OsStrExt;
+    let mut f = std::fs::File::open(std::ffi::OsStr::from_bytes(file)).ok()?;
+    let mut buf = vec![0u8; len - 1];
+    let n = loop {
+        match f.read(&mut buf) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            r => break r.ok()?,
+        }
+    };
+    buf.truncate(n);
+    Some(c_str(buf))
+}
+
+fn c_str(mut b: Vec<u8>) -> Vec<u8> {
+    if let Some(i) = b.iter().position(|&c| c == 0) {
+        b.truncate(i);
+    }
+    b
+}
+
+/// `snprintf` into a buffer of `size` bytes.
+fn fit(mut b: Vec<u8>, size: usize) -> Vec<u8> {
+    b.truncate(size - 1);
+    b
+}
+
+fn until_newline(b: &[u8]) -> &[u8] {
+    &b[..b.iter().position(|&c| c == b'\n').unwrap_or(b.len())]
+}
+
+/// `sscanf`'s `%lld` from `at`: spaces, a sign and base-10 digits, held at
+/// the `long long` bounds; the value and where it stopped.
+fn scan_ll(b: &[u8], at: usize) -> Option<(i64, usize)> {
+    let mut i = at;
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        i += 1;
+    }
+    let neg = match b.get(i) {
+        Some(b'-') => {
+            i += 1;
+            true
+        }
+        Some(b'+') => {
+            i += 1;
+            false
+        }
+        _ => false,
+    };
+    let start = i;
+    let mut n: i64 = 0;
+    while let Some(d) = b.get(i).filter(|c| c.is_ascii_digit()) {
+        let d = (d - b'0') as i64;
+        n = if neg { n.saturating_mul(10).saturating_sub(d) } else { n.saturating_mul(10).saturating_add(d) };
+        i += 1;
+    }
+    (i > start).then_some((n, i))
+}
+
+/// `uv__get_constrained_cpu`: `None` where libuv returns an error.
+fn constrained_cpu(slurp: &dyn Fn(&[u8], usize) -> Option<Vec<u8>>) -> Option<i64> {
+    let cgroup = slurp(b"/proc/self/cgroup", 1024)?;
+    if cgroup.starts_with(b"0::/") { cgroupv2_cpu(&cgroup, slurp) } else { cgroupv1_cpu(&cgroup, slurp) }
+}
+
+/// `uv__get_cgroupv2_constrained_cpu`: each limited level overwrites the
+/// quota, so the level nearest the root wins.
+fn cgroupv2_cpu(cgroup: &[u8], slurp: &dyn Fn(&[u8], usize) -> Option<Vec<u8>>) -> Option<i64> {
+    const MOUNT: &[u8] = b"/sys/fs/cgroup";
+    let relative = until_newline(&cgroup[4..]);
+    let under = |tail: &[u8]| [MOUNT, b"/", relative, tail].concat();
+    slurp(&fit(under(b"/cgroup.controllers"), 256), 1024)?;
+    let mut path = fit(under(b""), 256);
+    let mut quota = 0i64;
+    while path.starts_with(MOUNT) {
+        if let Some(text) = slurp(&[&path[..], b"/cpu.max"].concat(), 16)
+            && !text.starts_with(b"max")
+            && let Some((limit, at)) = scan_ll(&text, 0)
+            && let Some((period, _)) = scan_ll(&text, at)
+            && period != 0
+        {
+            quota = limit.wrapping_div(period);
+            if quota == 0 {
+                quota = 1;
+            }
+        }
+        let Some(slash) = path.iter().rposition(|&c| c == b'/') else { break };
+        if path == MOUNT {
+            break;
+        }
+        path.truncate(slash);
+    }
+    Some(quota)
+}
+
+/// `uv__get_cgroupv1_constrained_cpu`, with its path taken from just after
+/// the first `:cpu,`.
+fn cgroupv1_cpu(cgroup: &[u8], slurp: &dyn Fn(&[u8], usize) -> Option<Vec<u8>>) -> Option<i64> {
+    let at = cgroup.windows(5).position(|w| w == b":cpu,")? + 5;
+    let controller = until_newline(&cgroup[at..]);
+    let read = |file: &[u8]| {
+        let text = slurp(&fit([b"/sys/fs/cgroup/", controller, b"/", file].concat(), 256), 1024)?;
+        scan_ll(&text, 0).map(|(n, _)| n)
+    };
+    let quota = read(b"cpu.cfs_quota_us")?;
+    let period = read(b"cpu.cfs_period_us")?;
+    (period != 0).then(|| quota.wrapping_div(period))
 }
 
 /// `os.cpus().length || 1`.
@@ -339,6 +467,73 @@ mod tests {
             json!({"affinityCpus": 8, "quotaCpus": null, "quotaStatus": "partial", "effectiveCpus": 8})
         );
         assert_eq!(cpu_capacity(Some(2), &reader(&[]))["quotaStatus"], "unavailable");
+    }
+
+    fn slurper(files: &'static [(&'static str, &'static str)]) -> impl Fn(&[u8], usize) -> Option<Vec<u8>> {
+        move |f, len| {
+            let text = files.iter().find(|(k, _)| k.as_bytes() == f)?.1.as_bytes();
+            Some(c_str(text[..text.len().min(len - 1)].to_vec()))
+        }
+    }
+
+    const SCOPE: &str = "0::/user.slice/run.scope\n";
+    const CONTROLLERS: (&str, &str) = ("/sys/fs/cgroup/user.slice/run.scope/cgroup.controllers", "cpu memory\n");
+
+    #[test]
+    fn available_parallelism_reads_cgroup_v2_as_libuv_does() {
+        let limited = slurper(&[
+            ("/proc/self/cgroup", SCOPE),
+            CONTROLLERS,
+            ("/sys/fs/cgroup/user.slice/run.scope/cpu.max", "400000 100000\n"),
+            ("/sys/fs/cgroup/user.slice/cpu.max", "max 100000\n"),
+        ]);
+        assert_eq!(available_parallelism(24, &limited), 4);
+        let nested = slurper(&[
+            ("/proc/self/cgroup", SCOPE),
+            CONTROLLERS,
+            ("/sys/fs/cgroup/user.slice/run.scope/cpu.max", "200000 100000\n"),
+            ("/sys/fs/cgroup/user.slice/cpu.max", "800000 100000\n"),
+        ]);
+        assert_eq!(available_parallelism(24, &nested), 8, "the level nearest the root wins");
+        let fraction = slurper(&[
+            ("/proc/self/cgroup", SCOPE),
+            CONTROLLERS,
+            ("/sys/fs/cgroup/user.slice/run.scope/cpu.max", "50000 100000\n"),
+        ]);
+        assert_eq!(available_parallelism(24, &fraction), 1);
+        assert_eq!(available_parallelism(3, &limited), 3, "a quota at or above the count leaves it");
+        let no_controllers = slurper(&[
+            ("/proc/self/cgroup", SCOPE),
+            ("/sys/fs/cgroup/user.slice/run.scope/cpu.max", "400000 100000\n"),
+        ]);
+        assert_eq!(available_parallelism(24, &no_controllers), 24);
+        let skipped = slurper(&[
+            ("/proc/self/cgroup", SCOPE),
+            CONTROLLERS,
+            ("/sys/fs/cgroup/user.slice/run.scope/cpu.max", "12345678901234567 100000\n"),
+            ("/sys/fs/cgroup/user.slice/cpu.max", "200000 0\n"),
+            ("/sys/fs/cgroup/cpu.max", "maxed\n"),
+        ]);
+        assert_eq!(available_parallelism(24, &skipped), 24, "a cut-off, zero-period or max line is skipped");
+        let later_line = slurper(&[("/proc/self/cgroup", "1:name=x:/\n0::/user.slice/run.scope\n"), CONTROLLERS]);
+        assert_eq!(constrained_cpu(&later_line), None, "only a file starting with 0::/ is v2");
+        assert_eq!(available_parallelism(0, &slurper(&[])), 1);
+    }
+
+    #[test]
+    fn available_parallelism_reads_cgroup_v1_as_libuv_does() {
+        let v1 = slurper(&[
+            ("/proc/self/cgroup", "4:cpu,cpuacct:/a\n"),
+            ("/sys/fs/cgroup/cpuacct:/a/cpu.cfs_quota_us", "300000\n"),
+            ("/sys/fs/cgroup/cpuacct:/a/cpu.cfs_period_us", "100000\n"),
+        ]);
+        assert_eq!(available_parallelism(24, &v1), 3);
+        let unlimited = slurper(&[
+            ("/proc/self/cgroup", "4:cpu,cpuacct:/a\n"),
+            ("/sys/fs/cgroup/cpuacct:/a/cpu.cfs_quota_us", "-1\n"),
+            ("/sys/fs/cgroup/cpuacct:/a/cpu.cfs_period_us", "100000\n"),
+        ]);
+        assert_eq!(available_parallelism(24, &unlimited), 24);
     }
 
     #[test]
