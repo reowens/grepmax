@@ -46,6 +46,7 @@ const USAGE: &str = "usage:
   gmaxd watch --root <dir>
   gmaxd index --root <dir> --store <dir> --models <models dir> --ort-lib <libonnxruntime.so> [--reset 1]
   gmaxd generation [--home <dir>] | --cases <jsonl>
+  gmaxd registry --home <dir> --op <json>
   gmaxd doc-status-refresh --root <dir> --store <dir> --meta <meta.lmdb>
   gmaxd chunk --file <path> [--file <path>...]
   gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...) [--queries <json array>]
@@ -96,6 +97,7 @@ fn main() -> Result<()> {
         "watch" => walk::watch::cli::cli_watch(&args),
         "index" => index::cli::run(&args),
         "generation" => generation::cli::run(&args),
+        "registry" => generation::registry::cli::run(&args),
         "doc-status-refresh" => markdown::cli::run(&args),
         "chunk" => chunk::run(&args),
         "embed" => embed::run(&args),
