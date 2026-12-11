@@ -2,14 +2,27 @@
 //! `src/commands/mcp.ts`, and `list_projects` (`handleListProjects`).
 
 use super::exec::{self, Exec, Project, StoreCtx, resolve_mcp_project};
-use super::{reads, trace};
+use super::{audit, graph, impact, peek, reads, symbols, trace};
 use crate::cli::home::global_root;
 use crate::cli::store_access::{Failure, js_string};
 use crate::walk::node_path;
 use serde_json::{Map, Value, json};
 
 /// The tools this server answers; every other one is not ported yet.
-pub const PORTED: [&str; 4] = ["list_projects", "code_skeleton", "extract_symbol", "trace_calls"];
+pub const PORTED: [&str; 12] = [
+    "list_projects",
+    "code_skeleton",
+    "extract_symbol",
+    "trace_calls",
+    "get_neighbors",
+    "find_paths",
+    "subgraph_for_files",
+    "peek_symbol",
+    "list_symbols",
+    "dead",
+    "audit",
+    "impact_analysis",
+];
 
 /// `ok(text, structuredContent)`.
 pub fn ok(text: &str, structured: Option<Value>) -> Value {
@@ -83,6 +96,14 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
         "code_skeleton" => reads::code_skeleton(exec, &ctx, &args),
         "extract_symbol" => reads::extract_symbol(exec, &ctx, &args),
         "trace_calls" => trace::trace_calls(exec, &ctx, &args),
+        "get_neighbors" => graph::get_neighbors(exec, &ctx, &args),
+        "find_paths" => graph::find_paths(exec, &ctx, &args),
+        "subgraph_for_files" => graph::subgraph_for_files(exec, &ctx, &args),
+        "peek_symbol" => peek::peek_symbol(exec, &ctx, &args),
+        "list_symbols" => symbols::list_symbols(exec, &ctx, &args),
+        "dead" => symbols::dead(exec, &ctx, &args),
+        "audit" => audit::audit(exec, &ctx, &args),
+        "impact_analysis" => impact::impact_analysis(exec, &ctx, &args),
         other => unreachable!("{other} is not a ported tool"),
     };
     let result = result.unwrap_or_else(|f| tool_error("Tool failed", &f));

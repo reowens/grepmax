@@ -33,14 +33,14 @@ fn rel_to(root: &str, p: &str) -> String {
 
 /// A `DependentHit` or `DetailedDependentHit`.
 #[derive(Clone)]
-struct Dependent {
+pub(crate) struct Dependent {
     file: String,
     shared: Value,
     symbols: Vec<String>,
 }
 
 impl Dependent {
-    fn from_json(v: &Value) -> Dependent {
+    pub(crate) fn from_json(v: &Value) -> Dependent {
         Dependent {
             file: s(v.get("file")),
             shared: v.get("sharedSymbols").cloned().unwrap_or(Value::Null),
@@ -198,7 +198,7 @@ struct PackageRollup {
     top: Vec<Dependent>,
 }
 
-struct Rollup {
+pub(crate) struct Rollup {
     target_symbols: usize,
     production: Vec<Dependent>,
     packages: Vec<PackageRollup>,
@@ -208,10 +208,10 @@ struct Rollup {
     top_tests: Vec<TestFile>,
 }
 
-struct RollupOpts<'a> {
-    target: &'a str,
-    root: &'a str,
-    include_tests: bool,
+pub(crate) struct RollupOpts<'a> {
+    pub(crate) target: &'a str,
+    pub(crate) root: &'a str,
+    pub(crate) include_tests: bool,
 }
 
 /// `impactPackageBucket(projectRoot, filePath)`.
@@ -239,7 +239,7 @@ fn sort_dependents(deps: &mut [Dependent]) {
 }
 
 /// `buildImpactRollup({targetSymbols, dependents, tests, projectRoot, top})`.
-fn build_rollup(targets: &[String], deps: &[Dependent], tests: &[Value], root: &str, top: usize) -> Rollup {
+pub(crate) fn build_rollup(targets: &[String], deps: &[Dependent], tests: &[Value], root: &str, top: usize) -> Rollup {
     let top = top.max(1);
     let mut production: Vec<Dependent> = deps.iter().filter(|d| !is_test_path(&d.file)).cloned().collect();
     sort_dependents(&mut production);
@@ -353,7 +353,7 @@ fn format_rollup_human(r: &Rollup, o: &RollupOpts) -> String {
 }
 
 /// `formatImpactRollupAgent(rollup, {target, projectRoot, includeTests})`.
-fn format_rollup_agent(r: &Rollup, o: &RollupOpts) -> String {
+pub(crate) fn format_rollup_agent(r: &Rollup, o: &RollupOpts) -> String {
     let rel = |p: &str| rel_to(o.root, p);
     let tests = if o.include_tests { r.tests.len().to_string() } else { "skipped".into() };
     let mut lines = vec![format!(

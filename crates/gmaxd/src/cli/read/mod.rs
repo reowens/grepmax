@@ -6,19 +6,19 @@
 mod callsites;
 #[allow(dead_code)]
 pub(crate) mod common;
-mod audit;
+pub(crate) mod audit;
 mod dead;
 mod similar;
 mod surprises;
 mod extract;
 mod skeleton;
 mod symbols;
-mod peek;
+pub(crate) mod peek;
 mod search;
 mod search_format;
 pub(crate) mod search_libs;
 mod search_render;
-mod impact;
+pub(crate) mod impact;
 mod trace;
 mod trace_evidence;
 mod log;

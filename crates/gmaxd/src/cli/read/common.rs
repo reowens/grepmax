@@ -141,16 +141,33 @@ pub fn resolve_scope(
     Ok(Scope { path_prefix: project_prefix, in_prefixes: in_all, exclude_prefixes })
 }
 
+/// The MCP server's text for a failed `fs` call on `path`.
+pub fn fs_error(e: &std::io::Error, syscall: &str, path: &str) -> String {
+    let code = ipc::errno_name(e);
+    let what = match e.kind() {
+        std::io::ErrorKind::NotFound => "no such file or directory",
+        std::io::ErrorKind::PermissionDenied => "permission denied",
+        _ => "operation failed",
+    };
+    format!("{code}: {what}, {syscall} '{path}'")
+}
+
 /// `resolveContainedFile(root, input)`: the canonical path of an existing
-/// regular file inside the root.
-pub fn resolve_contained_file(root: &str, input: &str) -> Option<String> {
-    let candidate = paths::contained(root, input).ok()?;
-    let canonical_root = std::fs::canonicalize(paths::resolve(root, "")).ok()?;
-    let canonical = std::fs::canonicalize(&candidate).ok()?;
-    if !canonical.starts_with(&canonical_root) || !std::fs::metadata(&canonical).ok()?.is_file() {
-        return None;
+/// regular file inside the root, or the error it throws.
+pub fn contained_file(root: &str, input: &str) -> Result<String, String> {
+    let candidate = paths::contained(root, input).map_err(|e| e.to_string())?;
+    let resolved_root = crate::walk::node_path::resolve(root);
+    let canonical_root = std::fs::canonicalize(&resolved_root).map_err(|e| fs_error(&e, "realpath", &resolved_root))?;
+    let canonical = std::fs::canonicalize(&candidate).map_err(|e| fs_error(&e, "realpath", &candidate))?;
+    if !canonical.starts_with(&canonical_root) || !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
+        return Err(format!("Path is outside project root: {candidate}"));
     }
-    Some(canonical.to_string_lossy().into_owned())
+    Ok(canonical.to_string_lossy().into_owned())
+}
+
+/// `contained_file` where the caller only needs to know it resolved.
+pub fn resolve_contained_file(root: &str, input: &str) -> Option<String> {
+    contained_file(root, input).ok()
 }
 
 /// `fs.readFileSync(p, "utf-8")`.
@@ -331,8 +348,13 @@ pub const GRAPH_VERB_TIMEOUT_MS: u64 = 60_000;
 /// the registry check there, so an unreadable root is answered with a
 /// private registry that names it.
 pub fn verb_in_process(project_root: &str, verb: &str, payload: &Map<String, Value>) -> Result<Value, Failure> {
-    let paths = ensure_project_paths(project_root);
-    let resp = with_local_store(&paths.lancedb_dir, async |store| {
+    store_verb(&ensure_project_paths(project_root).lancedb_dir, verb, payload)
+}
+
+/// A read verb over the store at `lancedb_dir`, opened for this call; an
+/// answer that is not `ok` is its error.
+pub fn store_verb(lancedb_dir: &str, verb: &str, payload: &Map<String, Value>) -> Result<Value, Failure> {
+    let resp = with_local_store(lancedb_dir, async |store| {
         let ctx = crate::verbs::Ctx { store, home: None };
         Ok(crate::verbs::dispatch(&ctx, verb, payload).await.unwrap_or(Value::Null))
     })?;

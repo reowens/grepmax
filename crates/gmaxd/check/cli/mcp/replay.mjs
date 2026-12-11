@@ -107,14 +107,45 @@ const tools = [
   call("semantic_search", { query }), call("semantic_search", { query: "" }), call("semantic_search", { query, detail: "code", limit: 2 }),
   call("semantic_search", { query, scope: "all" }), call("semantic_search", { query, projects: "scratch" }), call("semantic_search", { query }, progress),
 ];
+// The graph tools: get_neighbors, find_paths, subgraph_for_files, peek_symbol,
+// list_symbols, dead, audit and impact_analysis, with good and bad arguments.
+const graph = [
+  init(), { notify: "notifications/initialized" },
+  call("get_neighbors", { symbol: sym }), call("get_neighbors", { symbol: "add", direction: "callers" }),
+  call("get_neighbors", { symbol: "computeTotal", max_hops: 9 }), call("get_neighbors", { symbol: "multiply", max_hops: 2.5 }),
+  call("get_neighbors", { symbol: "nope" }), call("get_neighbors", { symbol: "" }), call("get_neighbors", { symbol: "Calculator", root: "scratch" }),
+  call("get_neighbors", { symbol: sym, root: "/nope" }), call("get_neighbors", { symbol: sym }, progress),
+  call("find_paths", { from: "runApp", to: "add" }), call("find_paths", { from: "add", to: "runApp", direction: "callers" }),
+  call("find_paths", { from: "runApp", to: "multiply" }), call("find_paths", { from: "runApp", to: "add", max_hops: 1 }),
+  call("find_paths", { from: "nope", to: "add" }), call("find_paths", { from: "", to: "add" }), call("find_paths", { from: "runApp" }),
+  call("find_paths", { from: "runApp", to: "add", root: "scratch" }), call("find_paths", { from: "runApp", to: "add" }, progress),
+  call("subgraph_for_files", { files: ["src/app.ts"] }), call("subgraph_for_files", { files: ["src/app.ts", "src/math.ts", ""] }),
+  call("subgraph_for_files", { files: [""] }), call("subgraph_for_files", { files: [] }), call("subgraph_for_files", { files: ["../etc/passwd"] }),
+  call("subgraph_for_files", { files: ["nope.ts"] }), call("subgraph_for_files", { files: ["README.md"] }),
+  call("subgraph_for_files", { files: ["util.ts"], root: "scratch" }), call("subgraph_for_files", { files: ["src/app.ts"] }, progress),
+  call("peek_symbol", { symbol: sym }), call("peek_symbol", { symbol: "Calculator", depth: 2 }), call("peek_symbol", { symbol: "add", depth: 0 }),
+  call("peek_symbol", { symbol: "multiply", depth: 9 }), call("peek_symbol", { symbol: "nope" }), call("peek_symbol", { symbol: "" }),
+  call("peek_symbol", { symbol: "Calculator", root: "scratch" }), call("peek_symbol", { symbol: sym }, progress),
+  call("list_symbols", {}), call("list_symbols", { pattern: "comp" }), call("list_symbols", { limit: 2 }), call("list_symbols", { path: "src" }),
+  call("list_symbols", { path: "../x" }), call("list_symbols", { pattern: "nope" }), call("list_symbols", { root: "scratch" }),
+  call("list_symbols", {}, progress),
+  call("dead", { symbol: "unusedHelper" }), call("dead", { symbol: "add" }), call("dead", { symbol: "nope" }), call("dead", { symbol: "" }),
+  call("dead", { symbol: "describe" }), call("dead", { symbol: "welcome" }), call("dead", { symbol: "Summary" }),
+  call("dead", { symbol: "Calculator", root: "scratch" }), call("dead", { symbol: "unusedHelper" }, progress),
+  call("audit", {}), call("audit", { top: 2 }), call("audit", { top: 0 }), call("audit", { root: "scratch" }), call("audit", {}, progress),
+  call("impact_analysis", { target: "add" }), call("impact_analysis", { target: "src/math.ts" }), call("impact_analysis", { target: "add", depth: 3 }),
+  call("impact_analysis", { target: "add", rollup: true }), call("impact_analysis", { target: "src/math.ts", rollup: true, top: 1 }),
+  call("impact_analysis", { target: "nope" }), call("impact_analysis", { target: "" }), call("impact_analysis", { target: "../etc/passwd" }),
+  call("impact_analysis", { target: "Calculator", root: "scratch" }), call("impact_analysis", { target: "add" }, progress),
+];
 const sessions = [];
 const edges = LIVE ? [["live", {}]] : [["down", { GMAX_NO_AUTOSTART: "1" }], ["up", {}]];
 for (const [state, extra] of edges) {
   for (const cwd of [repo, neutral]) {
-    const profiles = [[undefined, protocol], ["core", [init(), { method: "tools/list", params: {} }]], ["full", reads], ["full", tools]];
+    const profiles = [[undefined, protocol], ["core", [init(), { method: "tools/list", params: {} }]], ["full", reads], ["full", tools], ["full", graph]];
     for (const [profile, steps] of LIVE ? [[undefined, reads], ["full", tools]] : profiles) {
       const e = { ...extra, ...(profile ? { GMAX_MCP_TOOL_PROFILE: profile } : {}) };
-      const what = steps === tools ? " tools" : "";
+      const what = steps === tools ? " tools" : steps === graph ? " graph" : "";
       sessions.push({ label: `[${state}] (${cwd === repo ? "repo" : "neutral"}) profile=${profile ?? "unset"}${what}`, state, cwd, env: e, steps });
     }
   }

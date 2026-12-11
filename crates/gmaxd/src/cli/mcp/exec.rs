@@ -3,7 +3,7 @@
 //! (`mcpOperation`), the MCP read fallbacks, the watch lease
 //! (`ensureWatcher`) and the query log (`logQuery`).
 
-use crate::cli::read::common::daemon_readable;
+use crate::cli::read::common::{daemon_readable, store_verb};
 use crate::cli::home::{global_root, shared_root};
 use crate::cli::store_access::{self, Failure, StoreRead, js_string};
 use crate::cli::{ipc, out};
@@ -245,30 +245,22 @@ pub fn send_mcp_command(exec: &Exec, cmd: &Value, timeout_ms: u64) -> Value {
     ipc::send(cmd, Some(timeout_ms))
 }
 
-/// A read verb run against the store this process opens for the call, as
-/// Node's `inProcess` runs the same `run*` handler.
-pub fn verb_in_process(lancedb_dir: &str, verb: &str, payload: &Map<String, Value>) -> Result<Value, Failure> {
-    let resp = crate::cli::project::with_local_store(lancedb_dir, async |store| {
-        let ctx = crate::verbs::Ctx { store, home: None };
-        Ok(crate::verbs::dispatch(&ctx, verb, payload).await.unwrap_or(Value::Null))
-    })?;
-    if resp.get("ok") == Some(&Value::Bool(true)) {
-        Ok(resp)
-    } else {
-        Err(Failure::Error(resp.get("error").and_then(Value::as_str).unwrap_or("Unknown error").to_string()))
-    }
-}
-
 /// `localStore(fn)`: the verb over the selected store, opened for this call.
 pub fn local_store(exec: &Exec, ctx: &StoreCtx, verb: &str, payload: &Map<String, Value>) -> Result<Value, Failure> {
     exec.stage("Reading selected local store");
-    verb_in_process(&ctx.lancedb_dir, verb, payload)
+    store_verb(&ctx.lancedb_dir, verb, payload)
 }
 
 /// `graphVerb(verb, {projectRoot, scope, payload})` over the whole project
 /// (`projectScope(root)`), with MCP's fallbacks.
 pub fn graph_verb(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: Map<String, Value>) -> Result<Value, Failure> {
     exec.stage(&format!("Reading {verb}"));
+    graph_read(exec, ctx, verb, root, payload)
+}
+
+/// `graph_verb` after its `Reading <verb>` stage, for callers that start
+/// several verbs at once (`Promise.all`) and so announce them all first.
+pub fn graph_read(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: Map<String, Value>) -> Result<Value, Failure> {
     let mut wire = Map::new();
     wire.insert("projectRoot".into(), json!(root));
     wire.insert("inPrefixes".into(), json!([]));

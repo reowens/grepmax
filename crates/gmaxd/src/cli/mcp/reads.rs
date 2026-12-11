@@ -3,6 +3,7 @@
 //! `boundedAgentText`, `Skeletonizer.skeletonizeFile`'s outcome and
 //! `extractImportsFromContent`.
 
+use crate::cli::read::common::{contained_file as resolve_contained_file, fs_error, store_verb};
 use crate::cli::read::search_libs::extract_imports_from_content;
 use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
 use super::tools::{err, ok, tool_error};
@@ -39,30 +40,6 @@ fn rel(p: &str, root: &str) -> String {
         Some(rest) => rest.chars().skip(1).collect(),
         None => p.to_string(),
     }
-}
-
-/// Node's error text for a failed `fs` call on `path`.
-fn fs_error(e: &std::io::Error, syscall: &str, path: &str) -> String {
-    let code = ipc::errno_name(e);
-    let what = match e.kind() {
-        std::io::ErrorKind::NotFound => "no such file or directory",
-        std::io::ErrorKind::PermissionDenied => "permission denied",
-        _ => "operation failed",
-    };
-    format!("{code}: {what}, {syscall} '{path}'")
-}
-
-/// `resolveContainedFile(root, input)`: the canonical path of an existing
-/// regular file inside the root, or the error it throws.
-pub fn resolve_contained_file(root: &str, input: &str) -> Result<String, String> {
-    let candidate = crate::paths::contained(root, input).map_err(|e| e.to_string())?;
-    let resolved_root = node_path::resolve(root);
-    let canonical_root = std::fs::canonicalize(&resolved_root).map_err(|e| fs_error(&e, "realpath", &resolved_root))?;
-    let canonical = std::fs::canonicalize(&candidate).map_err(|e| fs_error(&e, "realpath", &candidate))?;
-    if !canonical.starts_with(&canonical_root) || !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
-        return Err(format!("Path is outside project root: {candidate}"));
-    }
-    Ok(canonical.to_string_lossy().into_owned())
 }
 
 // ---------- skeleton helpers ----------
@@ -350,7 +327,7 @@ fn extract(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, symbol: &str)
         ctx,
         "locate",
         &mut || ipc::send(&cmd, Some(60_000)),
-        &mut || exec::verb_in_process(&ctx.lancedb_dir, "rows.locate", &payload),
+        &mut || store_verb(&ctx.lancedb_dir, "rows.locate", &payload),
         &mut |resp| Ok(resp),
         None,
     )?;

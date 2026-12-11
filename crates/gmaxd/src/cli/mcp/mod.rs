@@ -10,10 +10,15 @@
 //! and the document-search bridge run Node's. So `COMMANDS` does not list
 //! `mcp`: `GMAX_RUST_MCP=1` selects this server for testing.
 
+mod audit;
 mod exec;
+mod graph;
+mod impact;
+mod peek;
 mod reads;
 mod rpc;
 mod schema;
+mod symbols;
 mod tools;
 mod trace;
 
