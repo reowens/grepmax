@@ -44,6 +44,24 @@ pub struct Request {
     pub check: bool,
     pub expected_version: Option<u64>,
     pub acknowledge_uncertain: Option<String>,
+    /// Cancel on SIGINT or SIGTERM, as the gmax command's AbortController
+    /// does: the attempt is left uncertain and the run fails "Cleanup
+    /// cancelled", the text Node's cleanup runner gives.
+    pub interruptible: bool,
+}
+
+/// Resolves on the first SIGINT or SIGTERM; never when not `enabled`.
+async fn interrupted(enabled: bool) {
+    use tokio::signal::unix::{signal, SignalKind};
+    if enabled {
+        if let (Ok(mut int), Ok(mut term)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate())) {
+            tokio::select! {
+                _ = int.recv() => return,
+                _ = term.recv() => return,
+            }
+        }
+    }
+    std::future::pending().await
 }
 
 fn state_path(store: &Path) -> PathBuf {
@@ -520,16 +538,18 @@ async fn run_refresh(table: &Path, request: &Request, lease: &StoreLease) -> Res
         }
         Ok(())
     };
-    let outcome = tokio::time::timeout(Duration::from_millis(MAX_MS), run_native(table, &store, expected, request.run, &owner, admit))
-        .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("FTS refresh timed out")))
-        .and_then(|r| {
-            check(&store, Some(initial_swap), true)?;
-            ensure!(table_bytes(table)?.saturating_sub(before_bytes) <= MAX_GROWTH, "FTS refresh sampled disk growth exceeded limit");
-            ensure!(valid_result(&r, expected, request.run), "Invalid FTS result; completion is uncertain");
-            owner.verify(&store)?;
-            Ok(r)
-        });
+    let work = tokio::time::timeout(Duration::from_millis(MAX_MS), run_native(table, &store, expected, request.run, &owner, admit));
+    let outcome = tokio::select! {
+        r = work => r.unwrap_or_else(|_| Err(anyhow::anyhow!("FTS refresh timed out"))),
+        () = interrupted(request.interruptible) => Err(anyhow::anyhow!("Cleanup cancelled")),
+    }
+    .and_then(|r| {
+        check(&store, Some(initial_swap), true)?;
+        ensure!(table_bytes(table)?.saturating_sub(before_bytes) <= MAX_GROWTH, "FTS refresh sampled disk growth exceeded limit");
+        ensure!(valid_result(&r, expected, request.run), "Invalid FTS result; completion is uncertain");
+        owner.verify(&store)?;
+        Ok(r)
+    });
     let attempt = attempt.into_inner();
     match outcome {
         Ok(result) => {

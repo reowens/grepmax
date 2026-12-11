@@ -80,6 +80,6 @@ fn refresh(inv: &Invocation) -> Result<Value, String> {
     }
     host::apply_limits(true).map_err(|e| format!("{e:#}"))?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|e| e.to_string())?;
-    let request = fts::Request { run, check, expected_version: Some(version as u64), acknowledge_uncertain: opt(inv, "acknowledgeUncertain").map(str::to_string) };
+    let request = fts::Request { run, check, expected_version: Some(version as u64), acknowledge_uncertain: opt(inv, "acknowledgeUncertain").map(str::to_string), interruptible: true };
     rt.block_on(fts::refresh(Path::new(&store), request)).map_err(|e| format!("{e:#}"))
 }

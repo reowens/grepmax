@@ -77,7 +77,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         host::apply_limits(action != "--cleanup")?;
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(if writes { 1 } else { 2 }).enable_all().build()?;
-    let request = |run: bool, check: bool| fts::Request { run, check, expected_version, acknowledge_uncertain: acknowledge.clone() };
+    let request = |run: bool, check: bool| fts::Request { run, check, expected_version, acknowledge_uncertain: acknowledge.clone(), interruptible: false };
     let result = rt.block_on(async {
         match action.as_str() {
             "--cleanup" => cleanup::run(&store, max_versions).await,
