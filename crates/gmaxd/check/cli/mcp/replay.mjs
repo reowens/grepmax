@@ -935,9 +935,10 @@ const surrogates = {
     deepq(4, "subscriptions/listen", `{"notifications":{"toolsListChanged":true,"x":${nest(400)}},"_meta":${JSON.stringify(E26)}}`),
   ],
 };
-// The order of the answers to one chunk's messages (`Protocol._onrequest`
-// answers a missing method at once and a handler's result after its
-// microtasks, while serveStdio's pump delivers one message per turn).
+// The answers to one chunk's messages, compared as a set: Node's order comes
+// from its event loop (`Protocol._onrequest` answers a missing method at once
+// and a handler's result after its microtasks, while serveStdio's pump
+// delivers one message per turn), and JSON-RPC clients match answers by id.
 const legacyChunk = [
   { id: 1, method: "ping" }, { id: 2, method: "nope" }, { id: 3, method: "tools/list", params: {} }, { id: 4, ...init() },
   { id: 5, ...call("nosuch", {}) }, { id: 6, ...call("extract_symbol", { symbol: 5 }) }, { id: 7, method: "tools/call", params: {} },
@@ -946,8 +947,8 @@ const legacyChunk = [
   { id: 16, method: "nope" }, { id: 17, method: "logging/setLevel", params: { level: "debug" } },
 ];
 const order = {
-  "order legacy": [init(), { notify: "notifications/initialized" }, together(...legacyChunk), sentinel],
-  "order opening": [together({ id: 0, ...init() }, ...legacyChunk), sentinel],
+  "order legacy": [init(), { notify: "notifications/initialized" }, { ...together(...legacyChunk), unordered: true }, sentinel],
+  "order opening": [{ ...together({ id: 0, ...init() }, ...legacyChunk), unordered: true }, sentinel],
 };
 if (!LIVE) {
   const env = { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full" };
@@ -1226,8 +1227,9 @@ try {
     const rust = await runSession("rust", s);
     await fakeDaemon?.close();
     s.steps.forEach((step, i) => {
-      const a = JSON.stringify(node.steps[i]);
-      const b = JSON.stringify(rust.steps[i]);
+      const answers = (got) => (step.unordered && Array.isArray(got) ? [...got].sort() : got);
+      const a = JSON.stringify(answers(node.steps[i]));
+      const b = JSON.stringify(answers(rust.steps[i]));
       messages++;
       if (a === b) same++;
       else {

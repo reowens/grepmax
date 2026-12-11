@@ -555,7 +555,8 @@ only against a binary and `dist` built from the same tree.
 All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
 from run to run (pids, timings, timestamps, disk-free figures), plus, in `replay.mjs`, the
 registry path of the lance-io source file that LanceDB's IO errors name, which differs between
-Node's prebuilt binding and this crate; a difference left in a run is a finding, never a mask to
+Node's prebuilt binding and this crate; and `replay.mjs` compares the answers to one chunk's messages as a set, since
+JSON-RPC clients match answers by id and Node's order comes from its event loop; a difference left in a run is a finding, never a mask to
 add without reading it.
 
 ---
