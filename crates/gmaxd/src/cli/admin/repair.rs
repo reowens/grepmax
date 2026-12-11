@@ -2,9 +2,9 @@
 //! `chunks` table, and `--fts` and `--rebuild` through the daemon's
 //! `fts-build` and `repair-v2`. The status probe opens the store in-process
 //! as Node's `VectorDB` does. It hands off to Node, before printing, when the
-//! store lease fails on the filesystem, when Lance fails to open the table
-//! (Node's text carries its own build's source paths) and when the registry
-//! cannot be read: Node words those errors in its own way.
+//! store lease fails on a filesystem error other than creating its readers
+//! folder, and when Lance fails to open the table: Node's text there
+//! carries its own build's source paths.
 
 use super::globalcfg::read_global_config;
 use super::js_str;
@@ -143,14 +143,9 @@ fn schema_vector_dim(lancedb: &Path) -> Result<Option<i32>, Stop> {
     result
 }
 
-/// `listProjects()`'s error: one that reading the file raised is Node's
-/// `fs` wording, which goes to Node; a parse or shape error matches.
+/// `listProjects()`'s error.
 fn registry_failure(message: String) -> Stop {
-    let file = crate::cli::home::global_root().join("projects.json");
-    match std::fs::read(&file) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Stop::HandOff,
-        _ => Stop::Failed(message),
-    }
+    Stop::Failed(message)
 }
 
 /// `assertMutationAllowed()` and `assertFreshDiskMutationAllowed`, as

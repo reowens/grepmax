@@ -145,6 +145,15 @@ pub fn load_registry(home: &Path) -> Result<Vec<ProjectEntry>> {
     Ok(load_raw(home)?.iter().filter_map(|e| project_entry(&Value::Object(e.clone()))).collect())
 }
 
+/// `fs.readFileSync(path)`'s error as Node words it: `open` fails with the
+/// path, a directory fails at `read` without one.
+fn read_error(e: &std::io::Error, path: &Path) -> String {
+    if e.raw_os_error() == Some(libc::EISDIR) {
+        return "EISDIR: illegal operation on a directory, read".into();
+    }
+    crate::cli::out::node_fs_error(e, "open", &path.to_string_lossy(), None)
+}
+
 /// `loadRegistry`, keeping each entry's JSON object.
 pub fn load_raw(home: &Path) -> Result<Vec<RawEntry>> {
     let path = registry_path(home);
@@ -152,7 +161,7 @@ pub fn load_raw(home: &Path) -> Result<Vec<RawEntry>> {
     let raw = match std::fs::read(&path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => bail!("Failed to read project registry {shown}: {e}"),
+        Err(e) => bail!("Failed to read project registry {shown}: {}", read_error(&e, &path)),
     };
     let parsed: Value = match serde_json::from_str(&raw) {
         Ok(v) => v,

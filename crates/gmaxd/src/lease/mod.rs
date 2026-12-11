@@ -308,11 +308,16 @@ pub struct StoreLease {
     probe: Arc<ProbeDeps>,
 }
 
+/// `fs.mkdirSync(dir, {recursive: true})`, its error worded as Node's.
+fn make_dir(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir).map_err(|e| anyhow::anyhow!(crate::cli::out::node_fs_error(&e, "mkdir", &dir.to_string_lossy(), None)))
+}
+
 impl StoreLease {
     pub fn acquire_shared(options: Options) -> Result<StoreLease> {
         let store_dir = options.store_dir.clone();
         let ctx = Context::new(options)?;
-        fs::create_dir_all(&ctx.paths.readers_dir)?;
+        make_dir(&ctx.paths.readers_dir)?;
         let marker = ctx.paths.readers_dir.join(format!("{}.json", ctx.owner.nonce));
         while now_ms() <= ctx.deadline {
             ctx.check_abort()?;
@@ -336,7 +341,7 @@ impl StoreLease {
     pub fn acquire_exclusive(options: Options) -> Result<StoreLease> {
         let store_dir = options.store_dir.clone();
         let ctx = Context::new(options)?;
-        fs::create_dir_all(&ctx.paths.readers_dir)?;
+        make_dir(&ctx.paths.readers_dir)?;
         let mut owns_intent = false;
         let result = (|| -> Result<()> {
             while now_ms() <= ctx.deadline {
@@ -507,7 +512,7 @@ impl StoreLease {
         options.probe = Some(self.probe.clone());
         let store_dir = self.store_dir.clone();
         let ctx = Context::new(options)?;
-        fs::create_dir_all(&ctx.paths.readers_dir)?;
+        make_dir(&ctx.paths.readers_dir)?;
         let marker = ctx.paths.readers_dir.join(format!("{}.json", ctx.owner.nonce));
         write_owner_atomic(&marker, &ctx.owner, false)?;
         let result = (|| -> Result<()> {
