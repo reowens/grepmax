@@ -26,7 +26,7 @@ mod decode;
 
 use crate::daemon::projects::health::ProjectHealth;
 use crate::meta::codec::{self, JsValue};
-use crate::meta::env::Env;
+use crate::meta::env::{Env, Txn};
 use crate::walk::watch::cli::{StoreEvent, WatchObserver};
 use crate::walk::watch::queue::Progress;
 use crate::walk::watch::recovery::{ScanOutcome, WatcherRecoveryState};
@@ -126,19 +126,39 @@ impl WatcherStore {
         Ok(WatcherStore { env: Env::open(path, false)?, pid })
     }
 
+    /// A root's key and value. The key is `codec::meta_key`, escaped as
+    /// Node's `lmdbKey` escapes a long root holding a character 0 to 4.
     fn encode(&self, key: &str, fields: &[(String, JsValue)]) -> Result<(Vec<u8>, Vec<u8>)> {
         let value = codec::compress(&codec::encode_record(fields), lmdb_js_sys::DICT)?;
-        Ok((codec::encode_key(key)?, value))
+        Ok((codec::meta_key(key)?, value))
+    }
+
+    /// Node's `write`: the put, then the removal of the key an older gmax
+    /// wrote for the root (`codec::legacy_meta_key`).
+    fn put_in(t: &Txn, root: &str, k: &[u8], v: &[u8]) -> Result<()> {
+        t.put(k, v)?;
+        if let Some(legacy) = codec::legacy_meta_key(root) {
+            t.del(&legacy)?;
+        }
+        Ok(())
     }
 
     fn put(&self, key: &str, fields: &[(String, JsValue)]) -> Result<()> {
         let (k, v) = self.encode(key, fields)?;
-        self.env.write(|t| t.put(&k, &v))
+        self.env.write(|t| Self::put_in(t, key, &k, &v))
     }
 
+    /// Node's `remove`: the root's key and the key an older gmax wrote for it.
     fn remove(&self, key: &str) -> Result<()> {
-        let k = codec::encode_key(key)?;
-        self.env.write(|t| t.del(&k).map(|_| ()))
+        let k = codec::meta_key(key)?;
+        let legacy = codec::legacy_meta_key(key);
+        self.env.write(|t| {
+            t.del(&k)?;
+            if let Some(legacy) = &legacy {
+                t.del(legacy)?;
+            }
+            Ok(())
+        })
     }
 
     /// The fields `registerWatcher(info)` stores for this process.
@@ -211,7 +231,7 @@ impl WatcherStore {
             })?;
             for info in puts {
                 match self.encode(&info.key, &info.fields) {
-                    Ok((k, v)) => t.put(&k, &v)?,
+                    Ok((k, v)) => Self::put_in(t, &info.key, &k, &v)?,
                     Err(e) => eprintln!("[daemon] watcher store heartbeat skipped {}: {e:#}", info.key),
                 }
             }

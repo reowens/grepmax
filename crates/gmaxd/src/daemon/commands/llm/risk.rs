@@ -138,3 +138,19 @@ pub async fn gather_risk_inputs(reference: &str, root: &str, store: &Store) -> V
     };
     futures::future::join_all(symbols.into_iter().map(one)).await
 }
+
+/// `gatherRiskInputs` over a store that does not open: every lookup fails,
+/// so each symbol keeps its defaults.
+pub fn unopened_risk_inputs(reference: &str, root: &str) -> Vec<RiskInput> {
+    let Some(d) = diff::extract_diff(reference, root) else { return vec![] };
+    let unindexed = |symbol| RiskInput {
+        symbol,
+        file: "(unindexed)".into(),
+        line: 0.0,
+        caller_count: 0,
+        has_tests: false,
+        // `fileChurn("")`.
+        churn: 0.0,
+    };
+    diff::extract_symbols(&d).into_iter().map(unindexed).collect()
+}

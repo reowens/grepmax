@@ -1095,7 +1095,12 @@ if (args.only) sessions.splice(0, sessions.length, ...sessions.filter((s) => s.l
 
 // --- Running ----------------------------------------------------------------
 
-const NORMALIZE = [[/"(at|since|ts|ms)":\d+(\.\d+)?/g, '"$1":<n>']];
+// LanceDB's IO errors name a lance-io source file, under the registry of
+// whichever machine built the binding: Node's prebuilt one or this crate.
+const NORMALIZE = [
+  [/"(at|since|ts|ms)":\d+(\.\d+)?/g, '"$1":<n>'],
+  [/(file: \\+")[^"\\]*\/registry\/src\/index\.crates\.io-[0-9a-f]+\/(lance-io-)/g, "$1<registry>/$2"],
+];
 const normalize = (s) => NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s);
 
 async function runSession(which, s) {

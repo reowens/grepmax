@@ -2,6 +2,12 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  SERVE_CHILD_ENV,
+  serve,
+  serveIdleTimeoutMs,
+  shouldBackground,
+} from "../src/commands/serve";
 
 const registryModulePath = "../src/lib/utils/server-registry";
 
@@ -175,5 +181,64 @@ describe("isProcessRunning", () => {
 
     // Use a very high PID that's unlikely to exist
     expect(isProcessRunning(999999999)).toBe(false);
+  });
+});
+
+describe("serve options", () => {
+  // The real action starts a server; this one records what commander parsed.
+  function parsed(argv: string[]): Record<string, unknown> {
+    let seen: Record<string, unknown> = {};
+    serve.action(function (this: typeof serve) {
+      seen = this.opts();
+    });
+    serve.parse(argv, { from: "user" });
+    return seen;
+  }
+
+  it("arms the idle timeout by default and --no-idle-timeout turns it off", () => {
+    expect(parsed([]).idleTimeout).toBe(true);
+    expect(parsed(["--no-idle-timeout"]).idleTimeout).toBe(false);
+  });
+
+  it("reads -b inside a short-flag group", () => {
+    expect(parsed(["-bp", "5000"])).toMatchObject({
+      background: true,
+      port: "5000",
+    });
+    expect(parsed(["-bp5000"])).toMatchObject({
+      background: true,
+      port: "5000",
+    });
+  });
+
+  it("never backgrounds the background child", () => {
+    expect(shouldBackground(true, {})).toBe(true);
+    expect(shouldBackground(false, {})).toBe(false);
+    expect(shouldBackground(true, { [SERVE_CHILD_ENV]: "1" })).toBe(false);
+    expect(shouldBackground(true, { [SERVE_CHILD_ENV]: "" })).toBe(true);
+    expect(shouldBackground(true, { GMAX_BACKGROUND: "true" })).toBe(true);
+  });
+
+  it("reads GMAX_SERVE_IDLE_TIMEOUT_MS, else 30 minutes", () => {
+    const at = (v?: string) =>
+      serveIdleTimeoutMs(
+        v === undefined ? {} : { GMAX_SERVE_IDLE_TIMEOUT_MS: v },
+      );
+    expect(at()).toBe(30 * 60 * 1000);
+    expect(at("500")).toBe(500);
+    expect(at("999999999")).toBe(999_999_999);
+    for (const bad of [
+      "",
+      "0",
+      "-5",
+      "05",
+      "1.5",
+      " 500",
+      "5e2",
+      "1000000000",
+      "+5",
+    ]) {
+      expect(at(bad)).toBe(30 * 60 * 1000);
+    }
   });
 });

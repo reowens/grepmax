@@ -187,12 +187,11 @@ pub(crate) async fn open_on_first_lookup(lancedb_dir: &str, lookups: usize) -> a
     }
 }
 
-/// Whether the store already has its table.
-pub(crate) async fn has_table(lancedb_dir: &str) -> bool {
-    match crate::write::table::WriteTable::connect(lancedb_dir).await {
-        Ok(table) => matches!(table.open_existing().await, Ok(Some(_))),
-        Err(_) => false,
-    }
+/// Whether the store already has its table; the connection's error when
+/// the store does not open.
+pub(crate) async fn has_table(lancedb_dir: &str) -> anyhow::Result<bool> {
+    let table = crate::write::table::WriteTable::connect(lancedb_dir).await?;
+    Ok(matches!(table.open_existing().await, Ok(Some(_))))
 }
 
 /// `ensureTable()` as each of `lookups` concurrent lookups runs it on a

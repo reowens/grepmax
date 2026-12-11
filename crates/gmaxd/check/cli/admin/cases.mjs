@@ -139,6 +139,11 @@ function addCases(ctx) {
     write(path.join(ctx.W, "outer", "a", "x.ts"), "export const x = 1;\n");
     registered(ctx, [entry(`${ctx.W}/outer/a`, "a", { chunkCount: 7 }), entry(`${ctx.W}/outer/b`, "b")]);
   };
+  const stubGmaxd = () => {
+    write(path.join(ctx.W, "stub-gmaxd"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ctx.W}/gmaxd-argv.log'\n`);
+    fs.chmodSync(path.join(ctx.W, "stub-gmaxd"), 0o755);
+    write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", gmaxd: path.join(ctx.W, "stub-gmaxd") }));
+  };
   const worktree = () => {
     fs.mkdirSync(path.join(ctx.W, "wt"), { recursive: true });
     write(path.join(ctx.W, "wt", ".git"), "gitdir: /src/main/.git/worktrees/wt\n");
@@ -150,7 +155,10 @@ function addCases(ctx) {
     { name: "add already no count", argv: ["add"], cwd: "repo", setup: () => { const root = gitRepo(ctx); registered(ctx, [{ root, name: "repo" }]); } },
     { name: "add covered", argv: ["add", "<W>/outer/a/deep", "--no-index"], setup: () => { fs.mkdirSync(path.join(ctx.W, "outer", "a", "deep"), { recursive: true }); registered(ctx, [entry(`${ctx.W}/outer/a`, "a")]); } },
     { name: "add absorb refused", argv: ["add", "<W>/outer"], setup: children },
-    { name: "add absorb no daemon", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, handoffs: ["watch --daemon -b"] },
+    // The daemon it starts is Node's on both sides: a stub gmaxd stands in,
+    // as Node's indexes the absorbed children while racing its own index
+    // maintenance, which leaves a log that differs from run to run.
+    { name: "add absorb no daemon", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: () => { children(); stubGmaxd(); }, handoffs: ["watch --daemon -b"] },
     { name: "add absorb daemon up", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, daemon: true },
     { name: "add absorb quarantined", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, env: { GMAX_NO_AUTOSTART: "1" }, handoffs: ["add"] },
     { name: "add home blocked", argv: ["add", "<W>/home"] },
@@ -567,8 +575,8 @@ function storeMaintenanceCases(ctx) {
     ["fts-refresh check quarantined", ["fts-refresh", "--table", T, "--check", "--expected-version", "8"], store(), noAutostart],
     ["fts-refresh check store home quarantined", ["fts-refresh", "--table", "<W>/alt/lancedb/chunks.lance", "--check", "--expected-version", "8"], both(store(alt), () => write(path.join(alt, "safety-stop.json"), "{}"))],
     ["fts-refresh check lease held", ["fts-refresh", "--table", T, "--check", "--expected-version", "8"], both(store(), holdShared)],
-    ["fts-refresh check", ["fts-refresh", "--table", T, "--check", "--expected-version", "8"], store()],
-    ["fts-refresh run stale version", ["fts-refresh", "--table", T, "--run", "--expected-version", "3"], store()],
+    ["fts-refresh check", ["fts-refresh", "--table", T, "--check", "--expected-version", "8"], store(), { cleanupRuntime: true }],
+    ["fts-refresh run stale version", ["fts-refresh", "--table", T, "--run", "--expected-version", "3"], store(), { cleanupRuntime: true }],
 
     ["recover help", ["recover", "--help"]],
     ["recover status", ["recover", "--table", T], store()],

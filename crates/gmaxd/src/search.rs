@@ -7,7 +7,7 @@
 //! Seeds lift fusion scores as `seed-weight.ts` does (see `seed.rs`), and
 //! `GMAX_PAGERANK=1` adds the PageRank tiebreaker (see `pagerank.rs`).
 
-use crate::encode::{COLBERT_DIM, Encoder};
+use crate::encode::{COLBERT_DIM, Encoder, QueryEncoding};
 use crate::rank::{self, Intent, Preference};
 use crate::store::{Store, collect};
 use anyhow::{Result, anyhow};
@@ -670,9 +670,48 @@ pub async fn search(
     filters: Option<&Value>,
     path_prefix: Option<&str>,
 ) -> Result<SearchResponse> {
-    let t0 = std::time::Instant::now();
+    let embedded = embed(encoder, query)?;
+    search_embedded(store, embedded, query, top_k.map(|k| k as f64), opts, filters, path_prefix).await
+}
+
+/// A query embedded ahead of its search: the encoding, when the embedding
+/// started and how long it took.
+pub struct Embedded {
+    pub enc: QueryEncoding,
+    pub started: std::time::Instant,
+    pub encode_ms: u128,
+}
+
+/// `pool.encodeQuery(query)`, the search's first step.
+pub fn embed(encoder: &Encoder, query: &str) -> Result<Embedded> {
+    let started = std::time::Instant::now();
+    let enc = encoder.encode_query(query).map_err(|e| anyhow!("query embedding failed: {e}"))?;
+    Ok(Embedded { enc, started, encode_ms: started.elapsed().as_millis() })
+}
+
+/// `limit` when [`search_embedded`] reads it as `Searcher.search` does: a
+/// finite number, a fraction included unless its `limit * 5` candidates
+/// pass 500 with no `GMAX_PRE_K` to replace them.
+pub fn carried_limit(limit: f64) -> Option<f64> {
+    let pre_k_set = rank::env_int("GMAX_PRE_K").is_some_and(|n| n > 0);
+    (limit.is_finite() && (limit.fract() == 0.0 || limit * 5.0 <= 500.0 || pre_k_set)).then_some(limit)
+}
+
+/// `Searcher.search` after the query is embedded ([`embed`]): what runs
+/// against the store. `top_k` is a JavaScript number, a fraction included;
+/// one whose `top_k * 5` passes 500 needs `GMAX_PRE_K` ([`carried_limit`]).
+pub async fn search_embedded(
+    store: &Store,
+    embedded: Embedded,
+    query: &str,
+    top_k: Option<f64>,
+    opts: &SearchOptions,
+    filters: Option<&Value>,
+    path_prefix: Option<&str>,
+) -> Result<SearchResponse> {
+    let Embedded { enc, started: t0, encode_ms } = embedded;
     let mut timings = Timings::default();
-    let final_limit = top_k.unwrap_or(10);
+    let final_limit = top_k.unwrap_or(10.0);
     let mut do_rerank = opts.rerank;
     let requested_rerank = do_rerank;
     let mut diag = opts.diagnostics.then(Diag::default);
@@ -705,14 +744,13 @@ pub async fn search(
     };
     let symbol_query = rank::as_symbol_query(query);
 
-    let enc = encoder.encode_query(query).map_err(|e| anyhow!("query embedding failed: {e}"))?;
-    timings.encode_ms = t0.elapsed().as_millis();
+    timings.encode_ms = encode_ms;
     if enc.colbert_dim != COLBERT_DIM {
         return Err(anyhow!("Query ColBERT dim ({}) != Config ({COLBERT_DIM})", enc.colbert_dim));
     }
 
     let where_clause = rank::build_where_clause(path_prefix, filters);
-    let pre_k = env_pos_int("GMAX_PRE_K", (final_limit * 5).max(500));
+    let pre_k = env_pos_int("GMAX_PRE_K", (final_limit * 5.0).max(500.0) as usize);
     let pagerank_enabled = std::env::var("GMAX_PAGERANK").as_deref() == Ok("1") && path_prefix.is_some();
     let seeds = &opts.seeds;
     let need_defined = pagerank_enabled || symbol_query.is_some() || !seeds.symbols.is_empty();
@@ -911,14 +949,15 @@ pub async fn search(
     let rerank_top = env_pos_int("GMAX_RERANK_TOP", 20);
     let env_blend = rank::env_float("GMAX_RERANK_BLEND");
     let fused_weight = if env_blend.is_finite() && env_blend >= 0.0 { env_blend } else { 0.5 };
-    let stage2_keep = stage2_k.max(final_limit);
+    // `slice(0, max(STAGE2_K, finalLimit))`: a fraction keeps its floor.
+    let stage2_keep = (stage2_k as f64).max(final_limit) as usize;
     let stage2: Vec<Cand> = top_candidates.iter().take(stage2_keep).cloned().collect();
     if let Some(d) = diag.as_mut() {
         d.capture("pooled", &stage2);
     }
     let settings = |extra: Option<(usize, f64)>| {
         let mut s = json!({
-            "finalLimit": final_limit,
+            "finalLimit": num(final_limit),
             "preK": pre_k,
             "rrfK": 60,
             "stage1K": stage1_k,
@@ -1132,7 +1171,7 @@ pub async fn search(
         } else if let Some(d) = diag.as_mut() {
             d.file_limited.insert(item.rec.key());
         }
-        if diversified.len() >= final_limit {
+        if diversified.len() as f64 >= final_limit {
             break;
         }
     }

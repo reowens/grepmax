@@ -53,10 +53,23 @@ pub enum Context<'a> {
     /// `new Searcher(vectorDb)` threw this (a quarantined host's pool): its
     /// `[pool]` line, and the review goes on without context.
     PoolDenied(String),
-    /// Node's CLI over this store directory: `new Searcher` spawns the
-    /// process's pool, and the store opens at the first lookup, creating a
-    /// missing table.
+    /// Node's `VectorDB` over this store directory, as the CLI and the MCP
+    /// server run it: `new Searcher` spawns the process's pool, and the
+    /// store opens at the first lookup, creating a missing table.
     Cli(&'a str),
+}
+
+/// The store a `Cli` context opened: closed and its lease released when the
+/// gathering ends, or when a cancelled review is dropped first.
+struct Opened(Option<(Store, crate::lease::StoreLease)>);
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        if let Some((store, mut lease)) = self.0.take() {
+            drop(store);
+            let _ = lease.release();
+        }
+    }
 }
 
 /// `reviewCommit({ commitRef, projectRoot, verbose })`: with `verbose`, the
@@ -90,7 +103,7 @@ pub async fn review_commit_traced(
     let _ = std::fs::create_dir_all(home.join("lancedb"));
     let _ = std::fs::create_dir_all(home.join("cache"));
     let (mut context_text, mut risk_text) = (String::new(), String::new());
-    let (mut opened, mut fresh) = (None, false);
+    let (mut opened, mut fresh, mut failed) = (Opened(None), false, false);
     let context = match context {
         Context::Cli(lancedb) => {
             crate::cli::embed_local::spawn_pool();
@@ -100,11 +113,16 @@ pub async fn review_commit_traced(
             // create fail, so no tool answers and each risk lookup keeps its
             // default.
             let lookups = 6 * symbols.len() + changed_files.len();
+            // A store that does not open fails them all at once.
             if lookups > 0 {
-                fresh = lookups > 1 && !crate::cli::admin::review::has_table(lancedb).await;
-                opened = crate::cli::admin::review::open_on_first_lookup(lancedb, lookups).await.ok();
+                let table = crate::cli::admin::review::has_table(lancedb).await;
+                fresh = lookups > 1 && matches!(table, Ok(false));
+                if table.is_ok() {
+                    opened.0 = crate::cli::admin::review::open_on_first_lookup(lancedb, lookups).await.ok();
+                }
+                failed = opened.0.is_none();
             }
-            match &opened {
+            match &opened.0 {
                 Some((store, _)) => Context::Store(store),
                 None => Context::Unopened,
             }
@@ -123,7 +141,17 @@ pub async fn review_commit_traced(
             }
             Some(gathered)
         }
-        Context::Unopened | Context::Cli(_) => Some(Kept::default()),
+        Context::Unopened | Context::Cli(_) => {
+            // Each risk lookup over a store that failed to open keeps its
+            // defaults.
+            if failed {
+                let rows = risk::compute_risk_table(block(|| risk::unopened_risk_inputs(commit_ref, root)));
+                if !rows.is_empty() {
+                    risk_text = risk::format_risk_table(&rows, false);
+                }
+            }
+            Some(Kept::default())
+        }
         Context::PoolDenied(denied) => {
             crate::cli::out::stderr(&format!("[pool] {denied}\n"));
             trace(&format!("context gathering failed: {denied}"));
@@ -138,10 +166,7 @@ pub async fn review_commit_traced(
         }
         trace(&format!("context: {} peek, {} impact, {} related", kept.peeks.len(), kept.impacts.len(), kept.related.len()));
     }
-    if let Some((store, mut lease)) = opened {
-        drop(store);
-        let _ = lease.release();
-    }
+    drop(opened);
 
     let system = build_system_prompt(&languages);
     let user = build_user_prompt(&info, &diff_text, &symbols, &context_text, &risk_text);

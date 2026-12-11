@@ -8,7 +8,6 @@ use super::exec::{self, Exec, StoreCtx};
 use super::tools::{err, ok, tool_error};
 use crate::cli::admin::jsobj::js_pretty;
 use crate::cli::admin::review::{read_report, report_text};
-use crate::cli::embed_local;
 use crate::cli::home::global_root;
 use crate::cli::project::{ensure_project_paths, with_local_store};
 use crate::cli::store_access::{Failure, js_string};
@@ -54,9 +53,9 @@ pub fn review_commit(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> 
 }
 
 /// `reviewCommit` and the result's text. An empty diff answers before the
-/// store opens or the model's settings are read; a store that does not
-/// open leaves the review without graph context, as Node's failed context
-/// gathering does.
+/// store opens or the model's settings are read; the store opens at the
+/// context's first lookup, and one that does not open leaves the review
+/// without graph context, as Node's failed lookups do.
 fn run_review(exec: &Exec, commit: &str, root: &str) -> Result<String, String> {
     let clean = |commit: &str, duration: f64| format!("Clean commit ({commit}) — no issues found in {}s.", js::number_string(duration));
     if diff::extract_diff(commit, root).is_none() {
@@ -67,19 +66,12 @@ fn run_review(exec: &Exec, commit: &str, root: &str) -> Result<String, String> {
     let lancedb = ensure_project_paths(root).lancedb_dir;
     // `new Searcher(vectorDb)` comes first in the context gathering, and a
     // quarantined host's pool refuses it: the review goes on without context.
-    let opened = match embed_local::spawn_denied() {
-        Some(denied) => Err(Failure::Error(denied)),
-        None => with_local_store(&lancedb, async |store| {
-            Ok(exec::cancellable(exec, review::review_commit(Some(store), &home, &config, commit, root)).await)
-        }),
+    let context = match crate::cli::ipc::daemon_start_denied_reason() {
+        Some(reason) => review::Context::PoolDenied(format!("Worker spawn denied: {reason}")),
+        None => review::Context::Cli(&lancedb),
     };
-    let reviewed = match opened {
-        Ok(r) => r,
-        Err(_) => {
-            let rt = runtime().map_err(|e| e.to_string())?;
-            rt.block_on(exec::cancellable(exec, review::review_commit(None, &home, &config, commit, root)))
-        }
-    };
+    let rt = runtime().map_err(|e| e.to_string())?;
+    let reviewed = rt.block_on(exec::cancellable(exec, review::review_commit_traced(context, &home, &config, commit, root, false)));
     let rev = reviewed.map_err(|f| f.message().to_string())?.map_err(|e| e.to_string())?;
     if rev.clean {
         return Ok(clean(&rev.commit, rev.duration));
@@ -111,7 +103,7 @@ pub fn review_risk(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> Re
     }
     let mut payload = Map::new();
     payload.insert("symbols".into(), json!(symbols));
-    let resp = match exec::graph_verb(exec, ctx, "graph.risk", &root, payload) {
+    let resp = match exec::graph_verb_with(exec, ctx, "graph.risk", &root, payload, &|wire| risk_in_process(exec, ctx, wire)) {
         Ok(r) => r,
         Err(f) => return Ok(tool_error("Risk ranking failed", &f)),
     };
@@ -140,4 +132,32 @@ pub fn review_risk(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> Re
     } else {
         ok(&risk::format_risk_table(&rows, true), None)
     })
+}
+
+/// `localStore((deps) => runGraphRisk(...))`: each lookup catches its own
+/// failure, so a store that does not open leaves every symbol's defaults.
+fn risk_in_process(exec: &Exec, ctx: &StoreCtx, wire: &Map<String, Value>) -> Result<Value, Failure> {
+    exec::local_stage(exec)?;
+    let opened = with_local_store(&ctx.lancedb_dir, async |store| {
+        let verbs = crate::verbs::Ctx { store, home: None };
+        Ok(crate::verbs::dispatch(&verbs, "graph.risk", wire).await.unwrap_or(Value::Null))
+    });
+    let resp = match opened {
+        Ok(resp) => resp,
+        Err(_) => {
+            let symbols = wire.get("symbols").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            let facts: Vec<Value> = symbols
+                .iter()
+                .take(crate::verbs::graph::MAX_RISK_SYMBOLS)
+                .map(|symbol| json!({"symbol": symbol, "file": "", "line": 0, "callerCount": 0, "hasTests": false}))
+                .collect();
+            json!({"ok": true, "facts": facts})
+        }
+    };
+    exec::check_cancellation()?;
+    if resp.get("ok") == Some(&Value::Bool(true)) {
+        Ok(resp)
+    } else {
+        Err(Failure::Error(resp.get("error").and_then(Value::as_str).unwrap_or("Unknown error").to_string()))
+    }
 }

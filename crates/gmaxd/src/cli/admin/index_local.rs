@@ -7,10 +7,12 @@ pub(crate) use crate::cli::hand_off;
 use crate::cli::home::{global_root, shared_root};
 use crate::cli::out::{is_tty, js_number, stderr};
 use crate::generation::registry::{FullSyncStamp, get_project_raw, stamp_project_full_sync};
-use crate::index::sync::{SyncOptions, SyncProgress, SyncResult, initial_sync};
+use crate::index::sync::{SyncOptions, SyncProgress, SyncResult, initial_sync, timer_line};
+use crate::index::worker::{FileResult, Worker, WorkerError};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -185,6 +187,28 @@ pub fn onnx_runtime_library() -> String {
     pkg.join("bin/napi-v6").join(std::env::consts::OS).join(arch).join("libonnxruntime.so.1").display().to_string()
 }
 
+/// The pool's worker as Node runs it on a host without MLX: its first
+/// embedding batch warns that it falls back to ONNX.
+struct PoolWorker(crate::index::worker::EmbedWorker);
+
+static MLX_WARNED: AtomicBool = AtomicBool::new(false);
+
+impl Worker for PoolWorker {
+    fn process_file_until(
+        &self,
+        abs_path: &str,
+        project_root: &str,
+        reusable_keys: Option<&HashSet<String>>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<FileResult, WorkerError> {
+        let result = self.0.process_file_until(abs_path, project_root, reusable_keys, stop)?;
+        if result.records.len() > result.reused.len() && !MLX_WARNED.swap(true, Ordering::SeqCst) {
+            stderr("[embed] MLX unavailable, falling back to CPU (ONNX)\n");
+        }
+        Ok(result)
+    }
+}
+
 /// `initialSync({ projectRoot, onProgress })` in-process, with what the
 /// caller stamps afterwards.
 pub struct LocalSync {
@@ -216,7 +240,12 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             if let Ok(mut pr) = progress.lock() {
                 pr.update(p.processed as f64, p.indexed as f64, Some(&p.file_path), None);
             }
+            // `getWorkerPool()` right after the scan starts spawns the pool.
+            if p.file_path == "Scanning..." {
+                crate::cli::embed_local::spawn_pool();
+            }
         })),
+        timers: true,
         ..Default::default()
     };
     std::fs::create_dir_all(&paths.lancedb_dir)?;
@@ -225,14 +254,18 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
         let mut meta = crate::index::cli::open_meta(&format!("{}/meta.lmdb", paths.cache_dir))?;
         let models = models_home().join("models");
         let embedder = crate::embed::Embedder::new(&models, Path::new(&onnx_runtime_library()))?;
-        let worker = EmbedWorker { embedder: Arc::new(embedder) };
+        let worker = PoolWorker(EmbedWorker { embedder: Arc::new(embedder) });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let started = Instant::now();
         rt.block_on(async {
             let db = crate::write::table::WriteTable::connect(&paths.lancedb_dir).await?;
             let result = initial_sync(&db, &mut meta, &worker, &options).await?;
             if !dry_run && (result.indexed > 0 || result.stale > 0 || result.final_policy_deletes > 0) {
+                let fts = Instant::now();
                 record_skipped_maintenance(&paths.lancedb_dir);
+                stderr(&format!("{}\n", timer_line("FTS", fts)));
             }
+            stderr(&format!("{}\n", timer_line("Total", started)));
             let prefix = if root.ends_with('/') { root.to_string() } else { format!("{root}/") };
             let chunk_count = if result.degraded || dry_run {
                 0.0

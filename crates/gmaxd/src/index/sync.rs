@@ -76,6 +76,21 @@ pub struct SyncOptions {
     /// `maxConcurrency`: files [`initial_sync_shared`] keeps in flight (0
     /// counts as 1).
     pub concurrency: usize,
+    /// The walk's `timer("index", "Walk")` line, as the CLI's direct mode
+    /// prints it; the caller prints the FTS and Total lines.
+    pub timers: bool,
+}
+
+/// `timer(tag, label)`'s line once stopped: `[index] Walk: 0.4s`, in
+/// minutes past 60 s.
+pub fn timer_line(label: &str, start: std::time::Instant) -> String {
+    let ms = start.elapsed().as_millis() as f64;
+    let elapsed = if ms > 60_000.0 {
+        format!("{}min", crate::cli::out::to_fixed(ms / 60_000.0, 1))
+    } else {
+        format!("{}s", crate::cli::out::to_fixed(ms / 1000.0, 1))
+    };
+    format!("[index] {label}: {elapsed}")
 }
 
 /// `InitialSyncProgress`; `total` stays 0 while the run goes, as in Node.
@@ -659,6 +674,7 @@ async fn sync(db: &WriteTable, meta: &mut dyn MetaStore, files: Files<'_>, optio
         result: SyncResult::default(),
     };
     s.progress("Scanning...");
+    let walk_started = std::time::Instant::now();
     let mut walked = Vec::new();
     walk(&walk_root, &s.policy, &mut s.state, &mut |rel| {
         if stopped() {
@@ -732,6 +748,9 @@ async fn sync(db: &WriteTable, meta: &mut dyn MetaStore, files: Files<'_>, optio
     }
     if stopped() {
         s.should_skip_cleanup = true;
+    }
+    if options.timers {
+        eprintln!("{}", timer_line("Walk", walk_started));
     }
     eprintln!("[index] Walk: {} files", s.result.walked_files);
     eprintln!(

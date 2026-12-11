@@ -8,9 +8,10 @@ use super::exec::{self, Exec, StoreCtx};
 use super::review::{llm_unavailable, runtime};
 use super::tools::{err, ok};
 use crate::cli::admin::jsobj::js_parse;
+use crate::cli::admin::review::{has_table, open_on_first_lookup};
 use crate::cli::embed_local;
 use crate::cli::home::global_root;
-use crate::cli::project::{ensure_project_paths, with_local_store};
+use crate::cli::project::ensure_project_paths;
 use crate::cli::read::common::graph_work_note;
 use crate::cli::read::search_format::doc_status_tag;
 use crate::cli::store_access::Failure;
@@ -18,6 +19,7 @@ use crate::daemon::commands::llm::config::{LlmConfig, get_llm_config};
 use crate::daemon::commands::llm::review::{api, strip_think_tags};
 use crate::daemon::commands::llm::tools::{clamp_depth, execute_tool, rel};
 use crate::daemon::commands::llm::js;
+use crate::lease::StoreLease;
 use crate::store::Store;
 use crate::verbs::graph::builder::Builder;
 use anyhow::{Result, anyhow, bail};
@@ -100,11 +102,10 @@ fn run(exec: &Exec, question: &str, root: &str, max_rounds: f64) -> Result<Optio
     if !embed_local::can_embed(&crate::generation::config::read_global_config(&global_root())) {
         return Ok(None);
     }
-    let answered = with_local_store(&lancedb, async |store| {
-        let mut tools = Opened { store, root };
-        Ok(exec::cancellable(exec, rounds(&config, question, max_rounds, false, &mut tools)).await)
-    })
-    .map_err(|f| anyhow!("{}", f.message()))?;
+    let rt = runtime()?;
+    let mut tools = FirstLookup { lancedb: &lancedb, root, opened: None };
+    let answered = rt.block_on(exec::cancellable(exec, rounds(&config, question, max_rounds, false, &mut tools)));
+    tools.close();
     match answered {
         Ok(investigated) => investigated.map(|i| Some(i.answer)),
         Err(f) => bail!("{}", f.message()),
@@ -149,15 +150,66 @@ pub(crate) trait Tools {
     async fn run(&mut self, name: &str, args: &Map<String, Value>) -> String;
 }
 
-/// Every tool over a store opened before the rounds.
-pub(crate) struct Opened<'a> {
-    pub store: &'a Store,
+/// The tools over Node's `VectorDB`, which takes its lease and opens the
+/// store at the first lookup a tool makes, creating a missing table then.
+/// A store that does not open is tried again at the next tool call, and the
+/// call answers LanceDB's error.
+pub(crate) struct FirstLookup<'a> {
+    pub lancedb: &'a str,
     pub root: &'a str,
+    pub opened: Option<(Store, StoreLease)>,
 }
 
-impl Tools for Opened<'_> {
+impl FirstLookup<'_> {
+    /// `vectorDb.close()`: the store dropped and its lease released.
+    pub fn close(&mut self) {
+        if let Some((store, mut lease)) = self.opened.take() {
+            drop(store);
+            let _ = lease.release();
+        }
+    }
+}
+
+impl Tools for FirstLookup<'_> {
     async fn run(&mut self, name: &str, args: &Map<String, Value>) -> String {
-        execute(name, args, self.store, self.root).await
+        if let Some(refused) = refused(name, args) {
+            return refused;
+        }
+        if self.opened.is_none() {
+            // A search embeds its query before its first lookup, which then
+            // finds no table and creates it (an empty store has no results)
+            // or fails to open the store.
+            let table = if name == "search" { Some(has_table(self.lancedb).await) } else { None };
+            let new_table = matches!(table, Some(Ok(false)));
+            if new_table || matches!(table, Some(Err(_))) {
+                let encoded = embed_local::encode_only(&js::string(args.get("query")));
+                encoded.print_log();
+                if let Err(e) = encoded.response {
+                    return format!("(error: {e})");
+                }
+            }
+            if let Some(Err(e)) = table {
+                return format!("(error: {})", lance_message(&e));
+            }
+            match open_on_first_lookup(self.lancedb, first_lookups(name, args)).await {
+                Ok(opened) => self.opened = Some(opened),
+                Err(e) => return format!("(error: {})", lance_message(&e)),
+            }
+            if new_table {
+                return "(no results)".into();
+            }
+        }
+        let Some((store, _)) = &self.opened else { unreachable!("opened above") };
+        execute(name, args, store, self.root).await
+    }
+}
+
+/// The message Node's LanceDB binding throws: the connection's own error,
+/// without the `connect` context this process adds.
+fn lance_message(e: &anyhow::Error) -> String {
+    match e.chain().nth(1) {
+        Some(source) if e.to_string() == "connect" => source.to_string(),
+        _ => e.to_string(),
     }
 }
 

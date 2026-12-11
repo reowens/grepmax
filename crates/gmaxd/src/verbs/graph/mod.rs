@@ -22,7 +22,7 @@ const DEAD_TOP_CALLERS: usize = 3;
 const MAX_NEIGHBOR_HOPS: i64 = 5;
 const MAX_PATH_HOPS: i64 = 10;
 const MAX_SUBGRAPH_FILES: usize = 500;
-const MAX_RISK_SYMBOLS: usize = 200;
+pub(crate) const MAX_RISK_SYMBOLS: usize = 200;
 const RISK_SYMBOL_CONCURRENCY: usize = 4;
 const FOOTER_TIMEOUT_MS: u64 = 1500;
 

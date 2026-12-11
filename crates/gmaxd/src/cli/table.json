@@ -4149,10 +4149,7 @@
      "hidden": false,
      "hasParser": false,
      "parser": null,
-     "defaultValue": {
-      "json": "false",
-      "value": false
-     },
+     "defaultValue": null,
      "defaultValueDescription": null,
      "presetArg": null,
      "envVar": null,

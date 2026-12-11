@@ -183,6 +183,19 @@ pub fn encode_only(query: &str) -> Searched<()> {
     Searched { response, log }
 }
 
+/// `pool.encodeQuery(query)` as `Searcher.search` runs it, before its first
+/// lookup takes the store's lease: the spawn line, then the encode, whose
+/// line is written when it ends, as the pool writes it.
+pub fn embed_query(query: &str, own_pool: bool) -> anyhow::Result<crate::search::Embedded> {
+    if own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
+        crate::cli::out::stderr(&format!("{}\n", spawn_line()));
+    }
+    let (encoder, waited) = encoder()?;
+    let embedded = crate::search::embed(&encoder, query)?;
+    crate::cli::out::stderr(&format!("[pool] encodeQuery waited {waited}ms, encoded {}ms\n", embedded.encode_ms));
+    Ok(embedded)
+}
+
 /// `new Searcher(vectorDb).search(...)` over `store`, the query embedded
 /// in this process.
 pub async fn search(store: &crate::store::Store, req: Request<'_>) -> Searched {

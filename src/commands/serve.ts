@@ -38,6 +38,31 @@ const LOOPBACK_HOST = "127.0.0.1";
 const MAX_BODY_BYTES = 1_000_000;
 export const MAX_HTTP_SEARCH_LIMIT = 50;
 
+/** Set on the `--background` child, which never backgrounds again. */
+export const SERVE_CHILD_ENV = "GMAX_SERVE_CHILD";
+const DEFAULT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** `GMAX_SERVE_IDLE_TIMEOUT_MS` (1 to 999999999), or 30 minutes. */
+export function serveIdleTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const raw = env.GMAX_SERVE_IDLE_TIMEOUT_MS;
+  return raw && /^[1-9]\d{0,8}$/.test(raw)
+    ? Number(raw)
+    : DEFAULT_IDLE_TIMEOUT_MS;
+}
+
+/**
+ * The child is started with the command line as typed, so `-b` can still be
+ * in it, alone or in a group such as `-bp 5000`; the marker is what stops it.
+ */
+export function shouldBackground(
+  background: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return background && !env[SERVE_CHILD_ENV];
+}
+
 class HttpRequestError extends Error {
   constructor(
     readonly status: number,
@@ -386,7 +411,7 @@ export const serve = new Command("serve")
     "Deprecated: configure daemon CPU mode with gmax config",
     false,
   )
-  .option("--no-idle-timeout", "Disable the 30-minute idle shutdown", false)
+  .option("--no-idle-timeout", "Disable the 30-minute idle shutdown")
   .action(async (_args, cmd) => {
     const options: {
       port: string;
@@ -424,10 +449,8 @@ export const serve = new Command("serve")
       return;
     }
 
-    if (options.background) {
-      const args = process.argv
-        .slice(2)
-        .filter((arg) => arg !== "-b" && arg !== "--background");
+    if (shouldBackground(options.background)) {
+      const args = process.argv.slice(2);
       const safeName = path
         .basename(projectRoot)
         .replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -439,7 +462,11 @@ export const serve = new Command("serve")
           detached: true,
           stdio: ["ignore", out, err],
           cwd: process.cwd(),
-          env: { ...process.env, GMAX_BACKGROUND: "true" },
+          env: {
+            ...process.env,
+            GMAX_BACKGROUND: "true",
+            [SERVE_CHILD_ENV]: "1",
+          },
         });
         const childPid = await waitForChildSpawn(child);
         child.unref();
@@ -534,11 +561,13 @@ export const serve = new Command("serve")
       registered = true;
 
       if (options.idleTimeout) {
-        idleTimer = setInterval(() => {
-          if (Date.now() - lastActivity > 30 * 60 * 1000) {
-            void shutdown();
-          }
-        }, 60_000);
+        const idleMs = serveIdleTimeoutMs();
+        idleTimer = setInterval(
+          () => {
+            if (Date.now() - lastActivity > idleMs) void shutdown();
+          },
+          Math.min(60_000, idleMs),
+        );
         idleTimer.unref();
       }
 

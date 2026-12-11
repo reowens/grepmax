@@ -15,6 +15,7 @@
 // wrapper that logs every hand-off to Node; a case of a ported command that
 // hands off fails unless the case expects it.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -66,7 +67,7 @@ const ctx = { W, FIXTURE, RUST, ORT_LIB, VERSION, home: path.join(W, "home"), da
 
 function baseEnv(c) {
   const env = {
-    PATH: `${stubs}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+    PATH: `${stubs}:${c.cleanupRuntime ? `${uvBin}:` : ""}${path.dirname(process.execPath)}:/usr/bin:/bin`,
     LANG: process.env.LANG ?? "C.UTF-8",
     HOME: ctx.home,
     GMAX_HOME: ctx.data,
@@ -92,10 +93,47 @@ function fresh(c) {
   for (const d of [ctx.home, path.join(ctx.home, ".gmax"), ctx.data, path.join(W, "neutral")]) fs.mkdirSync(d, { recursive: true });
   fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(ctx.home, ".gmax", "models"));
   fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "grammars"), path.join(ctx.home, ".gmax", "grammars"));
+  if (c.cleanupRuntime) cleanupRuntime();
   c.setup?.(ctx);
 }
 
-const SKIP_DIRS = new Set([".cache", "lancedb", "lancedb.lease", "cache", "models", "grammars", "node_modules"]);
+// A case's `cleanupRuntime` gives Node's store helpers (fts.py, prune.py)
+// what prepareCleanupRuntime finds on a host that has run them before: uv on
+// PATH, alone in its folder, and the pinned environment under
+// ~/.gmax/runtimes. The environment is built once per run at the path it is
+// used from (W is the same for every case), with its files copied rather
+// than linked from uv's cache, and copied in for each side; uv's cache
+// folder, which its check creates under HOME, is made beforehand.
+const uvBin = path.join(OUT, "uv-bin");
+const RUNTIME_TEMPLATE = path.join(OUT, "lance-runtime");
+const MAINTENANCE = path.join(GMAX, "lance-maintenance");
+const RUNTIME_NAME = `lance-cleanup-${createHash("sha256")
+  .update(fs.readFileSync(path.join(MAINTENANCE, "pyproject.toml")))
+  .update(fs.readFileSync(path.join(MAINTENANCE, "uv.lock")))
+  .digest("hex")
+  .slice(0, 16)}`;
+function cleanupRuntime() {
+  const runtimes = path.join(ctx.home, ".gmax", "runtimes");
+  const environment = path.join(runtimes, RUNTIME_NAME);
+  fs.mkdirSync(runtimes, { mode: 0o700 });
+  fs.mkdirSync(path.join(ctx.home, ".cache"));
+  if (!fs.existsSync(RUNTIME_TEMPLATE)) {
+    const uv = spawnSync("sh", ["-c", "command -v uv"], { encoding: "utf8" }).stdout.trim();
+    if (!uv) throw new Error("uv is not on PATH; Node's cleanup runtime needs it");
+    fs.mkdirSync(uvBin, { recursive: true });
+    fs.symlinkSync(uv, path.join(uvBin, "uv"));
+    const r = spawnSync(uv, ["sync", "--locked", "--project", MAINTENANCE, "--no-dev", "--no-python-downloads", "--no-build"], {
+      env: { ...process.env, UV_PROJECT_ENVIRONMENT: environment, UV_LINK_MODE: "copy" },
+      encoding: "utf8",
+    });
+    if (r.status !== 0) throw new Error(`uv sync for the cleanup runtime failed: ${r.stderr}`);
+    spawnSync("cp", ["-a", environment, RUNTIME_TEMPLATE]);
+  } else {
+    spawnSync("cp", ["-a", RUNTIME_TEMPLATE, environment]);
+  }
+}
+
+const SKIP_DIRS = new Set([".cache", "lancedb", "lancedb.lease", "cache", "models", "grammars", "node_modules", "runtimes"]);
 function snapshot() {
   const files = {};
   const walk = (dir) => {
@@ -135,6 +173,7 @@ const NORMALIZE = [
   [/\(PID: \d+/g, "(PID: <pid>"],
   [/PID:\d+/g, "PID:<pid>"],
   [/"timingsMs":\{[^}]*\}/g, '"timingsMs":<ms>'],
+  [/"elapsedMs":\d+/g, '"elapsedMs":<ms>'],
   // blocked-add.log records the process's own command line: node and
   // dist/bin.js for Node, the gmax binary for Rust.
   [/"argv":\[[^\]]*\]/g, '"argv":<argv>'],
@@ -199,15 +238,36 @@ async function stopDaemon(child) {
 }
 
 // A daemon the command itself started (spawn_daemon) is stopped by its pid
-// file, only when it is a process this run's tree owns.
-function stopSpawnedDaemon() {
+// file, only when it is a process this run's tree owns: its command line
+// names the tree (gmaxd), or its environment does (Node's daemon retitles
+// itself `gmax-daemon`, so its command line names nothing). The daemon goes
+// on indexing after the command exits, so its log is left to go quiet first,
+// and the snapshot waits for it to exit: otherwise each side's snapshot
+// catches the log at a different line, and the daemon outlives the case.
+async function stopSpawnedDaemon() {
+  let pid;
   try {
-    const pid = Number.parseInt(fs.readFileSync(path.join(ctx.data, "daemon.pid"), "utf8"), 10);
-    if (pid > 0) {
-      const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8");
-      if (cmdline.includes(W)) process.kill(pid, "SIGTERM");
-    }
+    pid = Number.parseInt(fs.readFileSync(path.join(ctx.data, "daemon.pid"), "utf8"), 10);
+    const owned = (f) => fs.readFileSync(`/proc/${pid}/${f}`, "utf8").includes(W);
+    if (!(pid > 0) || !(owned("cmdline") || owned("environ"))) return;
+  } catch {
+    return;
+  }
+  const alive = () => fs.existsSync(`/proc/${pid}`);
+  const log = path.join(ctx.data, "logs", "daemon.log");
+  const size = () => (fs.existsSync(log) ? fs.statSync(log).size : 0);
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  let last = size();
+  for (let quiet = 0, waited = 0; alive() && quiet < 2000 && waited < 30_000; waited += 250) {
+    await sleep(250);
+    const now = size();
+    quiet = now === last ? quiet + 250 : 0;
+    last = now;
+  }
+  try {
+    process.kill(pid, "SIGTERM");
   } catch {}
+  for (let waited = 0; alive() && waited < 20_000; waited += 100) await sleep(100);
 }
 
 // --- The model ----------------------------------------------------------------
@@ -255,7 +315,7 @@ async function runSide(which, c) {
   const r = spawnSync(command, argv, { cwd: cwdOf(c), env, encoding: "utf8", timeout: 120_000, input: c.stdin ?? "" });
   if (llm) process.kill(llm, "SIGTERM");
   await stopDaemon(daemon);
-  stopSpawnedDaemon();
+  await stopSpawnedDaemon();
   const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];
   const files = c.noFiles ? {} : snapshot();
   return {

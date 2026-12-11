@@ -12,6 +12,7 @@ import * as path from "node:path";
 import { open, type RootDatabase } from "lmdb";
 import { PATHS } from "../../config";
 import type { IndexState } from "../output/index-state-footer";
+import { legacyLmdbKey, lmdbKey } from "../store/lmdb-key";
 
 export interface WatcherInfo {
   pid: number;
@@ -42,6 +43,44 @@ function getDb(): RootDatabase<WatcherInfo> {
   return _db;
 }
 
+type Db = RootDatabase<WatcherInfo>;
+
+/**
+ * The entry for a root: under its key (`lmdbKey`), or under the unescaped
+ * key an older gmax wrote for a long root holding a character 0 to 4.
+ */
+function read(db: Db, root: string): WatcherInfo | undefined {
+  const info = db.get(lmdbKey(root));
+  if (info !== undefined) return info;
+  const legacy = legacyLmdbKey(root);
+  return legacy === undefined ? undefined : db.get(legacy);
+}
+
+function write(db: Db, root: string, info: WatcherInfo): void {
+  db.put(lmdbKey(root), info);
+  removeLegacy(db, root);
+}
+
+function remove(db: Db, root: string): void {
+  db.remove(lmdbKey(root));
+  removeLegacy(db, root);
+}
+
+function removeLegacy(db: Db, root: string): void {
+  const legacy = legacyLmdbKey(root);
+  if (legacy !== undefined) db.remove(legacy);
+}
+
+/**
+ * The root a ranged entry is kept under: its `projectRoot`, which every
+ * entry is keyed by, since a long root an older gmax wrote with a
+ * character 0 to 4 reads back as an array or as another string.
+ */
+function rootOf(key: unknown, value: WatcherInfo): string | undefined {
+  if (typeof value.projectRoot === "string") return value.projectRoot;
+  return typeof key === "string" ? key : undefined;
+}
+
 function isProcessRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -66,11 +105,11 @@ function isAlive(info: WatcherInfo): boolean {
 export function registerWatcher(info: WatcherInfo): void {
   const db = getDb();
   // Prune any existing dead entry for this project
-  const existing = db.get(info.projectRoot);
+  const existing = read(db, info.projectRoot);
   if (existing && !isAlive(existing)) {
-    db.remove(info.projectRoot);
+    remove(db, info.projectRoot);
   }
-  db.put(info.projectRoot, { ...info, lastHeartbeat: Date.now() });
+  write(db, info.projectRoot, { ...info, lastHeartbeat: Date.now() });
 }
 
 export function updateWatcherStatus(
@@ -83,7 +122,9 @@ export function updateWatcherStatus(
   // Find entry by PID (iterate since key is projectRoot)
   for (const { key, value } of db.getRange()) {
     if (value && value.pid === pid) {
-      db.put(String(key), {
+      const root = rootOf(key, value);
+      if (root === undefined) continue;
+      write(db, root, {
         ...value,
         status,
         lastHeartbeat: Date.now(),
@@ -99,8 +140,10 @@ export function heartbeat(pid: number, indexState?: IndexState): void {
   const db = getDb();
   for (const { key, value } of db.getRange()) {
     if (value && value.pid === pid) {
+      const root = rootOf(key, value);
+      if (root === undefined) continue;
       const now = Date.now();
-      db.put(String(key), {
+      write(db, root, {
         ...value,
         lastHeartbeat: now,
         ...(indexState ? { indexState, indexStateAt: now } : {}),
@@ -113,7 +156,9 @@ export function unregisterWatcher(pid: number): void {
   const db = getDb();
   for (const { key, value } of db.getRange()) {
     if (value && value.pid === pid) {
-      db.remove(String(key));
+      const root = rootOf(key, value);
+      if (root === undefined) continue;
+      remove(db, root);
       return;
     }
   }
@@ -123,11 +168,11 @@ export function getWatcherForProject(
   projectRoot: string,
 ): WatcherInfo | undefined {
   const db = getDb();
-  const info = db.get(projectRoot);
+  const info = read(db, projectRoot);
   if (!info) return undefined;
   if (isAlive(info)) return info;
   // Clean stale entry
-  db.remove(projectRoot);
+  remove(db, projectRoot);
   return undefined;
 }
 
@@ -136,7 +181,8 @@ export function getWatcherCoveringPath(dir: string): WatcherInfo | undefined {
   const db = getDb();
   for (const { key, value } of db.getRange()) {
     if (!value) continue;
-    const root = String(key);
+    const root = rootOf(key, value);
+    if (root === undefined) continue;
     const prefix = root.endsWith("/") ? root : `${root}/`;
     if (resolved.startsWith(prefix) && isAlive(value)) {
       return value;
@@ -155,17 +201,18 @@ export function listWatchers(
 
   for (const { key, value } of db.getRange()) {
     if (!value) continue;
-    if (String(key) === DAEMON_KEY) continue;
+    const root = rootOf(key, value);
+    if (root === undefined || root === DAEMON_KEY) continue;
     if (options.includeStale || isAlive(value)) {
       alive.push(value);
     } else {
-      dead.push(String(key));
+      dead.push(root);
     }
   }
 
   // Prune dead entries
-  for (const key of dead) {
-    db.remove(key);
+  for (const root of dead) {
+    remove(db, root);
   }
 
   return alive;
@@ -205,7 +252,7 @@ export function getDaemonInfo(): WatcherInfo | undefined {
 
 export function unregisterWatcherByRoot(projectRoot: string): void {
   try {
-    getDb().remove(projectRoot);
+    remove(getDb(), projectRoot);
   } catch {}
 }
 

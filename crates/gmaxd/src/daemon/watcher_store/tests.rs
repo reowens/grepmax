@@ -66,7 +66,7 @@ fn a_standalone_entry_gives_its_leading_fields() {
 }
 
 fn get(store: &WatcherStore, key: &str) -> Option<WatcherInfo> {
-    let k = codec::encode_key(key).unwrap();
+    let k = codec::meta_key(key).unwrap();
     store.env.read(|t| Ok(t.get(&k)?.and_then(|v| decode::entry(&k, v)))).unwrap()
 }
 
@@ -214,4 +214,112 @@ fn long_values_are_stored_as_lmdb_js_compresses_them() {
     let p = get(&store, "/r/p1500").unwrap();
     assert_eq!(p.fields.len(), 6);
     assert!(matches!(field(&p, "lastHeartbeat"), Some(JsValue::Number(t)) if *t > T));
+}
+
+fn raw_keys(store: &WatcherStore) -> Vec<Vec<u8>> {
+    store
+        .env
+        .read(|t| {
+            let mut keys = Vec::new();
+            t.range(None, |k, _| {
+                keys.push(k.to_vec());
+                Ok(true)
+            })?;
+            Ok(keys)
+        })
+        .unwrap()
+}
+
+fn sorted_keys(infos: Vec<WatcherInfo>) -> Vec<String> {
+    let mut keys: Vec<String> = infos.into_iter().map(|w| w.key).collect();
+    keys.sort();
+    keys
+}
+
+fn sorted(roots: &[&String]) -> Vec<String> {
+    let mut roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+    roots.sort();
+    roots
+}
+
+#[test]
+fn long_roots_with_control_characters_round_trip() {
+    let dir = temp("long");
+    let store = WatcherStore::open_at(&dir.join("watchers.lmdb"), std::process::id() as f64).unwrap();
+    let long = format!("/w/{}", "r".repeat(70));
+    let roots = [format!("{long}\x00a"), format!("{long}\x02c"), format!("{long}\x04d"), format!("\x01{}", "s".repeat(70))];
+    for root in &roots {
+        store.register(&reg(root, "watching", None, false, None)).unwrap();
+    }
+    assert_eq!(sorted_keys(store.list(true).unwrap()), sorted(&roots.iter().collect::<Vec<_>>()));
+    store.heartbeat().unwrap();
+    for k in raw_keys(&store) {
+        assert!(matches!(codec::decode_key(&k), codec::Key::Str(s) if roots.contains(&s)), "{k:?}");
+    }
+    for root in &roots {
+        assert_eq!(get(&store, root).unwrap().key, *root);
+        store.unregister_root(root);
+    }
+    assert!(raw_keys(&store).is_empty());
+}
+
+/// Keys an older gmax wrote for long roots, unescaped as lmdb-js writes a
+/// long string: 1 and 2 read back as arrays, 4 is dropped. Each entry is
+/// read by its `projectRoot`; the heartbeat moves this process's to their
+/// escaped keys, and a removal takes the unescaped key with it.
+#[test]
+fn a_legacy_long_root_is_read_and_its_key_moved_or_removed() {
+    let dir = temp("legacy");
+    let me = std::process::id() as f64;
+    let store = WatcherStore::open_at(&dir.join("watchers.lmdb"), me).unwrap();
+    let long = format!("/w/{}", "r".repeat(70));
+    let one = format!("{long}\x01b");
+    let two = format!("{long}\x02c");
+    let four = format!("{long}\x04d");
+    let dead = format!("{long}\x01dead");
+    for (root, pid) in [(&one, me), (&two, me), (&four, me), (&dead, 999_999_999.0)] {
+        let mut fields = store.fields(&reg(root, "watching", None, false, None), now_ms());
+        fields[0].1 = JsValue::Number(pid);
+        let (_, v) = store.encode(root, &fields).unwrap();
+        store.env.write(|t| t.put(&codec::encode_key(root)?, &v)).unwrap();
+    }
+    assert_eq!(sorted_keys(store.list(true).unwrap()), sorted(&[&one, &two, &four, &dead]));
+    assert_eq!(sorted_keys(store.list(false).unwrap()), sorted(&[&one, &two, &four]));
+    store.heartbeat().unwrap();
+    store.unregister_root(&four);
+    let mut want = vec![codec::meta_key(&one).unwrap(), codec::meta_key(&two).unwrap()];
+    want.sort();
+    assert_eq!(raw_keys(&store), want);
+    assert_eq!(get(&store, &one).unwrap().key, one);
+    // A 4 before a 0 to 4 could be another root's new key, so that root's
+    // unescaped form is left alone.
+    let other = format!("{long}\x01x");
+    store.register(&reg(&other, "watching", None, false, None)).unwrap();
+    store.unregister_root(&format!("{long}\x04\x01x"));
+    assert!(get(&store, &other).is_some());
+}
+
+/// The Rust side of `check/watch/watchers.mjs`, which runs it with
+/// `--ignored`: applies the ops in the JSON file `$GMAXD_WATCHERS_OPS` names
+/// to the store there, as its pid, and writes each list's roots to its `out`.
+#[test]
+#[ignore]
+fn watchers_differential() {
+    let Some(file) = std::env::var_os("GMAXD_WATCHERS_OPS") else { return };
+    let spec: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let path = Path::new(spec["store"].as_str().unwrap());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let store = WatcherStore::open_at(path, spec["pid"].as_f64().unwrap()).unwrap();
+    let mut lists = Vec::new();
+    for op in spec["ops"].as_array().unwrap() {
+        let root = op["root"].as_str().unwrap_or_default();
+        match op["op"].as_str().unwrap() {
+            "register" => store.register(&reg(root, "watching", None, false, None)).unwrap(),
+            "list" => lists.push(store.list(op["stale"].as_bool().unwrap()).unwrap().into_iter().map(|w| w.key).collect::<Vec<_>>()),
+            "heartbeat" => store.heartbeat().unwrap(),
+            "unregisterRoot" => store.unregister_root(root),
+            other => panic!("unknown op {other}"),
+        }
+    }
+    std::fs::write(spec["out"].as_str().unwrap(), serde_json::to_vec(&lists).unwrap()).unwrap();
 }

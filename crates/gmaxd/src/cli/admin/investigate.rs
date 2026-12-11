@@ -7,24 +7,20 @@
 //! `search` for (a tier other than CPU, another `embedMode`, missing
 //! models), decided after `llm-start` and before anything prints.
 
-use super::review::{has_table, open_on_first_lookup};
 use super::{js_str, opt, opt_arg};
 use crate::cli::embed_local;
 use crate::cli::footer::truthy;
 use crate::cli::home::global_root;
 use crate::cli::ipc;
-use crate::cli::mcp::investigate::{Investigated, Tools, execute, first_lookups, refused, rounds};
+use crate::cli::mcp::investigate::{FirstLookup, Investigated, rounds};
 use crate::cli::mcp::review::runtime;
 use crate::cli::out::{error, js_number, log, stderr, to_fixed};
 use crate::cli::parse::Invocation;
 use crate::cli::project::{ensure_project_paths, find_project_root, resolve_root_or_exit};
 use crate::daemon::commands::llm::config::get_llm_config;
-use crate::daemon::commands::llm::js;
 use crate::daemon::commands::llm::review::api;
-use crate::lease::StoreLease;
-use crate::store::Store;
 use anyhow::{Result, bail};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::time::Instant;
 
 pub fn run(inv: &Invocation) -> i32 {
@@ -101,46 +97,6 @@ fn investigate(question: &str, root: &str, max_rounds: f64, verbose: bool) -> Re
     embed_local::spawn_pool();
     let mut tools = FirstLookup { lancedb: &lancedb, root, opened: None };
     let investigated = rt.block_on(rounds(&config, question, max_rounds, verbose, &mut tools));
-    if let Some((store, mut lease)) = tools.opened.take() {
-        drop(store);
-        let _ = lease.release();
-    }
+    tools.close();
     Ok((investigated?, wall))
-}
-
-/// The tools over Node's `VectorDB`, which takes its lease and opens the
-/// store at the first lookup a tool makes, creating a missing table then.
-struct FirstLookup<'a> {
-    lancedb: &'a str,
-    root: &'a str,
-    opened: Option<(Store, StoreLease)>,
-}
-
-impl Tools for FirstLookup<'_> {
-    async fn run(&mut self, name: &str, args: &Map<String, Value>) -> String {
-        if let Some(refused) = refused(name, args) {
-            return refused;
-        }
-        if self.opened.is_none() {
-            // A search embeds its query before its first lookup, which then
-            // finds no table and creates it: an empty store has no results.
-            let new_table = name == "search" && !has_table(self.lancedb).await;
-            if new_table {
-                let encoded = embed_local::encode_only(&js::string(args.get("query")));
-                encoded.print_log();
-                if let Err(e) = encoded.response {
-                    return format!("(error: {e})");
-                }
-            }
-            match open_on_first_lookup(self.lancedb, first_lookups(name, args)).await {
-                Ok(opened) => self.opened = Some(opened),
-                Err(e) => return format!("(error: {e})"),
-            }
-            if new_table {
-                return "(no results)".into();
-            }
-        }
-        let Some((store, _)) = &self.opened else { unreachable!("opened above") };
-        execute(name, args, store, self.root).await
-    }
 }

@@ -61,10 +61,10 @@ pub fn write_key_string(s: &str, out: &mut Vec<u8>) {
     }
 }
 
-/// A MetaCache key string: `write_key_string` with each character 0..=4
-/// escaped at any length. ordered-binary writes 64 or more UTF-16 units
-/// unescaped, which reads back as another key, so Node's MetaCache escapes
-/// those itself (`metaKey` in meta-cache.ts) and stores the short form.
+/// A MetaCache or watcher store key string: `write_key_string` with each
+/// character 0..=4 escaped at any length. ordered-binary writes 64 or more
+/// UTF-16 units unescaped, which reads back as another key, so Node escapes
+/// those itself (`lmdbKey` in store/lmdb-key.ts) and stores the short form.
 pub fn write_meta_key_string(s: &str, out: &mut Vec<u8>) {
     match s.encode_utf16().next() {
         Some(c) if c >= 28 => {}
@@ -79,8 +79,9 @@ pub fn write_meta_key_string(s: &str, out: &mut Vec<u8>) {
 }
 
 /// The key bytes lmdb-js writes for a string, refused as lmdb-js refuses one
-/// longer than `MAX_KEY_SIZE`. The empty string is the 27 prefix alone. The
-/// watcher store's keys; MetaCache's are `meta_key`.
+/// longer than `MAX_KEY_SIZE`. The empty string is the 27 prefix alone.
+/// MetaCache and the watcher store key with `meta_key`; these are the bytes
+/// an older gmax wrote (`legacy_meta_key`).
 pub fn encode_key(path: &str) -> Result<Vec<u8>> {
     encode_key_parts(&[path])
 }
@@ -90,7 +91,8 @@ pub fn encode_key_parts(parts: &[&str]) -> Result<Vec<u8>> {
     join_key_parts(parts, write_key_string)
 }
 
-/// The MetaCache key for a file path.
+/// The MetaCache key for a file path, and the watcher store's for a
+/// project root.
 pub fn meta_key(path: &str) -> Result<Vec<u8>> {
     meta_key_parts(&[path])
 }
@@ -100,10 +102,10 @@ pub fn meta_key_parts(parts: &[&str]) -> Result<Vec<u8>> {
     join_key_parts(parts, write_meta_key_string)
 }
 
-/// The key an older gmax wrote for a long path holding a character 0 to 4,
-/// which reads back as another key. `None` for any other path, and for one
-/// holding a 4 before a 0 to 4, whose bytes can be another path's
-/// `meta_key` (Node's `legacyKey`).
+/// The key an older gmax wrote for a long path or root holding a character
+/// 0 to 4, which reads back as another key. `None` for any other string, and
+/// for one holding a 4 before a 0 to 4, whose bytes can be another string's
+/// `meta_key` (Node's `legacyLmdbKey`).
 pub fn legacy_meta_key(path: &str) -> Option<Vec<u8>> {
     let b = path.as_bytes();
     if path.encode_utf16().count() < 0x40 || !b.iter().any(|&c| c <= 4) {
@@ -598,6 +600,25 @@ mod tests {
         assert!(encode_key(&"a".repeat(MAX_KEY_SIZE + 1)).is_err());
         assert_eq!(decode_key(b"/a/b.ts"), Key::Str("/a/b.ts".into()));
         assert_eq!(decode_key(b"marker-v1\0/repo"), Key::Parts(vec!["marker-v1".into(), "/repo".into()]));
+    }
+
+    /// The keys Node's watcher store wrote for 2 long project roots holding
+    /// characters 0 to 4 (`lmdbKey`), read back with a binary key encoding.
+    #[test]
+    fn watcher_store_root_keys_are_nodes() {
+        let hex = |b: &[u8]| b.iter().map(|c| format!("{c:02x}")).collect::<String>();
+        let first = format!("/w/{}\x00\x01\x04x", "r".repeat(61));
+        let second = format!("\x02{}", "s".repeat(63));
+        assert_eq!(hex(&meta_key(&first).unwrap()), format!("2f772f{}04000401040478", "72".repeat(61)));
+        assert_eq!(hex(&meta_key(&second).unwrap()), format!("1b0402{}", "73".repeat(63)));
+        for root in [&first, &second] {
+            assert_eq!(decode_key(&meta_key(root).unwrap()), Key::Str(root.clone()));
+        }
+        // The key an older gmax wrote is the unescaped bytes, except for a
+        // root holding a 4 before a 0 to 4, whose bytes could be another's.
+        assert_eq!(hex(&legacy_meta_key(&first).unwrap()), format!("2f772f{}00010478", "72".repeat(61)));
+        assert_eq!(hex(&legacy_meta_key(&second).unwrap()), format!("1b02{}", "73".repeat(63)));
+        assert_eq!(legacy_meta_key(&format!("/w/{}\x04\x01x", "r".repeat(61))), None);
     }
 
     #[test]

@@ -5,9 +5,8 @@
 //! headers in the same order, keep-alive and close rules, `100 Continue`,
 //! `417`, and the parser's `400`/`431` refusals.
 //!
-//! `--idle-timeout` is always false in Node (commander keeps the explicit
-//! `false` default of a lone `--no-idle-timeout`), so the idle timer is
-//! ported but never armed. Node's CLI runs, before anything prints, for a
+//! The idle timer is armed unless `--no-idle-timeout`: 30 minutes, or
+//! `GMAX_SERVE_IDLE_TIMEOUT_MS`. Node's CLI runs, before anything prints, for a
 //! `servers.json` that Node would throw on (not an array, a `null` entry) or
 //! whose `pid` is neither a number nor missing.
 
@@ -36,6 +35,27 @@ const MAX_BODY_BYTES: usize = 1_000_000;
 const MAX_HTTP_SEARCH_LIMIT: f64 = 50.0;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_SAFE_INTEGER: f64 = 9007199254740991.0;
+/// Set on the `--background` child, which never backgrounds again.
+const SERVE_CHILD_ENV: &str = "GMAX_SERVE_CHILD";
+const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// `serveIdleTimeoutMs`: `GMAX_SERVE_IDLE_TIMEOUT_MS` (1 to 999999999), or
+/// 30 minutes.
+fn idle_timeout(raw: Option<&str>) -> Duration {
+    match raw {
+        Some(v) if (1..=9).contains(&v.len()) && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit()) => {
+            Duration::from_millis(v.parse().unwrap_or(0))
+        }
+        _ => DEFAULT_IDLE_TIMEOUT,
+    }
+}
+
+/// `shouldBackground`: the child is started with the command line as typed,
+/// so `-b` can still be in it, alone or in a group such as `-bp 5000`; the
+/// marker is what stops it.
+fn should_background(background: bool, marker: Option<&std::ffi::OsStr>) -> bool {
+    background && marker.is_none_or(|m| m.is_empty())
+}
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.path.get(1).copied() {
@@ -235,7 +255,7 @@ fn serve(inv: &Invocation) -> i32 {
         ));
         return 0;
     }
-    if flag(inv, "background") {
+    if should_background(flag(inv, "background"), std::env::var_os(SERVE_CHILD_ENV).as_deref()) {
         return background(&root, &here);
     }
     foreground(inv, root, port as u16)
@@ -254,11 +274,11 @@ fn open_rotated_log(file: &std::path::Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new().create(true).append(true).open(file)
 }
 
-/// `--background`: the same command line without `-b`/`--background`,
-/// detached, its output appended to `logs/server-<name>.log`.
+/// `--background`: the same command line, detached and marked with
+/// `GMAX_SERVE_CHILD`, its output appended to `logs/server-<name>.log`.
 fn background(root: &str, here: &str) -> i32 {
     use std::os::unix::process::CommandExt;
-    let args: Vec<String> = original_argv().into_iter().filter(|a| a != "-b" && a != "--background").collect();
+    let args = original_argv();
     let log_file = global_root().join("logs").join(format!("server-{}.log", safe_name(root)));
     let spawned = (|| -> std::io::Result<u32> {
         let out_log = open_rotated_log(&log_file)?;
@@ -269,6 +289,7 @@ fn background(root: &str, here: &str) -> i32 {
             .args(&args)
             .current_dir(here)
             .env("GMAX_BACKGROUND", "true")
+            .env(SERVE_CHILD_ENV, "1")
             .stdin(std::process::Stdio::null())
             .stdout(out_log)
             .stderr(err_log);
@@ -487,10 +508,11 @@ fn foreground(inv: &Invocation, root: String, port: u16) -> i32 {
     srv.registered.store(true, Ordering::SeqCst);
     if flag(inv, "idleTimeout") {
         let srv = srv.clone();
+        let idle = idle_timeout(std::env::var("GMAX_SERVE_IDLE_TIMEOUT_MS").ok().as_deref());
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(60));
-                if srv.last_activity.lock().unwrap().elapsed() > Duration::from_secs(30 * 60) {
+                std::thread::sleep(idle.min(Duration::from_secs(60)));
+                if srv.last_activity.lock().unwrap().elapsed() > idle {
                     shutdown(0);
                 }
             }
@@ -1255,4 +1277,28 @@ fn send_search(input: &SearchInput, aborted: &dyn Fn() -> bool) -> Result<Value,
         }
     }
     Ok(js_order(ipc::send_until(&Value::Object(cmd), Some(65_000), Some(aborted))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_background_child_never_backgrounds_again() {
+        assert!(should_background(true, None));
+        assert!(!should_background(false, None));
+        assert!(!should_background(true, Some(OsStr::new("1"))));
+        assert!(should_background(true, Some(OsStr::new(""))));
+    }
+
+    #[test]
+    fn idle_timeout_reads_the_override_else_30_minutes() {
+        assert_eq!(idle_timeout(None), Duration::from_secs(30 * 60));
+        assert_eq!(idle_timeout(Some("500")), Duration::from_millis(500));
+        assert_eq!(idle_timeout(Some("999999999")), Duration::from_millis(999_999_999));
+        for bad in ["", "0", "-5", "05", "1.5", " 500", "5e2", "1000000000", "+5"] {
+            assert_eq!(idle_timeout(Some(bad)), Duration::from_secs(30 * 60), "{bad}");
+        }
+    }
 }

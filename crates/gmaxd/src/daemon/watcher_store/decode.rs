@@ -15,15 +15,26 @@ fn inflate(stored: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// The entry at `key`, fields in stored order; `None` when the key is not a
-/// string or the value is not an object.
+/// The entry at `key`, fields in stored order; `None` when the value is not
+/// an object. Its root is its `projectRoot`, which every entry is keyed by,
+/// since a long root an older gmax wrote with a character 0 to 4 reads back
+/// as an array or as another string (Node's `rootOf`); else the key when it
+/// is a string, else `None`.
 pub fn entry(key: &[u8], stored: &[u8]) -> Option<WatcherInfo> {
-    let Key::Str(key) = codec::decode_key(key) else { return None };
     let bytes = inflate(stored)?;
     let fields = match codec::decode_value(&bytes) {
         Ok(Decoded::Object(fields)) => fields,
         Ok(Decoded::Scalar(_)) => return None,
         Err(_) => leading_fields(&bytes)?,
+    };
+    let root = fields.iter().find(|(k, _)| k == "projectRoot").and_then(|(_, v)| match v {
+        JsValue::Str(s) => Some(s.clone()),
+        _ => None,
+    });
+    let key = match (root, codec::decode_key(key)) {
+        (Some(root), _) => root,
+        (None, Key::Str(key)) => key,
+        (None, _) => return None,
     };
     Some(WatcherInfo { key, fields })
 }

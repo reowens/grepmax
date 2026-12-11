@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "lmdb";
 import { expect, it } from "vitest";
+import { cachedEntry } from "../src/eval-relevance";
 import { MetaCache, type MetaEntry } from "../src/lib/store/meta-cache";
 
 it("reads all metadata keys and stops at the project directory boundary", async () => {
@@ -113,5 +114,32 @@ it("treats a long key written unescaped by an older gmax as a miss and drops it 
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("the relevance baseline reads a long path with a character 0 to 4 from the cache", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gmax-cache-eval-"));
+  const file = `${long}\x01b.ts`;
+  try {
+    const writer = new MetaCache(join(home, "cache/meta.lmdb"));
+    try {
+      writer.put(file, entry("escaped"));
+      await writer.flushed();
+    } finally {
+      await writer.close();
+    }
+    const cache = open<MetaEntry>({
+      path: join(home, "cache/meta.lmdb"),
+      compression: true,
+      readOnly: true,
+    });
+    try {
+      expect(cache.get(file)).toBeUndefined();
+      expect(cachedEntry(cache, file)?.hash).toBe("escaped");
+    } finally {
+      await cache.close();
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

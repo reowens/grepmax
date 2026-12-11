@@ -395,26 +395,44 @@ pub fn local_search(
         return Err(denied);
     }
     let config = if ctx.secondary { ctx.config.clone() } else { crate::generation::config::read_global_config(&global_root()) };
-    let Some(top_k) = embed_local::top_k(limit) else { return Ok(None) };
+    let Some(limit) = crate::search::carried_limit(limit) else { return Ok(None) };
     if !embed_local::can_embed(&config) || !embed_local::table_exists(&ctx.lancedb_dir) {
         return Ok(None);
     }
+    // `Searcher.search` embeds the query before its first lookup takes the
+    // store's lease, so a cancel during the embed ends the call there.
+    let embedded = embed_query(exec, query, ctx.secondary)?;
     // `localStore` checks the cancel once the store is open, and the
     // `Searcher` stops on `mcpSignal()`.
     let searched: Result<Option<crate::search::SearchResponse>, Failure> = crate::cli::project::with_local_store(&ctx.lancedb_dir, async |store| {
         if let Err(f) = check_cancellation() {
             return Ok(Err(f));
         }
-        let request = embed_local::Request { query, top_k, opts, filters, path_prefix, own_pool: ctx.secondary };
-        match cancellable(exec, embed_local::search(store, request)).await {
+        let search = crate::search::search_embedded(store, embedded, query, Some(limit), &opts, filters, path_prefix);
+        match cancellable(exec, search).await {
             Err(f) => Ok(Err(f)),
-            Ok(searched) => {
-                searched.print_log();
-                Ok(Ok(Some(searched.response?)))
-            }
+            Ok(response) => Ok(Ok(Some(response?))),
         }
     })?;
     searched
+}
+
+/// `pool.encodeQuery(query, mcpSignal())`: a cancel rejects the wait at
+/// once, while the encode runs on and writes its `[pool]` line when it ends.
+fn embed_query(exec: &Exec, query: &str, own_pool: bool) -> Result<crate::search::Embedded, Failure> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (tx, rx) = channel();
+    let text = query.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::cli::embed_local::embed_query(&text, own_pool));
+    });
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(20)) {
+            Ok(embedded) => return Ok(embedded?),
+            Err(RecvTimeoutError::Timeout) => exec.check().map_err(Failure::Error)?,
+            Err(RecvTimeoutError::Disconnected) => return Err(Failure::Error("query embedding failed".into())),
+        }
+    }
 }
 
 /// `localStore(fn)`'s `mcpOperation("Reading selected local store", ...)`
@@ -443,6 +461,32 @@ pub fn graph_verb(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: 
 /// `graph_verb` after its `Reading <verb>` stage, for callers that start
 /// several verbs at once (`Promise.all`) and so announce them all first.
 pub fn graph_read(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: Map<String, Value>) -> Result<Value, Failure> {
+    graph_read_with(ctx, verb, root, payload, &|wire| local_store(exec, ctx, verb, wire))
+}
+
+/// A graph verb's in-process run over its wire payload.
+pub type InProcess<'a> = dyn Fn(&Map<String, Value>) -> Result<Value, Failure> + 'a;
+
+/// `graph_verb` with its own in-process run over the wire payload.
+pub fn graph_verb_with(
+    exec: &Exec,
+    ctx: &StoreCtx,
+    verb: &str,
+    root: &str,
+    payload: Map<String, Value>,
+    in_process: &InProcess,
+) -> Result<Value, Failure> {
+    exec.stage(&format!("Reading {verb}"));
+    graph_read_with(ctx, verb, root, payload, in_process)
+}
+
+fn graph_read_with(
+    ctx: &StoreCtx,
+    verb: &str,
+    root: &str,
+    payload: Map<String, Value>,
+    in_process: &InProcess,
+) -> Result<Value, Failure> {
     check_cancellation()?;
     let mut wire = Map::new();
     wire.insert("projectRoot".into(), json!(root));
@@ -458,7 +502,7 @@ pub fn graph_read(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: 
         verb,
         StoreRead {
             daemon: &mut || send(&cmd, Some(60_000)),
-            in_process: &mut || local_store(exec, ctx, verb, &wire),
+            in_process: &mut || in_process(&wire),
             render: &mut Ok,
             fallback_on_oversize: true,
             extra_fallback: Some(&session_fallback),

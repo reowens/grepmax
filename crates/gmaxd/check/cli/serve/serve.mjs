@@ -13,7 +13,8 @@
 //   cli    help, option errors, refusals, `serve status`, `serve stop`
 //   down   no daemon, autostart off or GMAX_NO_DAEMON=1
 //   fake   a fake daemon on the scratch socket: routes, bad input, every
-//          daemon error, startup failures, SIGTERM, ports, --background
+//          daemon error, startup failures, SIGTERM, ports, the idle
+//          shutdown, --background (exactly 1 process, -b in a group too)
 //   real   the Rust daemon (`gmaxd serve`) on a copy of /tmp/gmax-ipc-contract
 // `--out` must be under /tmp and short: the daemon's socket path has a
 // length limit. Masked: pids, ports (as <P+n> from the side's base port),
@@ -54,12 +55,14 @@ const neutral = path.join(OUT, "n");
 const bin = path.join(OUT, "b");
 const nodeCalls = path.join(OUT, "node-calls.log");
 const fixtureRepo = path.join(FIXTURE, "repo");
-for (const d of [home, path.join(home, ".gmax"), neutral, bin, path.join(repo, ".git"), path.join(repo, "src"), path.join(repo, "tests")]) {
-  fs.mkdirSync(d, { recursive: true });
+for (const d of [home, path.join(home, ".gmax"), neutral, bin]) fs.mkdirSync(d, { recursive: true });
+function makeRepo() {
+  for (const d of [".git", "src", "tests"]) fs.mkdirSync(path.join(repo, d), { recursive: true });
+  fs.writeFileSync(path.join(repo, "src", "a.ts"), "export const a = 1;\n");
+  fs.symlinkSync("/etc", path.join(repo, "escape"));
+  fs.symlinkSync(path.join(repo, "src"), path.join(repo, "inner"));
 }
-fs.writeFileSync(path.join(repo, "src", "a.ts"), "export const a = 1;\n");
-fs.symlinkSync("/etc", path.join(repo, "escape"));
-fs.symlinkSync(path.join(repo, "src"), path.join(repo, "inner"));
+makeRepo();
 fs.cpSync(path.join(FIXTURE, "data"), realData, { recursive: true });
 for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(realData, f), { force: true });
 for (const d of ["models", "grammars"]) fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", d), path.join(home, ".gmax", d));
@@ -344,6 +347,29 @@ async function waitFor(pred, ms) {
   return false;
 }
 
+// Processes on the case's scratch home, the real daemon aside: a background
+// start leaves exactly 1.
+function scratchProcesses(gmaxHome, keep = []) {
+  const mark = `\0GMAX_HOME=${gmaxHome}\0`;
+  return fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d) && Number(d) !== process.pid && !keep.includes(Number(d)) && `\0${safeRead(`/proc/${d}/environ`)}`.includes(mark)).length;
+}
+
+// A background start that never registers may be a child backgrounding
+// itself again, each too short-lived to kill. Removing its working folder
+// makes the next spawn fail; then the case fails.
+async function stopRespawning(cwd, gmaxHome) {
+  const keep = realDaemon ? [realDaemon.pid] : [];
+  if (cwd.startsWith(`${OUT}/`)) {
+    fs.rmSync(cwd, { recursive: true, force: true });
+    await waitFor(() => scratchProcesses(gmaxHome, keep) === 0, 10_000);
+    if (cwd === repo) makeRepo();
+    else fs.mkdirSync(cwd, { recursive: true });
+  } else {
+    await waitFor(() => (stopScratchProcesses(keep), scratchProcesses(gmaxHome, keep) === 0), 10_000);
+  }
+  throw new Error(`background start registered no server; ${scratchProcesses(gmaxHome, keep)} scratch processes left`);
+}
+
 function readServers(dir) {
   const p = path.join(dir, "servers.json");
   return fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "<absent>";
@@ -370,6 +396,7 @@ for (const argv of [
   ["serve", "--bogus"], ["serve", "extra"], ["serve", "-p"], ["serve", "status", "extra"], ["serve", "stop", "--bogus"],
   ["serve", "-p", "abc"], ["serve", "-p", "0"], ["serve", "-p", "65536"], ["serve", "-p", "-1"], ["serve", "-p", "0x10"],
   ["serve", "-p", ""], ["serve", "--port=99999"], ["serve", "--cpu"], ["serve", "-p", "abc", "--cpu"],
+  ["serve", "--background=true"], ["serve", "-bx"],
 ]) add({ phase: "cli", argv });
 add({ phase: "cli", argv: ["serve", "--help"], env: { GMAX_PORT: "5555" } });
 add({ phase: "cli", argv: ["serve", "-p", "x"], env: { GMAX_PORT: "5555" } });
@@ -519,10 +546,20 @@ add({ phase: "fake", name: "port parse leniency", argv: ["serve", "-p", " {P}.9x
 add({ phase: "fake", name: "GMAX_PORT", argv: ["serve"], env: { GMAX_PORT: "{P}" }, requests: [H()], stop: "SIGTERM" });
 add({ phase: "fake", name: "privileged port", argv: ["serve", "-p", "80"] });
 add({ phase: "fake", name: "--no-idle-timeout", argv: ["serve", "-p", "{P}", "--no-idle-timeout"], requests: [H()], stop: "SIGTERM" });
+// Idle shutdown: armed by default, off with --no-idle-timeout.
+add({ phase: "fake", name: "idle timeout", argv: ["serve", "-p", "{P}"], env: { GMAX_SERVE_IDLE_TIMEOUT_MS: "500" } });
+add({ phase: "fake", name: "idle timeout, activity", argv: ["serve", "-p", "{P}"], env: { GMAX_SERVE_IDLE_TIMEOUT_MS: "3000" }, requests: [H(), { ...H(), delay: 1000 }, { ...H(), delay: 1000 }] });
+add({ phase: "fake", name: "idle timeout off", argv: ["serve", "-p", "{P}", "--no-idle-timeout"], env: { GMAX_SERVE_IDLE_TIMEOUT_MS: "500" }, ready: 2500, requests: [H()], stop: "SIGTERM" });
+add({ phase: "fake", name: "idle timeout bad value", argv: ["serve", "-p", "{P}"], env: { GMAX_SERVE_IDLE_TIMEOUT_MS: "5e2" }, ready: 2500, requests: [H()], stop: "SIGTERM" });
 
 // Background.
 add({ phase: "fake", name: "background", argv: ["serve", "-b", "-p", "{P}"], background: true, requests: [H(), S({ query: "bg" })], stop: "SIGTERM" });
 add({ phase: "fake", name: "background long flag", argv: ["serve", "-p", "{P}", "--background", "--no-idle-timeout"], background: true, requests: [H()], stop: "SIGTERM" });
+// -b inside a short-flag group: the child gets the command line as typed and
+// must not background again.
+add({ phase: "fake", name: "background in a group", argv: ["serve", "-bp", "{P}"], background: true, requests: [H()], stop: "SIGTERM" });
+add({ phase: "fake", name: "background in a group, attached port", argv: ["serve", "-bp{P}"], background: true, requests: [H()], stop: "SIGTERM" });
+add({ phase: "fake", name: "background twice in a group", argv: ["serve", "-bbp", "{P}", "-b"], background: true, requests: [H()], stop: "SIGTERM" });
 add({ phase: "fake", name: "background fails", argv: ["serve", "-b", "-p", "{P}"], background: true, daemon: { "ensure-project": '{"type":"done","ok":false,"error":"bg nope"}\n' }, bgExit: true });
 add({ phase: "fake", name: "background log rotates", argv: ["serve", "-b", "-p", "{P}"], background: true, setup: () => {
   fs.mkdirSync(path.join(data, "logs"), { recursive: true });
@@ -600,7 +637,7 @@ async function runSide(side, c) {
     if (c.bgExit) {
       await sleep(1500);
     } else {
-      await waitFor(() => {
+      const registered = await waitFor(() => {
         try {
           const list = JSON.parse(readServers(gmaxHome));
           const mine = list.find((s) => s.port >= base && s.port < base + 10);
@@ -610,6 +647,9 @@ async function runSide(side, c) {
           return false;
         }
       }, 15_000);
+      if (!registered) await stopRespawning(c.cwd ?? repo, gmaxHome);
+      await sleep(500);
+      out.procs = scratchProcesses(gmaxHome, realDaemon ? [realDaemon.pid] : []);
     }
   } else if (c.readyOn && fake) {
     // Startup has reached the daemon command named, however slow it is.
@@ -634,8 +674,10 @@ async function runSide(side, c) {
       return base;
     }
   })();
+  // A background start's own process has exited; its server is serverPid.
+  const down = () => (c.background ? !alive(serverPid) : !!exit);
   for (const r of c.requests ?? []) {
-    if (exit) break;
+    if (down()) break;
     if (r.delay) await sleep(r.delay);
     if (fake) fake.state.reply = r.reply ?? null;
     if (r.dropDaemon && fake) await fake.close();
@@ -643,11 +685,11 @@ async function runSide(side, c) {
   }
   if (fake) fake.state.reply = null;
   let open = null;
-  if (c.open && !exit) {
+  if (c.open && !down()) {
     open = http(port, c.open);
     await sleep(400);
   }
-  if (c.stop && !exit && alive(serverPid)) {
+  if (c.stop && !down() && alive(serverPid)) {
     const t0 = Date.now();
     process.kill(serverPid, c.stop);
     const gone = await waitFor(() => !alive(serverPid), 15_000);
@@ -689,7 +731,7 @@ async function runSide(side, c) {
 let realDaemon = null;
 const results = [];
 const label = (c) => `[${c.phase}] ${c.name ? `${c.name}: ` : ""}gmax ${c.argv.join(" ")}${c.env ? ` ${JSON.stringify(c.env)}` : ""}${c.cwd ? ` (cwd ${c.cwd})` : ""}`;
-const KEYS = ["stdout", "stderr", "exit", "http", "servers", "logs", "shutdown", "killed", "ipc", "handoffs"];
+const KEYS = ["stdout", "stderr", "exit", "http", "servers", "logs", "shutdown", "killed", "ipc", "handoffs", "procs"];
 try {
   for (const c of cases) {
     const name = label(c);
@@ -705,6 +747,7 @@ try {
       continue;
     }
     const differs = KEYS.filter((k) => JSON.stringify(node[k]) !== JSON.stringify(rust[k]));
+    if ([node.procs, rust.procs].some((n) => n !== undefined && n !== 1)) differs.push("procs not 1");
     const same = differs.length === 0;
     results.push({ label: name, same, differs, node, rust });
     console.log(`${same ? "same" : "DIFF"}  ${name}${same ? "" : `  (${differs.join(", ")})`}`);

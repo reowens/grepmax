@@ -535,8 +535,10 @@ the Rust binary on a scratch home and compares them byte for byte:
 | `check/cli/serve/serve.mjs --rust <gmaxd> --out <dir>` | `gmax serve`, `serve status` and `serve stop` in the phases cli, down, fake and real: output, exit, every raw HTTP response (only `Date` masked), servers.json, the background log, a shutdown-time bucket and the fake daemon's lines; `<dir>` under /tmp and at most 40 characters |
 
 All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
-from run to run (pids, timings, timestamps, disk-free figures); a difference left in a run is a
-finding, never a mask to add without reading it.
+from run to run (pids, timings, timestamps, disk-free figures), plus, in `replay.mjs`, the
+registry path of the lance-io source file that LanceDB's IO errors name, which differs between
+Node's prebuilt binding and this crate; a difference left in a run is a finding, never a mask to
+add without reading it.
 
 ---
 

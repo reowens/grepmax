@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { open } from "lmdb";
+import { open, type RootDatabase } from "lmdb";
 import { PATHS } from "./config";
 import {
   matchesTarget,
@@ -14,6 +14,7 @@ import {
   sourceExclusions,
   summarizeRelevance,
 } from "./lib/eval/relevance-baseline";
+import { metaKey } from "./lib/store/meta-cache";
 import type { ChunkType, SearchResponse } from "./lib/store/types";
 import {
   type DaemonResponse,
@@ -39,6 +40,20 @@ function git(root: string) {
   } catch {
     return null;
   }
+}
+
+type CacheEntry = { hash: string; hasVectors?: boolean };
+
+/**
+ * A file's metadata cache entry, under MetaCache's key for it (`metaKey`),
+ * so a long path holding a character 0 to 4 is found. The cache is opened
+ * without lmdb-js's value cache, so each read sees the daemon's last write.
+ */
+export function cachedEntry(
+  cache: RootDatabase<CacheEntry>,
+  file: string,
+): CacheEntry | undefined {
+  return cache.get(metaKey(file));
 }
 
 async function run() {
@@ -96,7 +111,7 @@ async function run() {
   const before = await sendDaemonCommand({ cmd: "status" });
   if (!before.ok) throw new Error("Cannot capture daemon status");
   const registry = listProjects();
-  const cache = open<{ hash: string; hasVectors?: boolean }>({
+  const cache = open<CacheEntry>({
     path: path.join(PATHS.globalRoot, "cache/meta.lmdb"),
     compression: true,
     readOnly: true,
@@ -135,7 +150,7 @@ async function run() {
         targetRows: rows.rows,
         cache: files.map((file) => ({
           file,
-          ...cache.get(path.join(root, file)),
+          ...cachedEntry(cache, path.join(root, file)),
         })),
       });
     }
@@ -160,7 +175,7 @@ async function run() {
           for (const reason of sourceExclusions(
             t.sourceSha256,
             sha256(fs.readFileSync(file)),
-            cache.get(file)?.hash,
+            cachedEntry(cache, file)?.hash,
           ))
             exclusions.add(reason);
           const indexed = (inventory.targetRows as Record<string, unknown>[][])
@@ -235,7 +250,7 @@ async function run() {
           for (const reason of sourceExclusions(
             t.sourceSha256,
             sha256(fs.readFileSync(file)),
-            cache.get(file)?.hash,
+            cachedEntry(cache, file)?.hash,
           ))
             exclusions.add(reason);
         }

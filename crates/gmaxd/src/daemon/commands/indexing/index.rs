@@ -83,6 +83,7 @@ fn run_sync(projects: &Projects, job: Reindex) -> Result<Synced> {
         on_progress: Some(job.on_progress),
         stop: Some(job.stop),
         concurrency: pool.as_ref().map_or(1, |p| p.limits().window),
+        timers: false,
     };
     let mut lease =
         if job.shared_lease { Some(StoreLease::acquire_shared(Options::new(&store).role("gmaxd index"))?) } else { None };
