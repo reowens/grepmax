@@ -5,9 +5,9 @@
 //! `--dry-run`, a per-project `gmax serve`, the colored TTY view, a
 //! skeleton the daemon did not send, a `--name` pattern Rust cannot compile,
 //! and, with no daemon: a model tier, mode or setup `embed_local` cannot
-//! embed for, a `-m` below 1, `--skeleton` without `--agent`, a project with
-//! no rows (first-run indexing), and autostart left on (`launchWatcher`
-//! would start a daemon).
+//! embed for, a `-m` below 1, `--skeleton` without `--agent`, and a project
+//! with no rows (first-run indexing). With autostart on, the in-process path
+//! starts the watcher as Node's does (`admin::add::launch_watcher`).
 
 use crate::cli::hand_off;
 use super::common::{flag, get_project, opt_list, opt_str, parse_int, resolve_scope, warn_cross_project_dim, warn_stale_chunker, warn_stale_embedding};
@@ -444,29 +444,14 @@ enum Step {
     Answer(Value),
 }
 
-/// `isLocked(paths.dataDir)`: a `LOCK` whose pid is alive.
-fn is_locked() -> bool {
-    let Ok(text) = std::fs::read_to_string(global_root().join("LOCK")) else { return false };
-    let first = text.trim().split('\n').next().unwrap_or("").trim_start();
-    let digits: String = first.chars().take_while(char::is_ascii_digit).collect();
-    let Ok(pid) = digits.parse::<i64>() else { return false };
-    if pid <= 0 {
-        return false;
-    }
-    if pid > i32::MAX as i64 {
-        return true;
-    }
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) }
-}
-
 /// `runSearch`'s in-process branch (`search-run.ts`): the store, the lock
 /// warning, `launchWatcher`, then `Searcher.search`, with the graph
 /// `renderSearchOutput` builds from the store. The response has the
 /// daemon's shape. Node runs it, decided before anything prints, where
 /// `embed_local` cannot embed as its worker would, for `--skeleton` (Node's
-/// in-process skeletonizer), a project with no rows (first-run indexing),
-/// and when `launchWatcher` could start a daemon.
+/// in-process skeletonizer) and a project with no rows (first-run indexing).
+/// Before searching it calls `launchWatcher(projectRoot)`, which may start a
+/// daemon, unless the daemon is bypassed or a test runner is set.
 fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     use crate::cli::embed_local;
     let config = crate::generation::config::read_global_config(&global_root());
@@ -479,7 +464,6 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     let lancedb_dir = ensure_project_paths(l.project_root).lancedb_dir;
     if !embed_local::can_embed(&config)
         || (flag(l.inv, "skeleton") && !agent && !l.cross)
-        || (launches && ipc::autostart_disabled_reason().is_none())
         || !embed_local::table_exists(&lancedb_dir)
     {
         return Step::HandOff;
@@ -511,9 +495,12 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         if let Err(f) = pre.emit() {
             return Ok(Step::Failed(f));
         }
-        let locked = is_locked();
+        let locked = crate::cli::commands::status::is_locked();
         if !agent && locked {
             out::warn("⚠️  Warning: Indexing in progress... search results may be incomplete.");
+        }
+        if launches && let crate::cli::admin::add::Launch::SpawnFailed(message) = crate::cli::admin::add::launch_watcher(l.project_root) {
+            out::warn(&format!("[search] {message}"));
         }
         if let Some(denied) = embed_local::spawn_denied() {
             return Ok(Step::Failed(Failure::Error(denied)));

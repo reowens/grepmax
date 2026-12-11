@@ -50,7 +50,7 @@ pub fn run(inv: &Invocation) -> i32 {
 }
 
 /// `isLocked(PATHS.globalRoot)`.
-fn is_locked() -> bool {
+pub(crate) fn is_locked() -> bool {
     let Ok(text) = std::fs::read_to_string(global_root().join("LOCK")) else { return false };
     let first = text.trim().split('\n').next().unwrap_or("").trim_start();
     let digits: String = first.chars().take_while(char::is_ascii_digit).collect();

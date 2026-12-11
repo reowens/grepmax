@@ -3,7 +3,7 @@
 
 mod list;
 pub(crate) mod project;
-mod status;
+pub(crate) mod status;
 
 use super::parse::Invocation;
 use serde_json::Value;

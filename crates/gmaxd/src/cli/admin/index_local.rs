@@ -162,7 +162,9 @@ pub fn setup_ready() -> bool {
 }
 
 /// `onnxRuntimeLibrary()`: `onnxruntime-node` as `require.resolve` finds it
-/// from Node's CLI entry, then its bundled library for this platform.
+/// from Node's CLI entry (`GMAX_NODE_ENTRY`, else the installed
+/// `dist/bin.js`), then its bundled library for this platform. Only the
+/// entry's folder is read, so the entry file itself need not exist.
 pub fn onnx_runtime_library() -> String {
     let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
         format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", std::env::var("HOME").unwrap_or_default())

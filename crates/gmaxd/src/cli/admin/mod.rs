@@ -2,7 +2,7 @@
 //! `doctor`, the installers and the rest). A name listed in `COMMANDS` runs
 //! here; any other runs Node's CLI.
 
-mod add;
+pub(crate) mod add;
 mod compact;
 mod config;
 mod decline;
@@ -10,7 +10,7 @@ mod doctor;
 mod fts_refresh;
 mod globalcfg;
 mod index;
-mod index_local;
+pub(crate) mod index_local;
 mod install_claude;
 mod install_codex;
 mod install_droid;

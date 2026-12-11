@@ -7,6 +7,8 @@
 //
 // Scratch phases (a copy of /tmp/gmax-ipc-contract, as differ.mjs makes it):
 //   down    no daemon, autostart off so nothing starts one
+//   autostart  no daemon, autostart on: in-process search starts one through
+//           launchWatcher, which the harness stops after each side
 //   up      the Rust daemon (`gmaxd serve`) on the scratch home
 //   bypass  the daemon up and GMAX_NO_DAEMON=1
 // `--live <project root>` adds read-only cases against the live daemon on the
@@ -394,6 +396,16 @@ const contextCases = [
 const ALL = { search: searchCases, peek: peekCases, trace: traceCases, impact: impactCases, dead: deadCases, audit: auditCases, similar: similarCases, surprises: surprisesCases, extract: extractCases, skeleton: skeletonCases, symbols: symbolsCases, log: logCases, test: testCases, related: relatedCases, context: contextCases };
 const which = (args.commands ?? Object.keys(ALL).join(",")).split(",");
 const scratchCases = which.flatMap((k) => ALL[k] ?? []).map((c) => (Array.isArray(c) ? { cwd: "repo", argv: c } : c));
+// The no-daemon search with autostart on. Each run may start a daemon or a
+// per-project watcher, so the set is kept small.
+const autostartCases = which.includes("search")
+  ? [
+      ["search", "add two numbers"],
+      ["search", "add two numbers", "--agent"],
+      ["search", "multiply", "-m", "3", "--agent"],
+      ["search", "calculator total", "--compact"],
+    ].map((argv) => ({ cwd: "repo", argv }))
+  : [];
 
 // Read-only cases on the live daemon. Kept to the daemon-answered paths.
 const liveCases = [
@@ -509,6 +521,7 @@ function compare(phase, c, runEnv, opts = {}) {
   const name = label(phase, c);
   if (args.only && !name.includes(args.only)) return;
   const node = run("node", c, runEnv);
+  opts.after?.();
   if (opts.twice) {
     const again = run("node", c, runEnv);
     if (again.stdout !== node.stdout || again.stderr !== node.stderr || again.code !== node.code) {
@@ -518,9 +531,37 @@ function compare(phase, c, runEnv, opts = {}) {
     }
   }
   const rust = run("rust", c, runEnv);
+  opts.after?.();
   const same = node.stdout === rust.stdout && node.stderr === rust.stderr && node.code === rust.code;
   results.push({ label: name, same, node, rust });
   console.log(`${same ? "same" : "DIFF"}  ${name}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
+}
+
+// Stops every daemon or watcher a run started on the scratch home (found by
+// its GMAX_HOME), then clears the socket and pid file it left.
+function stopSpawned() {
+  const mark = `\0GMAX_HOME=${data}\0`;
+  const pids = [];
+  for (const d of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(d) || Number(d) === process.pid) continue;
+    try {
+      if (`\0${fs.readFileSync(`/proc/${d}/environ`, "utf8")}`.includes(mark)) pids.push(Number(d));
+    } catch {}
+  }
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {}
+  }
+  const deadline = Date.now() + 20_000;
+  while (pids.some((pid) => fs.existsSync(`/proc/${pid}`)) && Date.now() < deadline) spawnSync("sleep", ["0.1"]);
+  for (const pid of pids.filter((p) => fs.existsSync(`/proc/${p}`))) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+  fs.rmSync(path.join(data, "daemon.sock"), { force: true });
+  fs.rmSync(path.join(data, "daemon.pid"), { force: true });
 }
 
 const socket = path.join(data, "daemon.sock");
@@ -529,6 +570,11 @@ try {
   for (const c of scratchCases) compare("down", c, { ...env, GMAX_NO_AUTOSTART: "1" });
   if (fs.existsSync(socket) || fs.existsSync(path.join(data, "daemon.pid"))) {
     throw new Error("a daemon started during the down phase");
+  }
+  try {
+    for (const c of autostartCases) compare("autostart", c, env, { after: stopSpawned });
+  } finally {
+    stopSpawned();
   }
   daemon = await startDaemon();
   for (const c of scratchCases) compare("up", c, env);

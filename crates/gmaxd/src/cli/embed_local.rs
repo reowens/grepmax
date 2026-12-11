@@ -11,6 +11,7 @@
 //! pool's quarantine refusal. The `[pool]` lines Node's pool writes come back
 //! in [`Searched::log`] for the caller to print in Node's order.
 
+use crate::cli::admin::index_local::onnx_runtime_library;
 use crate::cli::home::{global_root, shared_root};
 use crate::cli::store_access::Failure;
 use crate::encode::Encoder;
@@ -40,30 +41,6 @@ pub fn setup_ready() -> bool {
     dense.exists() && colbert.exists()
 }
 
-/// `onnxRuntimeLibrary()`: `onnxruntime-node` as `require.resolve` finds it
-/// from Node's CLI entry (`GMAX_NODE_ENTRY`, else the installed
-/// `dist/bin.js`), then its bundled library for this platform. Only the
-/// entry's folder is read, so the entry file itself need not exist.
-fn onnx_runtime_library() -> PathBuf {
-    let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", std::env::var("HOME").unwrap_or_default())
-    });
-    let start = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
-    let pkg = start
-        .ancestors()
-        .filter(|d| d.file_name().is_none_or(|n| n != "node_modules"))
-        .map(|d| d.join("node_modules").join("onnxruntime-node"))
-        .find(|d| d.join("package.json").is_file())
-        .and_then(|d| std::fs::canonicalize(d).ok())
-        .unwrap_or_else(|| start.join("node_modules").join("onnxruntime-node"));
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        other => other,
-    };
-    pkg.join("bin/napi-v6").join(std::env::consts::OS).join(arch).join("libonnxruntime.so.1")
-}
-
 /// `readGlobalConfig().embedMode`: the stored mode when truthy, else the
 /// host's default.
 fn embed_mode(config: &Map<String, Value>) -> String {
@@ -81,7 +58,7 @@ fn embed_mode(config: &Map<String, Value>) -> String {
 pub fn can_embed(config: &Map<String, Value>) -> bool {
     let configured = crate::generation::resolve_generation(config).ok().map(|g| g.fingerprint);
     setup_ready()
-        && onnx_runtime_library().is_file()
+        && Path::new(&onnx_runtime_library()).is_file()
         && embed_mode(config) == "cpu"
         && configured == Some(crate::generation::embedder_generation().fingerprint)
 }
@@ -123,7 +100,7 @@ fn encoder() -> anyhow::Result<(Arc<Encoder>, u128)> {
     }
     let started = Instant::now();
     let threads = crate::daemon::commands::projects::host::pool_onnx_threads(&global_root());
-    let embedder = crate::embed::Embedder::with_threads(&models_home().join("models"), &onnx_runtime_library(), threads)?;
+    let embedder = crate::embed::Embedder::with_threads(&models_home().join("models"), Path::new(&onnx_runtime_library()), threads)?;
     let e = Arc::new(Encoder::on(Arc::new(embedder)));
     *slot = Some(e.clone());
     Ok((e, started.elapsed().as_millis()))
