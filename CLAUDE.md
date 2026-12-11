@@ -491,12 +491,37 @@ shutdown drain (at most 30 s), never killed.
 is the CLI. It parses with commander's rules from Node's command table (`src/cli/table.json`,
 dumped from `src/cli-program.ts` by `check/cli/table.ts`; regenerate it with
 `node --import tsx crates/gmaxd/check/cli/table.ts > crates/gmaxd/src/cli/table.json` whenever a
-command, option or help text changes) and prints Node's help and errors. Commands listed in a
-group's `COMMANDS` run in Rust; any other runs Node's CLI with the same arguments (`GMAX_NODE`,
-`GMAX_NODE_ENTRY`, default the installed `dist/bin.js`). The hooks are `gmaxd hook <name>`, not
-`gmax hook`, which Node reads as a search. `check/cli/differ.mjs --rust <gmaxd> --out <dir>`
-compares each case's stdout, stderr and exit code with Node's (`npm run build` first) on a scratch
-home, the daemon down and up.
+command, option or help text changes) and prints Node's help and errors.
+
+- **Which side runs a command:** a name listed in its group's `COMMANDS` (`cli/commands/`,
+  `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
+  (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
+- **Hand-offs:** a ported command whose path has no Rust equivalent yet (an embedder in the CLI
+  process, Node's first-run setup, the compaction rewrite) calls `cli::hand_off()` before printing
+  anything, which runs Node with the command line as typed (`cli::original_argv()`). Each port's
+  hand-off paths are listed in its doc comment.
+- **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
+- **MCP** (`cli/mcp/`) answers only with `GMAX_RUST_MCP=1` until every tool is ported; an
+  unported tool returns a tool error naming it. The tool catalog is dumped from Node's server by
+  `check/cli/mcp/catalog.mjs` into `cli/mcp/catalog.json`; regenerate it whenever a tool,
+  description or schema changes.
+- **Long store work stops on Ctrl-C as Node's does:** `gmax fts-refresh` leaves its attempt
+  uncertain and fails `Cleanup cancelled` (`maint::fts::Request::interruptible`).
+
+Each group has a harness that runs every case through Node (`npm run build` first) and through
+the Rust binary on a scratch home and compares them byte for byte:
+
+| Harness | Compares |
+|---|---|
+| `check/cli/differ.mjs --rust <gmaxd> --out <dir>` | core commands: stdout, stderr, exit code, the daemon down and up |
+| `check/cli/hooks/hooks.mjs --rust <gmaxd> --out <dir>` | every plugin hook: output, files written, lines the fake daemon received |
+| `check/cli/read/read.mjs --rust <gmaxd> --out <dir> [--commands a,b] [--live <project root>]` | read commands in the phases down, up and bypass; `--live` adds read-only cases against the live daemon |
+| `check/cli/admin/differ.mjs --rust <gmaxd> --out <dir>` | admin commands: output and every file left in the tree; keep `<dir>` short, as the daemon's socket path has a length limit |
+| `check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir>` | fixed JSON-RPC sessions, every stdout line; its `--live` mode takes a watch lease under the real home |
+
+All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
+from run to run (pids, timings, timestamps, disk-free figures); a difference left in a run is a
+finding, never a mask to add without reading it.
 
 ---
 
