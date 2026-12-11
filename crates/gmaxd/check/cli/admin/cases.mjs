@@ -606,6 +606,66 @@ function storeMaintenanceCases(ctx) {
   return list.map(([name, argv, setup, extra]) => ({ name, argv, setup, ...(extra ?? {}) }));
 }
 
+// setup is a clack wizard on piped stdin. Node takes stdin in 64 KiB reads
+// and drops keys left in a read once a prompt closes, so the second prompt
+// is reached only by keys after the first 65,536 bytes.
+function setupCases(ctx) {
+  const cfg = (v) => () => write(path.join(ctx.data, "config.json"), typeof v === "string" ? v : json(v));
+  const second = (keys) => `${"x".repeat(65535)}\r${keys}`;
+  // The swift grammar is bundled with Node's package, so installing it is offline.
+  const noSwift = () => {
+    const dir = path.join(ctx.home, ".gmax", "grammars");
+    const src = fs.readlinkSync(dir);
+    fs.unlinkSync(dir);
+    fs.mkdirSync(dir);
+    for (const f of fs.readdirSync(src)) if (f !== "tree-sitter-swift.wasm") fs.symlinkSync(path.join(src, f), path.join(dir, f));
+  };
+  const list = [
+    ["help", ["setup", "--help"]],
+    ["stdin closed", "", null],
+    ["enter", "\r", null],
+    ["down enter", "\x1b[B\r", null],
+    ["vim keys", "jkj\r", null],
+    ["wrap up", "\x1b[A\x1b[A\r", null],
+    ["newline does not submit", "\n", null],
+    ["y at select", "y\r", null],
+    ["ctrl-c", "\x03", null],
+    ["escape", "\x1b", null],
+    ["escape then down", "\x1b[B\x1b", null],
+    ["ctrl-d", "\x04", null],
+    ["ctrl-d then enter", "\x04\r", null],
+    ["text ctrl-d", "ab\x04", null],
+    ["second read no", second("n"), null],
+    ["second read yes" + UNCAUGHT, second("y"), null],
+    ["second read enter" + UNCAUGHT, second("\r"), null],
+    ["second read toggle enter", second("\x1b[C\r"), null],
+    ["second read escape", second("\x1b"), null],
+    ["second read ctrl-c", second("\x03"), null],
+    ["standard gpu stored" + UNCAUGHT, second("\rn"), cfg({ modelTier: "standard", vectorDim: 768, embedMode: "gpu" })],
+    ["tier changed", "\x1b[B\r", cfg({ modelTier: "small", vectorDim: 384, embedMode: "cpu", indexedAt: "2026-12-01T10:00:00.000Z", queryLog: true })],
+    ["tier changed no dim", "\x1b[B\r", cfg({ modelTier: "small", embedMode: "cpu", indexedAt: "x" })],
+    ["mode changed", "\r", cfg({ modelTier: "small", vectorDim: 384, indexedAt: "x", mlxModel: "m" })],
+    ["mode null", "\r", cfg({ modelTier: "small", vectorDim: 384, indexedAt: "x", embedMode: null })],
+    ["gemma2 stored", "\r", cfg({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })],
+    ["unknown tier", "\r", cfg({ modelTier: "huge", embedMode: "tpu" })],
+    ["bad json", "\r", cfg("{nope")],
+    ["array config", "\r", cfg("[1,2]")],
+    ["TERM linux", "\x1b[B\r", null, { TERM: "linux" }],
+    ["accessible", "\x1b[B\r", null, { ACCESSIBLE: "1" }],
+    ["force color", "\r", null, { FORCE_COLOR: "1" }, ["setup"]],
+    ["grammar missing", "\r", noSwift, {}, ["setup"]],
+    ["home missing", "\r", null, { GMAX_HOME: path.join(ctx.W, "fresh-home") }, ["setup"]],
+    ["home read-only" + UNCAUGHT, "\r", () => fs.chmodSync(ctx.data, 0o555)],
+  ];
+  return [
+    ...list.map(([name, input, setup, env, handoffs]) => {
+      const argv = Array.isArray(input) ? input : ["setup"];
+      return { uncaught: name.endsWith(UNCAUGHT), name: `setup ${name.replace(UNCAUGHT, "")}`, argv, stdin: Array.isArray(input) ? "" : input, setup: setup ?? undefined, env, handoffs };
+    }),
+    { name: "setup daemon up", argv: ["setup"], stdin: "\r", daemon: true },
+  ];
+}
+
 export function cases(ctx) {
-  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx)];
+  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...setupCases(ctx)];
 }

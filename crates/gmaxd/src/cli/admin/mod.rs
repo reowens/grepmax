@@ -24,6 +24,8 @@ mod jsobj;
 mod procs;
 mod recover;
 mod remove;
+mod setup;
+mod setup_clack;
 mod summarize;
 mod watch;
 mod torn_store;
@@ -32,7 +34,7 @@ use super::parse::Invocation;
 use crate::cli::store_access::js_string;
 use serde_json::Value;
 
-pub const COMMANDS: &[&str] = &["add", "compact", "config", "decline", "doctor", "fts-refresh", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "investigate", "plugin", "recover", "remove", "summarize", "uninstall-droid", "uninstall-opencode", "watch"];
+pub const COMMANDS: &[&str] = &["add", "compact", "config", "decline", "doctor", "fts-refresh", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "investigate", "plugin", "recover", "remove", "setup", "summarize", "uninstall-droid", "uninstall-opencode", "watch"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
@@ -48,6 +50,7 @@ pub fn run(inv: &Invocation) -> i32 {
         "investigate" => investigate::run(inv),
         "recover" => recover::run(inv),
         "remove" => remove::run(inv),
+        "setup" => setup::run(inv),
         "summarize" => summarize::run(inv),
         "watch" => watch::run(inv),
         "install-claude-code" => install_claude::run(),
