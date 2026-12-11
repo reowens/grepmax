@@ -169,24 +169,9 @@ pub fn locale_int(v: i64) -> String {
     if v < 0 { format!("-{out}") } else { out }
 }
 
-/// `a.localeCompare(b)` under ICU's root collation for ASCII: punctuation,
-/// then digits, then letters case-insensitively, lowercase first on ties.
+/// `a.localeCompare(b)`: ICU's root collation, as the daemon's verbs sort.
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
-    fn class(c: char) -> (u8, char) {
-        if c.is_ascii_alphabetic() {
-            (2, c.to_ascii_lowercase())
-        } else if c.is_ascii_digit() {
-            (1, c)
-        } else {
-            (0, c)
-        }
-    }
-    let primary = a.chars().map(class).cmp(b.chars().map(class));
-    primary.then_with(|| {
-        a.chars()
-            .map(|c| c.is_ascii_uppercase())
-            .cmp(b.chars().map(|c| c.is_ascii_uppercase()))
-    })
+    crate::verbs::locale_compare(a, b)
 }
 
 #[cfg(test)]
@@ -212,5 +197,6 @@ mod tests {
         assert_eq!(locale_int(1234567), "1,234,567");
         assert_eq!(locale_compare("list", "last"), Ordering::Greater);
         assert_eq!(locale_compare("a", "B"), Ordering::Less);
+        assert_eq!(locale_compare("a_b", "a.b"), Ordering::Less);
     }
 }

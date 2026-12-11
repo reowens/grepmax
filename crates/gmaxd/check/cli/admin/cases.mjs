@@ -129,6 +129,385 @@ function removeCases(ctx) {
   ];
 }
 
+function addCases(ctx) {
+  const entry = (root, name, extra = {}) => ({ root, name, vectorDim: 384, modelTier: "small", embedMode: "cpu", lastIndexed: "", chunkCount: 0, status: "pending", ...extra });
+  const children = () => {
+    fs.mkdirSync(path.join(ctx.W, "outer", "a"), { recursive: true });
+    fs.mkdirSync(path.join(ctx.W, "outer", "b"), { recursive: true });
+    write(path.join(ctx.W, "outer", "a", "x.ts"), "export const x = 1;\n");
+    registered(ctx, [entry(`${ctx.W}/outer/a`, "a", { chunkCount: 7 }), entry(`${ctx.W}/outer/b`, "b")]);
+  };
+  const worktree = () => {
+    fs.mkdirSync(path.join(ctx.W, "wt"), { recursive: true });
+    write(path.join(ctx.W, "wt", ".git"), "gitdir: /src/main/.git/worktrees/wt\n");
+  };
+  return [
+    { name: "add no-index", argv: ["add", "--no-index"], cwd: "repo/src", setup: () => gitRepo(ctx) },
+    { name: "add path no-index", argv: ["add", "../repo", "--no-index"], setup: () => gitRepo(ctx) },
+    { name: "add already", argv: ["add"], cwd: "repo", setup: () => { const root = gitRepo(ctx); registered(ctx, [entry(root, "repo", { chunkCount: 12345 })]); } },
+    { name: "add already no count", argv: ["add"], cwd: "repo", setup: () => { const root = gitRepo(ctx); registered(ctx, [{ root, name: "repo" }]); } },
+    { name: "add covered", argv: ["add", "<W>/outer/a/deep", "--no-index"], setup: () => { fs.mkdirSync(path.join(ctx.W, "outer", "a", "deep"), { recursive: true }); registered(ctx, [entry(`${ctx.W}/outer/a`, "a")]); } },
+    { name: "add absorb refused", argv: ["add", "<W>/outer"], setup: children },
+    { name: "add absorb no daemon", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, handoffs: ["watch --daemon -b"] },
+    { name: "add absorb daemon up", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, daemon: true },
+    { name: "add absorb quarantined", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, env: { GMAX_NO_AUTOSTART: "1" }, handoffs: ["add"] },
+    { name: "add home blocked", argv: ["add", "<W>/home"] },
+    { name: "add worktree", argv: ["add", "<W>/wt"], setup: worktree },
+    { name: "add broken registry", argv: ["add", "--no-index"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "projects.json"), "[{"); } },
+    { name: "add missing dir", argv: ["add", "<W>/nope", "--no-index"] },
+    { name: "add index daemon up", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), daemon: true },
+    { name: "add index quarantined", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_NO_AUTOSTART: "1" }, handoffs: ["add"] },
+    { name: "add index bypassed", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_NO_DAEMON: "1" }, handoffs: ["add"] },
+  ];
+}
+
+// The installers (plugin, install-*, uninstall-*). A case's own stubs sit
+// ahead of the harness's on PATH and log to the same stub-calls.log; each
+// answers by its argv from `answers` ({ "<args>": [stdout, exit, stderr] }).
+function stubbed(ctx, stubs) {
+  const dir = path.join(ctx.W, "xstubs");
+  return {
+    env: { PATH: `${dir}:${path.join(path.dirname(ctx.W), "stubs")}:${path.dirname(process.execPath)}:/usr/bin:/bin` },
+    setup: () => {
+      for (const [name, answers] of Object.entries(stubs)) {
+        const arms = Object.entries(answers)
+          .map(([argv, [out, exit = 0, err = ""]]) => `  ${argv.endsWith("*") ? `${JSON.stringify(argv.slice(0, -1))}*` : JSON.stringify(argv)}) printf '%s' '${out.replaceAll("'", "'\\''")}'; printf '%s' '${err}' >&2; exit ${exit} ;;`)
+          .join("\n");
+        write(path.join(dir, name), `#!/bin/sh\nprintf '%s %s [%s]\\n' '${name}' "$*" "$PWD" >> '${ctx.W}/stub-calls.log'\ncase "$*" in\n${arms}\nesac\nexit 0\n`);
+        fs.chmodSync(path.join(dir, name), 0o755);
+      }
+    },
+  };
+}
+
+function installClaudeCases(ctx) {
+  const lists = (markets, plugins, more = {}) => stubbed(ctx, {
+    claude: { "plugin marketplace list --json": [JSON.stringify(markets)], "plugin list --json": [JSON.stringify(plugins)], ...more },
+  });
+  const gm = (scope, extra = {}) => ({ id: "grepmax@grepmax", scope, ...extra });
+  const withRepo = (s) => ({ ...s, setup: () => { s.setup(); gitRepo(ctx); } });
+  const list = [
+    ["fresh", lists([{ name: "other" }], [{ id: "x@y", scope: "user" }], { "plugin marketplace add *": ["added\n", 0, "note\n"] })],
+    ["user update", lists([{ name: "grepmax" }], [gm("user")], { "plugin marketplace update grepmax": ["refreshed\n"], "plugin update grepmax@grepmax --scope user": ["done\n"] })],
+    ["project update", withRepo(lists([{ name: "grepmax" }], [gm("user"), gm("project", { projectPath: `${ctx.W}/repo` }), gm("managed")]))],
+    ["project missing" + UNCAUGHT, lists([], [gm("local", { projectPath: `${ctx.W}/gone` })])],
+    ["no scope" + UNCAUGHT, lists([], [{ id: "grepmax@grepmax" }])],
+    ["managed only", lists([], [gm("managed")])],
+    ["empty output" + UNCAUGHT, {}],
+    ["bad shape" + UNCAUGHT, lists({ name: "grepmax" }, [])],
+    ["empty name" + UNCAUGHT, lists([{ name: "" }], [])],
+    ["bad json" + UNCAUGHT, stubbed(ctx, { claude: { "plugin marketplace list --json": ["[{"] } })],
+    ["add fails" + UNCAUGHT, lists([], [], { "plugin marketplace add *": ["partial\n", 3, "boom"] })],
+  ];
+  return list.map(([name, s]) => ({ uncaught: name.endsWith(UNCAUGHT), name: `install-claude-code ${name.replace(UNCAUGHT, "")}`, argv: ["install-claude-code"], ...s }));
+}
+
+function installCodexCases(ctx) {
+  const S = "<!-- gmax:start -->", E = "<!-- gmax:end -->";
+  const gmaxServer = (transport) => [{ name: "other" }, { name: "gmax", transport }];
+  const inv = (servers, agents, more = {}) => {
+    const s = stubbed(ctx, { codex: { "mcp list --json": [JSON.stringify(servers)], ...more } });
+    return { ...s, setup: () => { s.setup(); if (agents !== undefined) write(path.join(ctx.home, ".codex", "AGENTS.md"), agents); } };
+  };
+  const ok = { type: "stdio", command: "/opt/bin/gmax", args: ["mcp"] };
+  const list = [
+    ["empty output", {}],
+    ["fresh", inv([], undefined)],
+    ["registered, appends", inv(gmaxServer(ok), "notes\n")],
+    ["appends no newline", inv([], "notes")],
+    ["appends blank line", inv([], "notes\n\n")],
+    ["replaces blocks", inv([], `top\n${S}\nold\n${E}\nmid ${S} open\n${S}two${E}\ntail ${E}\n`)],
+    ["launch differs", inv(gmaxServer({ ...ok, args: ["serve"] }), "x")],
+    ["no transport", inv(gmaxServer(undefined), "x")],
+    ["bad inventory", inv([{ name: 1 }], "x")],
+    ["list fails", stubbed(ctx, { codex: { "mcp list --json": ["", 2, "nope"] } })],
+    ["add fails", inv([], "x", { "mcp add gmax -- gmax mcp": ["", 1, "denied"] })],
+    ["CODEX_HOME relative", { ...inv([], undefined), env: { ...inv([]).env, CODEX_HOME: "cx" } }],
+    ["agents is a dir", { ...inv([]), setup: () => { inv([]).setup(); fs.mkdirSync(path.join(ctx.home, ".codex", "AGENTS.md"), { recursive: true }); } }],
+    ["codex home is a file", { ...inv([]), setup: () => { inv([]).setup(); write(path.join(ctx.home, ".codex"), "f"); } }],
+  ];
+  return list.map(([name, s]) => ({ name: `install-codex ${name}`, argv: ["install-codex"], ...s }));
+}
+
+function droidCases(ctx) {
+  const factory = path.join(ctx.home, ".factory");
+  const hooksDir = path.join(factory, "hooks", "gmax");
+  const gmaxEntry = (file, matcher) => ({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: `node "${path.join(hooksDir, file)}"`, timeout: 10 }] });
+  const userEntry = { matcher: "startup", hooks: [{ type: "command", command: "echo hi", timeout: 5 }] };
+  const settings = (body) => () => write(path.join(factory, "settings.json"), typeof body === "string" ? body : JSON.stringify(body, null, 2));
+  const installed = (body) => () => {
+    settings(body)();
+    write(path.join(hooksDir, "gmax_start.js"), "old");
+    write(path.join(factory, "skills", "gmax", "SKILL.md"), "old skill");
+  };
+  const mine = { SessionStart: [userEntry, gmaxEntry("gmax_start.js", "startup|resume")], SessionEnd: [gmaxEntry("gmax_stop.js")] };
+  const install = [
+    ["no factory" + UNCAUGHT, null],
+    ["fresh", () => fs.mkdirSync(factory, { recursive: true })],
+    ["merges", settings(`// user settings\n{\n  "hooks": { "SessionStart": [${JSON.stringify(userEntry)}], "Other": [] },\n  "model": "x",\n   // note\n  "enableHooks": false\n}`)],
+    ["again", installed({ enableHooks: true, hooks: mine, n: 1.5 })],
+    ["empty file", settings(" \n")],
+    ["invalid json" + UNCAUGHT, settings("{ nope")],
+    ["crlf comment" + UNCAUGHT, settings("// c\r\n{}")],
+    ["null" + UNCAUGHT, settings("null")],
+    ["array", settings("[1, 2]")],
+    ["number" + UNCAUGHT, settings("5")],
+    ["entry without hooks" + UNCAUGHT, settings({ hooks: { SessionStart: [{ x: 1 }] } })],
+    ["event not array" + UNCAUGHT, settings({ hooks: { SessionStart: {} } })],
+    ["hooks string" + UNCAUGHT, settings({ hooks: "str" })],
+    ["hooks falsy", settings({ hooks: 0, a: null })],
+  ];
+  const uninstall = [
+    ["no factory" + UNCAUGHT, null],
+    ["installed", installed({ enableHooks: true, hooks: mine, other: true })],
+    ["only gmax", installed({ hooks: { SessionStart: [gmaxEntry("gmax_start.js", "startup|resume")] }, z: 1 })],
+    ["no settings", () => fs.mkdirSync(hooksDir, { recursive: true })],
+    ["invalid json", installed("{ nope")],
+    ["null", settings("null")],
+    ["entries not array", settings({ hooks: { SessionStart: 3 } })],
+    ["entry hooks string", settings({ hooks: { SessionStart: [{ hooks: "x" }] } })],
+    ["command number", settings({ hooks: { SessionStart: [{ hooks: [{ command: 4 }] }] } })],
+    ["null entry", settings({ hooks: { SessionStart: [null] } })],
+    ["hooks number", settings({ hooks: 5, k: [] })],
+    ["hooks array", settings({ hooks: [[gmaxEntry("gmax_stop.js")], [userEntry]] })],
+  ];
+  const mk = (cmd) => ([name, setup]) => ({ uncaught: name.endsWith(UNCAUGHT), name: `${cmd} ${name.replace(UNCAUGHT, "")}`, argv: [cmd], setup: setup ?? undefined });
+  return [...install.map(mk("install-droid")), ...uninstall.map(mk("uninstall-droid"))];
+}
+
+function opencodeCases(ctx) {
+  const oc = path.join(ctx.home, ".config", "opencode");
+  const config = (body) => () => write(path.join(oc, "opencode.json"), typeof body === "string" ? body : JSON.stringify(body));
+  const all = (body) => () => {
+    for (const f of ["tool/gmax.ts", "plugins/gmax.ts", "plugin/gmax.ts"]) write(path.join(oc, f), "x");
+    if (body !== undefined) config(body)();
+  };
+  const install = [
+    ["fresh", null],
+    ["legacy and stale mcp", all({ $schema: "s", mcp: { other: { type: "local" }, gmax: { type: "local" } }, z: 1 })],
+    ["mcp without gmax", config({ mcp: { gmax: false } })],
+    ["bad config", config("{")],
+    ["empty config", config("")],
+    ["null config", config("null")],
+    ["config dir is a file" + UNCAUGHT, () => write(oc, "f")],
+  ];
+  const uninstall = [
+    ["nothing", null],
+    ["all", all({ mcp: { gmax: { type: "local" }, b: 1 } })],
+    ["bad config" + UNCAUGHT, all("{")],
+    ["null config" + UNCAUGHT, config("null")],
+    ["array config", config("[1]")],
+  ];
+  const mk = (cmd) => ([name, setup]) => ({ uncaught: name.endsWith(UNCAUGHT), name: `${cmd} ${name.replace(UNCAUGHT, "")}`, argv: [cmd], setup: setup ?? undefined });
+  return [...install.map(mk("install-opencode")), ...uninstall.map(mk("uninstall-opencode"))];
+}
+
+function pluginCases(ctx) {
+  const factory = path.join(ctx.home, ".factory");
+  const noStubs = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin` };
+  const okStubs = stubbed(ctx, {
+    claude: { "plugin marketplace list --json": ["[]"], "plugin list --json": ["[]"] },
+    codex: { "mcp list --json": ["[]"] },
+  });
+  const everything = () => {
+    fs.mkdirSync(path.join(ctx.home, ".claude", "plugins", "cache", "grepmax", "grepmax"), { recursive: true });
+    write(path.join(ctx.home, ".config", "opencode", "tool", "gmax.ts"), "x");
+    write(path.join(ctx.home, ".codex", "AGENTS.md"), "<!-- gmax:start -->\ngmax\n<!-- gmax:end -->");
+    write(path.join(factory, "skills", "gmax", "SKILL.md"), "x");
+  };
+  const both = (...fns) => () => fns.forEach((f) => f?.());
+  const mkFactory = () => fs.mkdirSync(factory, { recursive: true });
+  const badDroid = () => write(path.join(factory, "settings.json"), "{ nope");
+  const list = [
+    ["status", ["plugin"]],
+    ["status installed", ["plugin"], everything],
+    ["status no clients", ["plugin"], null, noStubs],
+    ["add unknown", ["plugin", "add", "zed"]],
+    ["add droid not found", ["plugin", "add", "droid"]],
+    ["add opencode", ["plugin", "add", "opencode"]],
+    ["update codex", ["plugin", "update", "codex"], okStubs.setup, okStubs.env],
+    ["add droid bad settings" + UNCAUGHT, ["plugin", "add", "droid"], both(mkFactory, badDroid)],
+    ["add all default stubs" + UNCAUGHT, ["plugin", "add"], mkFactory],
+    ["add all", ["plugin", "add", "all"], both(okStubs.setup, mkFactory), okStubs.env],
+    ["add all droid fails", ["plugin", "add"], both(okStubs.setup, mkFactory, badDroid), okStubs.env],
+    ["add all no clients", ["plugin", "add"], null, noStubs],
+    ["add empty arg", ["plugin", "add", ""], null, noStubs],
+    ["remove none", ["plugin", "remove"]],
+    ["remove all", ["plugin", "remove", "all"], everything],
+    ["remove droid missing", ["plugin", "remove", "droid"]],
+    ["remove unknown", ["plugin", "remove", "zed"]],
+    ["remove claude config dir", ["plugin", "remove", "claude"], () => fs.mkdirSync(path.join(ctx.W, "neutral", "cc", "plugins", "cache", "grepmax", "x"), { recursive: true }), { CLAUDE_CONFIG_DIR: "cc" }],
+    ["remove codex", ["plugin", "remove", "codex"], everything],
+    ["add claude fails" + UNCAUGHT, ["plugin", "add", "claude"]],
+    ["add all claude fails" + UNCAUGHT, ["plugin", "add"], stubbed(ctx, { claude: {}, codex: { "mcp list --json": ["[]"] } }).setup, stubbed(ctx, {}).env],
+    ["remove codex fails, no markers", ["plugin", "remove", "codex"], both(stubbed(ctx, { codex: { "mcp remove gmax": ["", 1, "x"] } }).setup, () => write(path.join(ctx.home, ".codex", "AGENTS.md"), "uses gmax\n")), stubbed(ctx, {}).env],
+    ["bogus subcommand", ["plugin", "bogus"]],
+    ["add extra arg", ["plugin", "add", "a", "b"]],
+    ["install-claude-code no claude" + UNCAUGHT, ["install-claude-code"], null, noStubs],
+    ["install-codex no codex", ["install-codex"], null, noStubs],
+  ];
+  return list.map(([name, argv, setup, env]) => ({ uncaught: name.endsWith(UNCAUGHT), name: `plugin ${name.replace(UNCAUGHT, "")}`, argv, setup: setup ?? undefined, env }));
+}
+
+function installerCases(ctx) {
+  return [...installClaudeCases(ctx), ...installCodexCases(ctx), ...droidCases(ctx), ...opencodeCases(ctx), ...pluginCases(ctx)];
+}
+
+// --- doctor ------------------------------------------------------------------
+
+function doctorCases(ctx) {
+  const reg = path.join(ctx.data, "projects.json");
+  const store = () => {
+    for (const d of ["lancedb", "cache"]) fs.cpSync(path.join(ctx.FIXTURE, "data", d), path.join(ctx.data, d), { recursive: true });
+    fs.copyFileSync(path.join(ctx.FIXTURE, "data", "projects.json"), reg);
+  };
+  const entries = () => JSON.parse(fs.readFileSync(reg, "utf8"));
+  const addEntry = (extra) => () => {
+    store();
+    const list = entries();
+    list.push({ ...list[0], ...extra });
+    write(reg, json(list));
+  };
+  const old = (file) => {
+    const t = new Date(Date.now() - 2 * 3600_000);
+    fs.utimesSync(file, t, t);
+  };
+  const both = (...fns) => () => fns.forEach((f) => f());
+  const lock = (body) => () => write(path.join(ctx.data, "LOCK"), body);
+  const settings = (rel, v) => () => write(path.join(ctx.W, rel), typeof v === "string" ? v : json(v));
+  const temp = () => {
+    const f = path.join(ctx.data, "lancedb", "chunks.lance", "data", ".tmp-abandoned");
+    write(f, "x".repeat(4096));
+    old(f);
+  };
+  const bloat = () => write(path.join(ctx.data, "lancedb", "chunks.lance", "orphan.bin"), "o".repeat(1024 * 1024));
+  const safety = () => write(path.join(ctx.home, ".gmax", "safety-stop.json"), json({ schemaVersion: 1, at: 1, reason: "test stop" }));
+  const sandboxOn = { sandbox: { enabled: true } };
+  const list = [
+    ["empty home", [], undefined],
+    ["fixture store", [], store],
+    ["fixture store, daemon up", [], store, { daemon: true }],
+    ["no projects", [], both(store, () => write(reg, "[]\n"))],
+    ["stale lock", [], both(store, lock("999999999\n2026-12-01T10:00:00.000Z"))],
+    ["stale lock, fix", ["--fix"], both(store, lock("999999999\n2026-12-01T10:00:00.000Z"))],
+    ["bad lock", [], both(store, lock("not a pid"))],
+    ["live lock", [], both(store, lock("1"))],
+    ["abandoned temp", [], both(store, temp)],
+    ["abandoned temp, fix", ["--fix"], both(store, temp)],
+    ["nothing to fix", ["--fix"], store],
+    ["orphaned project", [], addEntry({ root: path.join(ctx.W, "gone"), name: "gone" })],
+    ["orphaned project, fix", ["--fix"], addEntry({ root: path.join(ctx.W, "gone"), name: "gone" })],
+    ["invalid registry", [], addEntry({ root: path.join(ctx.W, "gone"), name: "" })],
+    ["offline project", [], addEntry({ root: "/mnt/gmax-absent-volume/proj", name: "offline" })],
+    ["stale chunker", [], addEntry({ root: path.join(ctx.FIXTURE, "repo", "src"), name: "old", chunkerVersion: 3 })],
+    ["stale chunker, fix, no daemon", ["--fix"], addEntry({ root: path.join(ctx.FIXTURE, "repo", "src"), name: "old", chunkerVersion: 1 }), { env: { GMAX_NO_DAEMON: "1" } }],
+    ["stale embedding", [], addEntry({ root: path.join(ctx.FIXTURE, "repo", "src"), name: "big", modelTier: "standard", vectorDim: 768, embeddingFingerprint: undefined })],
+    ["legacy embedding", [], addEntry({ root: path.join(ctx.FIXTURE, "repo", "src"), name: "legacy", embeddingFingerprint: undefined })],
+    ["unknown tier", [], both(store, () => write(path.join(ctx.data, "config.json"), json({ modelTier: "huge", vectorDim: 384 })))],
+    ["schema width mismatch", [], both(store, () => write(path.join(ctx.data, "config.json"), json({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })))],
+    ["gpu mode", [], both(store, () => write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "gpu" })))],
+    ["startup blocked", [], store, { env: { GMAX_NO_AUTOSTART: "1" } }],
+    ["fix refused", ["--fix"], both(store, safety)],
+    ["bloated, fix, no daemon", ["--fix"], both(store, bloat), { handoffs: ["doctor --fix"] }],
+    ["bloated, fix, daemon up", ["--fix"], both(store, bloat), { daemon: true }],
+    ["bloated", [], both(store, bloat)],
+    ["sandbox blocked", [], both(store, settings("home/.claude/settings.json", sandboxOn))],
+    ["sandbox allowed", [], both(store, settings("home/.claude/settings.json", { sandbox: { enabled: true, network: { allowAllUnixSockets: true }, filesystem: { allowWrite: [`${ctx.data}/**`] } } }))],
+    ["sandbox socket list", [], both(store, settings("home/.claude/settings.json", { sandbox: { network: { allowUnixSockets: ["$HOME/../data/daemon.sock"] }, filesystem: { allowWrite: ["~/../data"] } } }))],
+    ["sandbox disabled", [], both(store, settings("home/.claude/settings.json", { sandbox: { enabled: false } }))],
+    ["sandbox none", [], both(store, settings("home/.claude/settings.json", { model: "x" }))],
+    ["sandbox unparseable", [], both(store, settings("home/.claude/settings.json", "{nope"))],
+    ["sandbox unparseable + project", [], both(store, settings("home/.claude/settings.local.json", "{nope"), settings("neutral/.claude/settings.json", { sandbox: { filesystem: { allowWrite: ["../data"] } } }))],
+  ];
+  const out = [];
+  for (const [name, args, setup, extra] of list) {
+    out.push({ name: `doctor ${name}`, argv: ["doctor", ...args], setup, ...(extra ?? {}) });
+    if (!args.includes("--fix") || name.includes("refused")) out.push({ name: `doctor ${name} (agent)`, argv: ["doctor", ...args, "--agent"], setup, ...(extra ?? {}) });
+  }
+  return out;
+}
+
+function indexCases(ctx) {
+  const repo = (extra = {}) => () => {
+    const root = gitRepo(ctx);
+    write(path.join(root, ".gmax.json"), json({ version: 1, addedAt: "2026-12-01T10:00:00.000Z" }));
+    registered(ctx, [{ root, name: "repo", vectorDim: 384, modelTier: "small", embedMode: "cpu", lastIndexed: "", chunkCount: 0, status: "pending", ...extra }]);
+  };
+  return [
+    { name: "index unregistered", argv: ["index"], cwd: "repo", setup: () => gitRepo(ctx) },
+    { name: "index broken registry", argv: ["index"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "projects.json"), "[{"); } },
+    { name: "index daemon up", argv: ["index"], cwd: "repo/src", setup: repo(), daemon: true },
+    { name: "index path daemon up", argv: ["index", "--path", "../repo"], setup: repo({ chunkerVersion: 3 }), daemon: true },
+    { name: "index dry run", argv: ["index", "--dry-run"], cwd: "repo", setup: repo(), daemon: true },
+    { name: "index reset verbose", argv: ["index", "--reset", "-v"], cwd: "repo", setup: repo(), daemon: true },
+    { name: "index quarantined", argv: ["index"], cwd: "repo", setup: repo(), env: { GMAX_NO_AUTOSTART: "1" }, handoffs: ["index"] },
+    { name: "index bypassed", argv: ["index", "--dry-run"], cwd: "repo", setup: repo(), env: { GMAX_NO_DAEMON: "1" }, handoffs: ["index"] },
+  ];
+}
+
+function watchCases(ctx) {
+  const stub = path.join(ctx.W, "stub-gmaxd");
+  const gmaxd = (value) => () => {
+    write(stub, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${ctx.W}/gmaxd-argv.log'\n`);
+    fs.chmodSync(stub, 0o755);
+    write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", gmaxd: value }));
+  };
+  return [
+    { name: "watch read-only alone", argv: ["watch", "--read-only"] },
+    { name: "watch bypassed", argv: ["watch", "--daemon"], env: { GMAX_NO_DAEMON: "1" } },
+    { name: "watch quarantined", argv: ["watch", "--daemon"], env: { GMAX_NO_AUTOSTART: "1" } },
+    { name: "watch secondary", argv: ["watch", "-d"], env: { GMAX_SECONDARY_STORE: "1" } },
+    { name: "watch daemon path", argv: ["watch", "--daemon", "--path", "x"] },
+    { name: "watch daemon bg path", argv: ["watch", "--daemon", "-b", "-p", "x"] },
+    { name: "watch gmaxd relative", argv: ["watch", "--daemon"], setup: gmaxd("bin/gmaxd") },
+    { name: "watch gmaxd not executable", argv: ["watch", "--daemon"], setup: () => { gmaxd(stub)(); fs.chmodSync(stub, 0o644); } },
+    { name: "watch gmaxd read-only", argv: ["watch", "--daemon", "--read-only"], setup: gmaxd(stub) },
+    { name: "watch gmaxd exec", argv: ["watch", "--daemon"], setup: gmaxd(stub) },
+    { name: "add index daemon fails", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); gmaxd(stub)(); }, handoffs: ["watch --daemon -b"] },
+  ];
+}
+
+function tornStoreCases(ctx) {
+  const table = path.join(ctx.data, "lancedb", "chunks.lance");
+  const store = () => {
+    for (const d of ["lancedb", "cache"]) fs.cpSync(path.join(ctx.FIXTURE, "data", d), path.join(ctx.data, d), { recursive: true });
+    fs.copyFileSync(path.join(ctx.FIXTURE, "data", "projects.json"), path.join(ctx.data, "projects.json"));
+  };
+  const manifest = (v) => path.join(table, "_versions", `${18446744073709551615n - BigInt(v)}.manifest`);
+  const txn = (v) => path.join(table, "_transactions", fs.readdirSync(path.join(table, "_transactions")).find((n) => n.startsWith(`${v}-`)));
+  const empty = (f) => fs.truncateSync(f, 0);
+  const tornTail = () => {
+    store();
+    empty(manifest(8));
+    empty(txn(7));
+  };
+  const list = [
+    ["healthy", [], store],
+    ["healthy, fix", ["--fix"], store],
+    ["no store", [], undefined],
+    ["torn tail", [], tornTail],
+    ["torn tail, fix", ["--fix"], tornTail],
+    ["torn tail, old txn empty", [], () => (tornTail(), empty(txn(2)))],
+    ["unparseable manifest", [], () => (store(), fs.writeFileSync(manifest(8), "x".repeat(40)))],
+    ["all manifests empty", [], () => {
+      store();
+      for (let v = 1; v <= 8; v++) empty(manifest(v));
+    }],
+    ["data file short", [], () => {
+      store();
+      const dir = path.join(table, "data");
+      fs.truncateSync(path.join(dir, fs.readdirSync(dir).sort()[0]), 10);
+    }],
+    ["fix refused", ["--fix"], () => (tornTail(), write(path.join(ctx.home, ".gmax", "safety-stop.json"), json({ schemaVersion: 1, at: 1, reason: "test stop" })))],
+  ];
+  const out = [];
+  for (const [name, args, setup] of list) {
+    out.push({ name: `doctor --torn-store ${name}`, argv: ["doctor", "--torn-store", ...args], setup });
+    out.push({ name: `doctor --torn-store ${name} (agent)`, argv: ["doctor", "--torn-store", ...args, "--agent"], setup });
+  }
+  return out;
+}
+
 export function cases(ctx) {
-  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx)];
+  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx)];
 }

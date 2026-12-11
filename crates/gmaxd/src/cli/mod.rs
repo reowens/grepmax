@@ -82,6 +82,20 @@ fn rust_answers(argv: &[String]) -> bool {
 
 /// Node's CLI with the same arguments: `GMAX_NODE` (default `node`) running
 /// `GMAX_NODE_ENTRY` (default the installed package's `dist/bin.js`).
+/// The command line after `gmax`, as typed: `gmax ...` is args[1..],
+/// `gmaxd gmax ...` args[2..].
+pub(crate) fn original_argv() -> Vec<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let argv0 = args.first().map(|a| crate::walk::node_path::basename(a).to_string()).unwrap_or_default();
+    let skip = if argv0 != "gmax" && args.get(1).map(String::as_str) == Some("gmax") { 2 } else { 1 };
+    args.into_iter().skip(skip).collect()
+}
+
+/// Node's CLI with the command line as typed, for a path not yet ported.
+pub(crate) fn hand_off() -> i32 {
+    node_fallback(&original_argv())
+}
+
 pub(crate) fn node_fallback(argv: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
     let node = std::env::var("GMAX_NODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "node".into());

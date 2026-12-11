@@ -5,16 +5,40 @@
 #[allow(dead_code)]
 mod callsites;
 #[allow(dead_code)]
-mod common;
+pub(crate) mod common;
+mod audit;
+mod dead;
+mod similar;
+mod surprises;
+mod extract;
+mod skeleton;
+mod symbols;
 mod peek;
+mod search;
+mod search_format;
+pub(crate) mod search_libs;
+mod search_render;
+mod impact;
+mod trace;
+mod trace_evidence;
 
 use super::parse::Invocation;
 
-pub const COMMANDS: &[&str] = &["peek"];
+pub const COMMANDS: &[&str] = &["peek", "dead", "audit", "similar", "surprises", "search", "trace", "impact", "extract", "skeleton", "symbols"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
         "peek" => peek::run(inv),
+        "search" => search::run(inv),
+        "trace" => trace::run(inv),
+        "impact" => impact::run(inv),
+        "dead" => dead::run(inv),
+        "audit" => audit::run(inv),
+        "similar" => similar::run(inv),
+        "surprises" => surprises::run(inv),
+        "extract" => extract::run(inv),
+        "skeleton" => skeleton::run(inv),
+        "symbols" => symbols::run(inv),
         other => unreachable!("{other} is not a ported read command"),
     }
 }

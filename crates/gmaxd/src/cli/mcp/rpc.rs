@@ -4,7 +4,7 @@
 //! `Server`/`McpServer` handlers for `initialize`, `ping`, `tools/list` and
 //! `tools/call`. Messages are answered as `JSON.stringify` writes them.
 
-use super::schema;
+use super::{exec::Exec, schema, tools};
 use crate::cli::{out, repo_status, table};
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
@@ -16,7 +16,6 @@ const MAX_BUFFER: usize = 10 * 1024 * 1024;
 /// `MCP_CORE_TOOLS`, in registration order for the core profile.
 const CORE_TOOLS: [&str; 8] =
     ["semantic_search", "repo_status", "list_projects", "list_symbols", "extract_symbol", "code_skeleton", "trace_calls", "impact_analysis"];
-const PORTED: [&str; 1] = ["repo_status"];
 
 const INSTRUCTIONS: &str = "Use repo_status for bounded current-repo setup/status, including unregistered roots; it does not open the index or start services. gmax is a local semantic code-search index over one or more projects. By default tools operate on the project at the server's working directory. If you are NOT inside a specific repo, or want a different one: call `list_projects` to see what's indexed, then pass `projects:\"name\"` (or `scope:\"all\"`) to `semantic_search`. When the working directory isn't an indexed project, `semantic_search` errors instead of searching everything implicitly. Prefer `semantic_search` (detail:'pointer') for discovery, then `extract_symbol`/`code_skeleton` to read, and `trace_calls`/`impact_analysis` for call-graph questions. ";
 const INSTRUCTIONS_FULL: &str = "Use `peek_symbol` for compact reads, `find_tests` for test discovery, `audit` and experimental `surprising_connections` for orientation. ";
@@ -52,7 +51,7 @@ impl Server {
     }
 }
 
-fn write(msg: &Value) {
+pub(super) fn write(msg: &Value) {
     let mut stdout = std::io::stdout().lock();
     let _ = stdout.write_all(format!("{}\n", out::json_stringify(msg)).as_bytes());
     let _ = stdout.flush();
@@ -210,10 +209,14 @@ fn call(server: &Server, id: &Value, p: Option<&Map<String, Value>>) {
         Ok(a) => a,
         Err(issues) => return result(id, tool_error(&format!("Input validation error: Invalid arguments for tool {name}: {issues}"))),
     };
-    if !PORTED.contains(&name) {
+    if name == "repo_status" {
+        return result(id, repo_status_tool(&args));
+    }
+    if !tools::PORTED.contains(&name) {
         return result(id, tool_error(&format!("gmax: {name} is not ported to the Rust MCP server yet; unset GMAX_RUST_MCP to use Node's")));
     }
-    result(id, repo_status_tool(&args));
+    let token = p.get("_meta").and_then(|m| m.get("progressToken")).cloned();
+    result(id, tools::call(name, args, &Exec::new(token)));
 }
 
 fn tool_error(text: &str) -> Value {

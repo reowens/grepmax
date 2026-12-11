@@ -2,26 +2,50 @@
 //! `doctor`, the installers and the rest). A name listed in `COMMANDS` runs
 //! here; any other runs Node's CLI.
 
+mod add;
 mod config;
 mod decline;
+mod doctor;
 mod globalcfg;
+mod index;
+mod index_local;
+mod install_claude;
+mod install_codex;
+mod install_droid;
+mod install_opencode;
+mod install_plugin;
+mod install_util;
 mod jsobj;
 // Shared by the admin commands; add, index and watch use what remove does not.
 #[allow(dead_code)]
 mod procs;
 mod remove;
+mod watch;
+mod torn_store;
 
 use super::parse::Invocation;
 use crate::cli::store_access::js_string;
 use serde_json::Value;
 
-pub const COMMANDS: &[&str] = &["config", "decline", "remove"];
+pub const COMMANDS: &[&str] = &["add", "config", "decline", "doctor", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "plugin", "remove", "uninstall-droid", "uninstall-opencode", "watch"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
+        // `plugin add` and `plugin remove` share leaf names with top-level commands.
+        _ if inv.path.first() == Some(&"plugin") => install_plugin::run(inv),
+        "add" => add::run(inv),
         "config" => config::run(inv),
         "decline" => decline::run(inv),
+        "doctor" => doctor::run(inv),
+        "index" => index::run(inv),
         "remove" => remove::run(inv),
+        "watch" => watch::run(inv),
+        "install-claude-code" => install_claude::run(),
+        "install-codex" => install_codex::run(),
+        "install-droid" => install_droid::install_cmd(),
+        "uninstall-droid" => install_droid::uninstall_cmd(),
+        "install-opencode" => install_opencode::install_cmd(),
+        "uninstall-opencode" => install_opencode::uninstall_cmd(),
         other => unreachable!("{other} is not a ported admin command"),
     }
 }

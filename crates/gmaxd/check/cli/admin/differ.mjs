@@ -108,13 +108,14 @@ function snapshot() {
           files[`${path.relative(W, p)}/`] = "<dir>";
           continue;
         }
-        files[`${path.relative(W, p)}/`] = `<dir ${(fs.statSync(p).mode & 0o777).toString(8)}>`;
+        files[`${normalize(path.relative(W, p))}/`] = `<dir ${(fs.statSync(p).mode & 0o777).toString(8)}>`;
         walk(p);
       } else if (e.isSocket()) {
         files[path.relative(W, p)] = "<socket>";
       } else {
         const mode = (fs.statSync(p).mode & 0o777).toString(8);
-        files[path.relative(W, p)] = `[${mode}] ${normalize(fs.readFileSync(p, "utf8"))}`;
+        const body = e.name === "daemon.pid" ? "<pid>" : normalize(fs.readFileSync(p, "utf8"));
+        files[normalize(path.relative(W, p))] = `[${mode}] ${body}`;
       }
     }
   };
@@ -131,6 +132,16 @@ const NORMALIZE = [
   [/"expiresAt":\d+/g, '"expiresAt":<now>'],
   [/\.spawn-probe-\d+/g, ".spawn-probe-<pid>"],
   [/\.\d+\.tmp\b/g, ".<pid>.tmp"],
+  [/\(PID: \d+/g, "(PID: <pid>"],
+  [/PID:\d+/g, "PID:<pid>"],
+  // blocked-add.log records the process's own command line: node and
+  // dist/bin.js for Node, the gmax binary for Rust.
+  [/"argv":\[[^\]]*\]/g, '"argv":<argv>'],
+  [/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d /gm, "<ts> "],
+  [/\b\d+\.\d+s\b/g, "<secs>"],
+  [/[\d.]+ GB available/g, "<free> available"],
+  [/free=[\d.]+ GB/g, "free=<free>"],
+  [/quarantine-torn-store-\d{8}-\d{6}/g, "quarantine-torn-store-<stamp>"],
 ];
 function normalize(s) {
   return NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s);

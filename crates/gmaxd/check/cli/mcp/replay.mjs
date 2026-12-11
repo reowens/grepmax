@@ -3,7 +3,8 @@
 // sent to Node's server (dist/bin.js mcp) and to the Rust one (gmaxd called
 // as gmax, GMAX_RUST_MCP=1), comparing every stdout line byte for byte.
 //
-//   node crates/gmaxd/check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir> [--live]
+//   node crates/gmaxd/check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir> [--live] [--only <label text>]
+//     [--symbol <name>] [--target <path>] [--query <text>]   (the tools session's arguments)
 //
 // Default: a scratch home copied from the IPC fixture (/tmp/gmax-ipc-contract),
 // the daemon down (GMAX_NO_AUTOSTART=1, so no session starts one) and then the
@@ -82,18 +83,45 @@ const reads = [
   call("code_skeleton", { target: "src" }), call("list_symbols", {}), call("peek_symbol", { symbol: "greet" }),
   call("summarize_directory", {}),
 ];
+// The ported read tools, with good and bad arguments (fixture names; --live
+// passes its own through --symbol/--target/--query).
+const sym = String(args.symbol ?? "computeTotal");
+const target = String(args.target ?? "src");
+const query = String(args.query ?? "compute the total of a list of values");
+const progress = { _meta: { progressToken: "p" } };
+const tools = [
+  init(), { notify: "notifications/initialized" },
+  call("list_projects", {}), call("list_projects", { root: "repo" }), call("list_projects", { root: "nosuch" }),
+  call("list_projects", { root: "/tmp/gmax-ipc-contract/scratch" }), call("list_projects", {}, progress),
+  call("code_skeleton", { target }), call("code_skeleton", { target: "src/app.ts" }), call("code_skeleton", { target: "src/app.ts,src/nope.ts" }),
+  call("code_skeleton", { target: "src/app.ts", format: "json" }), call("code_skeleton", { target: "src,py", format: "json" }),
+  call("code_skeleton", { target: "" }), call("code_skeleton", { target: "../etc/passwd" }), call("code_skeleton", { target: "nope.ts" }),
+  call("code_skeleton", { target: "README.md" }), call("code_skeleton", { target: "src", limit: 1 }), call("code_skeleton", { target: "docs" }),
+  call("code_skeleton", { target: "src/app.ts", root: "scratch" }), call("code_skeleton", { target: "src/app.ts" }, progress),
+  call("extract_symbol", { symbol: sym }), call("extract_symbol", { symbol: "nope" }), call("extract_symbol", { symbol: "" }),
+  call("extract_symbol", { symbol: "formatResult", include_imports: true }), call("extract_symbol", { symbol: "Calculator", root: "scratch" }),
+  call("extract_symbol", { symbol: sym, root: "/nope" }), call("extract_symbol", { symbol: "greet" }), call("extract_symbol", { symbol: sym }, progress),
+  call("trace_calls", { symbol: sym }), call("trace_calls", { symbol: "formatResult", depth: 2 }), call("trace_calls", { symbol: "nope" }),
+  call("trace_calls", { symbol: "multiply", depth: 0 }), call("trace_calls", { symbol: "computeTotal", depth: 9 }), call("trace_calls", { symbol: "" }),
+  call("trace_calls", { symbol: "Calculator", depth: -1 }), call("trace_calls", { symbol: sym }, progress),
+  call("semantic_search", { query }), call("semantic_search", { query: "" }), call("semantic_search", { query, detail: "code", limit: 2 }),
+  call("semantic_search", { query, scope: "all" }), call("semantic_search", { query, projects: "scratch" }), call("semantic_search", { query }, progress),
+];
 const sessions = [];
 const edges = LIVE ? [["live", {}]] : [["down", { GMAX_NO_AUTOSTART: "1" }], ["up", {}]];
 for (const [state, extra] of edges) {
   for (const cwd of [repo, neutral]) {
-    const profiles = [[undefined, protocol], ["core", [init(), { method: "tools/list", params: {} }]], ["full", reads]];
-    for (const [profile, steps] of LIVE ? [[undefined, reads]] : profiles) {
+    const profiles = [[undefined, protocol], ["core", [init(), { method: "tools/list", params: {} }]], ["full", reads], ["full", tools]];
+    for (const [profile, steps] of LIVE ? [[undefined, reads], ["full", tools]] : profiles) {
       const e = { ...extra, ...(profile ? { GMAX_MCP_TOOL_PROFILE: profile } : {}) };
-      sessions.push({ label: `[${state}] (${cwd === repo ? "repo" : "neutral"}) profile=${profile ?? "unset"}`, state, cwd, env: e, steps });
+      const what = steps === tools ? " tools" : "";
+      sessions.push({ label: `[${state}] (${cwd === repo ? "repo" : "neutral"}) profile=${profile ?? "unset"}${what}`, state, cwd, env: e, steps });
     }
   }
 }
 if (!LIVE) sessions.push({ label: "[down] (repo) profile=bad", state: "down", cwd: repo, env: { GMAX_MCP_TOOL_PROFILE: "x" }, steps: [init()] });
+// --only <text>: replay just the sessions whose label contains it.
+if (args.only) sessions.splice(0, sessions.length, ...sessions.filter((s) => s.label.includes(String(args.only))));
 
 // --- Running ----------------------------------------------------------------
 

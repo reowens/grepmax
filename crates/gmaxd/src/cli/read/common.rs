@@ -559,3 +559,63 @@ pub fn collapse_spaces(s: &str) -> String {
 pub fn line1(v: Option<&Value>) -> String {
     out::js_number(num(v) + 1.0)
 }
+
+// ---------- readRows, withFooterTimeout ----------
+
+/// `readRows({name, projectRoot, scope, select, matches, limit})` from
+/// `rows-handler.ts`: `rows.locate` on the daemon, the same verb in-process
+/// when none is listening. One row list per match.
+pub fn read_rows(name: &str, project_root: &str, scope: &Scope, select: &[&str], matches: Value, limit: Option<u64>) -> Result<Vec<Vec<Value>>, Failure> {
+    if matches.as_array().is_some_and(|m| m.is_empty()) {
+        return Ok(vec![]);
+    }
+    let mut payload = Map::new();
+    payload.insert("projectRoot".into(), json!(project_root));
+    payload.insert(
+        "scope".into(),
+        json!({"pathPrefix": scope.path_prefix, "inPrefixes": scope.in_prefixes, "excludePrefixes": scope.exclude_prefixes}),
+    );
+    payload.insert("select".into(), json!(select));
+    payload.insert("matches".into(), matches);
+    if let Some(limit) = limit {
+        payload.insert("limit".into(), json!(limit));
+    }
+    let mut cmd = Map::new();
+    cmd.insert("cmd".into(), json!("rows.locate"));
+    cmd.extend(payload.clone());
+    let cmd = Value::Object(cmd);
+    let rows_of = |resp: Value| -> Vec<Vec<Value>> {
+        resp.get("rows")
+            .and_then(Value::as_array)
+            .map(|groups| groups.iter().map(|g| g.as_array().cloned().unwrap_or_default()).collect())
+            .unwrap_or_default()
+    };
+    with_store_read(
+        name,
+        StoreRead {
+            daemon: &mut || ipc::send(&cmd, Some(60_000)),
+            in_process: &mut || verb_in_process(project_root, "rows.locate", &payload).map(rows_of),
+            render: &mut |resp| Ok(rows_of(resp)),
+            fallback_on_oversize: false,
+            extra_fallback: None,
+            daemon_error_message: None,
+            skip_daemon: false,
+        },
+    )
+}
+
+/// `FOOTER_TIMEOUT_MS` in `tests-footer.ts`.
+pub const FOOTER_TIMEOUT_MS: u64 = 1500;
+
+/// `withFooterTimeout(p)`: `None` when the lookup has not finished in
+/// `FOOTER_TIMEOUT_MS`; a lookup that fails first is that failure.
+pub fn with_footer_timeout<T: Send + 'static>(f: impl FnOnce() -> Result<T, Failure> + Send + 'static) -> Result<Option<T>, Failure> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(std::time::Duration::from_millis(FOOTER_TIMEOUT_MS)) {
+        Ok(r) => r.map(Some),
+        Err(_) => Ok(None),
+    }
+}

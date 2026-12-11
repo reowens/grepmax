@@ -49,7 +49,9 @@ const bin = path.join(OUT, "bin");
 for (const d of [home, path.join(home, ".gmax"), neutral, bin]) fs.mkdirSync(d, { recursive: true });
 fs.cpSync(path.join(FIXTURE, "data"), data, { recursive: true });
 for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(data, f), { force: true });
-fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(home, ".gmax", "models"));
+// Node's ensureSetup creates and downloads these on its first run; linked,
+// neither side prints that one-time setup.
+for (const d of ["models", "grammars"]) fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", d), path.join(home, ".gmax", d));
 fs.symlinkSync(RUST, path.join(bin, "gmax"));
 const repo = path.join(FIXTURE, "repo");
 
@@ -119,6 +121,17 @@ const searchCases = [
   ["search", "math", "--root", "nope"],
   ["search", "zzqx unmatched words", "--agent"],
   ["search", "math", "-C", "2", "--agent"],
+  ["search", "math", "--projects", "repo,nope", "--agent"],
+  ["search", "math", "-m", "x", "--agent"],
+  ["search", "math", "-m", "1"],
+  ["search", "math", "--min-score", "abc", "--agent"],
+  ["search", "math", "--name", "(?<=a)dd", "--agent"],
+  ["search", "computeTotal", "--symbol", "--plain"],
+  ["search", "multiply", "--imports", "--plain"],
+  ["search", "multiply", "--context-for-llm", "--budget", "0"],
+  ["search", "math", "--exclude", "tests"],
+  ["search", "math", "--skeleton", "-m", "1"],
+  ["search", "math", "--per-file", "2", "--agent"],
   { cwd: "neutral", argv: ["search", "math"] },
   { cwd: "neutral", argv: ["search", "math", "--root", repo, "--compact"] },
 ];
@@ -138,14 +151,123 @@ const traceCases = [
   ["trace", "computeTotal"], ["trace", "computeTotal", "--agent"], ["trace", "nope"], ["trace", "nope", "--agent"],
   ["trace", "add", "--in", "src", "--agent"], ["trace", "add", "--exclude", "tests"], ["trace", "add", "--root", "nope"],
   ["trace", "Calculator", "--agent"], ["trace", "runApp"],
+  ["trace", "add", "--inbound"], ["trace", "add", "--inbound", "--agent"], ["trace", "add", "--inbound", "--no-snippets"],
+  ["trace", "add", "--inbound", "--no-snippets", "--agent"], ["trace", "multiply", "--inbound", "-d", "2"],
+  ["trace", "multiply", "--inbound", "-d", "3", "--agent"], ["trace", "add", "--inbound", "--limit", "1"],
+  ["trace", "add", "--inbound", "--limit", "1", "--agent"], ["trace", "add", "--inbound", "--limit", "x", "--agent"],
+  ["trace", "add", "--inbound", "--limit", "0"], ["trace", "add", "--inbound", "--limit", "99", "--agent"],
+  ["trace", "nope", "--inbound"], ["trace", "nope", "--inbound", "--agent"], ["trace", "Calculator", "--inbound"],
+  ["trace", "add", "--raw", "--agent"], ["trace", "multiply", "-d", "3", "--raw", "--agent"], ["trace", "add", "--raw"],
+  ["trace", "add", "-d", "x"], ["trace", "add", "-d", "x", "--agent"], ["trace", "add", "-d", "0", "--agent"],
+  ["trace", "add", "-d", "9", "--agent"], ["trace", "add", "--in", "../x"], ["trace", "add", "--in", "../x", "--agent"],
+  ["trace", "add", "--root", "scratch", "--agent"], ["trace", "formatResult", "--agent"], ["trace", "formatResult"],
+  { cwd: "neutral", argv: ["trace", "add", "--root", repo, "--agent"] },
+  { cwd: "neutral", argv: ["trace", "add", "--root", repo, "--inbound"] },
+  ["trace", "add", "--in", "src", "--in", "tests", "--agent"], ["trace", "add", "--in", "src", "--exclude", "tests", "--inbound"],
 ];
 const impactCases = [
   ["impact", "add"], ["impact", "add", "--agent"], ["impact", "multiply", "-d", "2"], ["impact", "multiply", "-d", "2", "--agent"],
   ["impact", "src/math.ts"], ["impact", "src/math.ts", "--agent"], ["impact", "nope"], ["impact", "nope", "--agent"],
   ["impact", "add", "--in", "src"], ["impact", "add", "--exclude", "tests", "--agent"], ["impact", "add", "--root", "nope"],
   ["impact", "formatResult"], ["impact", "Calculator", "--agent"],
+  ["impact", "add", "--no-tests"], ["impact", "add", "--no-tests", "--agent"], ["impact", "src/math.ts", "--no-tests"],
+  ["impact", "src/math.ts", "--no-tests", "--agent"], ["impact", "add", "--rollup"], ["impact", "add", "--rollup", "--agent"],
+  ["impact", "add", "--rollup", "--no-tests", "--agent"], ["impact", "src/math.ts", "--flat"], ["impact", "src/math.ts", "--rollup", "--agent"],
+  ["impact", "src/math.ts", "--rollup", "--flat", "--agent"], ["impact", "src/math.ts", "--top", "1"], ["impact", "src/math.ts", "--top", "x"],
+  ["impact", "src/math.ts", "--top", "0", "--agent", "--rollup"], ["impact", "src/math.ts", "--top", "500"], ["impact", "./src/../src/math.ts"],
+  ["impact", "/tmp/gmax-ipc-contract/repo/src/math.ts", "--agent"], ["impact", "src/nope.ts"], ["impact", "src/nope.ts", "--agent"],
+  ["impact", "add", "-d", "x"], ["impact", "add", "-d", "0", "--agent"], ["impact", "add", "-d", "9", "--agent"],
+  ["impact", "add", "--in", "../x"], ["impact", "add", "--root", "scratch", "--agent"], ["impact", "computeTotal", "-d", "3"],
+  ["impact", "multiply", "--in", "tests", "--agent"], ["impact", "README.md"],
+  { cwd: "neutral", argv: ["impact", "add", "--root", repo, "--agent"] },
+  { cwd: "neutral", argv: ["impact", "src/math.ts", "--root", repo] },
+  ["impact", "add", "--in", "src", "--in", "tests", "--agent"], ["impact", "add", "--in", "src", "--exclude", "tests"],
+  ["impact", "src/math.ts", "--in", "tests"], ["impact", "add", "--in", "src", "--rollup", "--agent"],
 ];
-const ALL = { search: searchCases, peek: peekCases, trace: traceCases, impact: impactCases };
+const deadCases = [
+  ["dead", "add"], ["dead", "add", "--agent"], ["dead", "multiply"], ["dead", "multiply", "--agent"],
+  ["dead", "computeTotal"], ["dead", "computeTotal", "--agent"], ["dead", "formatResult"], ["dead", "formatResult", "--agent"],
+  ["dead", "runApp"], ["dead", "runApp", "--agent"], ["dead", "Calculator", "--agent"],
+  ["dead", "nope"], ["dead", "nope", "--agent"], ["dead", "add", "--in", "src", "--agent"], ["dead", "add", "--in", "tests"],
+  ["dead", "add", "--exclude", "tests", "--agent"], ["dead", "add", "--in", "../x"], ["dead", "add", "--root", "scratch"],
+  ["dead", "add", "--root", "nope"], ["dead"],
+  { cwd: "neutral", argv: ["dead", "add"] },
+  { cwd: "neutral", argv: ["dead", "add", "--root", repo, "--agent"] },
+];
+const auditCases = [
+  ["audit"], ["audit", "--agent"], ["audit", "--top", "2"], ["audit", "--top", "2", "--agent"], ["audit", "--top", "0", "--agent"],
+  ["audit", "--top", "x", "--agent"], ["audit", "--top", "-3", "--agent"], ["audit", "--top", "1000", "--agent"],
+  ["audit", "--in", "src"], ["audit", "--in", "src", "--agent"], ["audit", "--exclude", "tests", "--agent"],
+  ["audit", "--in", "nothing-here"], ["audit", "--in", "nothing-here", "--agent"], ["audit", "--in", "../x"],
+  ["audit", "--root", "scratch"], ["audit", "--root", "scratch", "--agent"], ["audit", "--root", "nope"],
+  { cwd: "neutral", argv: ["audit"] },
+  { cwd: "neutral", argv: ["audit", "--root", repo, "--agent"] },
+];
+const extractCases = [
+  ["extract", "add"], ["extract", "add", "--agent"], ["extract", "Calculator"], ["extract", "Calculator", "--agent"],
+  ["extract", "multiply", "--imports"], ["extract", "multiply", "--imports", "--agent"], ["extract", "runApp", "--imports"],
+  ["extract", "runApp", "--imports", "--agent"], ["extract", "add", "--no-tests"], ["extract", "add", "--no-tests", "--agent"],
+  ["extract", "mean"], ["extract", "mean", "--agent", "--imports"], ["extract", "greet"], ["extract", "greet", "--agent"],
+  ["extract", "nope"], ["extract", "nope", "--agent"], ["extract", "add", "--in", "src", "--agent"],
+  ["extract", "add", "--in", "tests"], ["extract", "add", "--in", "tests", "--agent"], ["extract", "add", "--exclude", "src", "--agent"],
+  ["extract", "add", "--exclude", "tests"], ["extract", "add", "--in", "src", "--in", "py"], ["extract", "add", "--in", "../x"],
+  ["extract", "add", "--in", "../x", "--agent"], ["extract", "add", "--root", "scratch"], ["extract", "add", "--root", "nope"],
+  ["extract", "formatResult", "--agent"], ["extract", "unusedHelper"],
+  { cwd: "neutral", argv: ["extract", "add"] },
+  { cwd: "neutral", argv: ["extract", "add", "--root", repo, "--agent"] },
+];
+const similarCases = [
+  ["similar", "add"], ["similar", "add", "--agent"], ["similar", "multiply", "-m", "2"], ["similar", "multiply", "-m", "2", "--agent"],
+  ["similar", "add", "-m", "x"], ["similar", "nope", "-m", "x"], ["similar", "add", "-m", "0", "--agent"], ["similar", "add", "-m", "99", "--agent"],
+  ["similar", "add", "--threshold", "0.5", "--agent"], ["similar", "add", "--threshold", "x", "--agent"], ["similar", "add", "--threshold", "2"],
+  ["similar", "src/math.ts"], ["similar", "src/math.ts", "--agent"], ["similar", "math.ts"], ["similar", "math.ts", "--agent"],
+  ["similar", "../outside.ts"], ["similar", "nope"], ["similar", "nope", "--agent"],
+  ["similar", "add", "--in", "src", "--agent"], ["similar", "add", "--exclude", "tests", "--agent"], ["similar", "add", "--in", "../x"],
+  ["similar", "add", "--root", "scratch"], ["similar", "add", "--root", "nope"], ["similar", "Calculator"],
+  { cwd: "neutral", argv: ["similar", "add"] },
+  { cwd: "neutral", argv: ["similar", "add", "--root", repo, "--agent"] },
+];
+const surprisesCases = [
+  ["surprises"], ["surprises", "--agent"], ["surprises", "--experimental"], ["surprises", "--experimental", "--agent"],
+  ["surprises", "--experimental", "--top", "1"], ["surprises", "--experimental", "--top", "x", "--agent"],
+  ["surprises", "--experimental", "--sample", "3", "--agent"], ["surprises", "--experimental", "--neighbors", "2", "--agent"],
+  ["surprises", "--experimental", "--dir-depth", "1", "--agent"], ["surprises", "--experimental", "--min-sim", "0.2", "--agent"],
+  ["surprises", "--experimental", "--min-sim", "-1", "--agent"], ["surprises", "--experimental", "--min-sim", "0.87", "--agent"],
+  ["surprises", "--experimental", "--max-rows", "5", "--agent"],
+  ["surprises", "--experimental", "--include-tests", "--include-generated", "--include-eval"],
+  ["surprises", "--experimental", "--include-tests", "--agent"],
+  ["surprises", "--experimental", "--in", "src", "--agent"], ["surprises", "--experimental", "--exclude", "tests", "--agent"],
+  ["surprises", "--experimental", "--in", "../x"], ["surprises", "--experimental", "--root", "scratch"],
+  ["surprises", "--experimental", "--root", "nope"],
+  { cwd: "neutral", argv: ["surprises", "--experimental"] },
+  { cwd: "neutral", argv: ["surprises", "--experimental", "--root", repo, "--agent"] },
+];
+const skeletonCases = [
+  ["skeleton", "src/math.ts"], ["skeleton", "src/math.ts", "--agent"], ["skeleton", "src/math.ts", "--json"],
+  ["skeleton", "src/math.ts", "--no-summary"], ["skeleton", "py/stats.py"], ["skeleton", "swift/Greeter.swift", "--json"],
+  ["skeleton", "README.md"], ["skeleton", "docs/guide.md", "--json"], ["skeleton", "docs/guide.md", "--agent"],
+  ["skeleton", "src/nope.ts"], ["skeleton", "../x.ts"], ["skeleton", "src"], ["skeleton", "."],
+  ["skeleton", "Calculator"], ["skeleton", "add", "--agent"], ["skeleton", "add", "--json"], ["skeleton", "greet"],
+  ["skeleton", "nope"], ["skeleton", "nope", "--json"],
+  ["skeleton", "src/math.ts,src/app.ts"], ["skeleton", "src/math.ts, nope.ts", "--json"], ["skeleton", "src/math.ts,../x.ts"],
+  ["skeleton", "README.md,py/stats.py", "--agent"],
+  ["skeleton", "math helpers"], ["skeleton", "math helpers", "--agent"], ["skeleton", "math helpers", "-l", "1", "--json"],
+  ["skeleton", "math helpers", "-l", "x"], ["skeleton", "format a result", "-l", "20", "--agent"],
+  { cwd: "neutral", argv: ["skeleton", "src/math.ts"] },
+  { cwd: "neutral", argv: ["skeleton", `${repo}/src/math.ts`] },
+  { cwd: "neutral", argv: ["skeleton", "add"] },
+];
+const symbolsCases = [
+  ["symbols"], ["symbols", "--agent"], ["symbols", "add"], ["symbols", "add", "--agent"], ["symbols", "Calc", "-l", "1"],
+  ["symbols", "-l", "2"], ["symbols", "-l", "2", "--agent"], ["symbols", "-l", "x", "--agent"], ["symbols", "-l", "0"],
+  ["symbols", "-l", "-4", "--agent"], ["symbols", "-p", "src"], ["symbols", "-p", "src", "--agent"], ["symbols", "-p", "src/"],
+  ["symbols", "-p", "py", "--agent"], ["symbols", "-p", "../x"], ["symbols", "-p", "../x", "--agent"], ["symbols", "-p", "/tmp"],
+  ["symbols", "nope"], ["symbols", "nope", "--agent"], ["symbols", "--root", "nope"], ["symbols", "--root", "scratch"],
+  { cwd: "neutral", argv: ["symbols"] },
+  { cwd: "neutral", argv: ["symbols", "--root", repo, "--agent"] },
+  { cwd: "neutral", argv: ["symbols", "add", "--root", repo, "-p", "src"] },
+];
+const ALL = { search: searchCases, peek: peekCases, trace: traceCases, impact: impactCases, dead: deadCases, audit: auditCases, similar: similarCases, surprises: surprisesCases, extract: extractCases, skeleton: skeletonCases, symbols: symbolsCases };
 const which = (args.commands ?? Object.keys(ALL).join(",")).split(",");
 const scratchCases = which.flatMap((k) => ALL[k] ?? []).map((c) => (Array.isArray(c) ? { cwd: "repo", argv: c } : c));
 
@@ -155,12 +277,38 @@ const liveCases = [
   ["search", "where does the api load env config", "--root", LIVE_ROOT, "--plain"],
   ["search", "graphql permission check", "--root", LIVE_ROOT, "--compact", "-m", "8"],
   ["search", "graphql permission check", "--root", LIVE_ROOT, "--agent", "--in", "packages/api"],
+  ["search", "graphql permission check", "--root", LIVE_ROOT, "--agent", "--explain", "-m", "4"],
+  ["search", "createDb opens a dev database", "--root", LIVE_ROOT, "--symbol", "--agent"],
+  ["search", "createDb opens a dev database", "--root", LIVE_ROOT, "--context-for-llm", "--budget", "600"],
+  ["search", "createDb opens a dev database", "--root", LIVE_ROOT, "--skeleton", "-m", "2"],
   ["peek", "createDb", "--root", LIVE_ROOT, "--agent"],
   ["peek", "createDb", "--root", LIVE_ROOT],
   ["trace", "createDb", "--root", LIVE_ROOT, "--agent"],
   ["trace", "createDb", "--root", LIVE_ROOT],
+  ["trace", "createDb", "--root", LIVE_ROOT, "--inbound", "--agent"],
+  ["trace", "createDb", "--root", LIVE_ROOT, "--inbound"],
+  ["trace", "createDb", "--root", LIVE_ROOT, "--raw", "--agent", "-d", "2"],
   ["impact", "createDb", "--root", LIVE_ROOT, "--agent"],
   ["impact", "createDb", "--root", LIVE_ROOT],
+  ["impact", "createDb", "--root", LIVE_ROOT, "--rollup", "--agent"],
+  ["impact", "packages/api/src/lib/config/acs.ts", "--root", LIVE_ROOT],
+  ["impact", "createDb", "--root", LIVE_ROOT, "--no-tests"],
+  ["dead", "createDb", "--root", LIVE_ROOT, "--agent"],
+  ["dead", "createDb", "--root", LIVE_ROOT],
+  ["audit", "--root", LIVE_ROOT, "--agent", "--in", "packages/api/src/lib"],
+  ["audit", "--root", LIVE_ROOT, "--in", "packages/api/src/lib", "--top", "5"],
+  ["similar", "createDb", "--root", LIVE_ROOT, "--agent"],
+  ["similar", "createDb", "--root", LIVE_ROOT, "-m", "8"],
+  ["surprises", "--experimental", "--root", LIVE_ROOT, "--agent", "--in", "packages", "--sample", "40", "--max-rows", "5000"],
+  ["surprises", "--experimental", "--root", LIVE_ROOT, "--in", "packages", "--sample", "40", "--max-rows", "5000", "--top", "3"],
+  ["extract", "createDb", "--root", LIVE_ROOT, "--agent"],
+  ["extract", "createDb", "--root", LIVE_ROOT],
+  ["extract", "createDb", "--root", LIVE_ROOT, "--imports", "--no-tests"],
+  ["extract", "createDb", "--root", LIVE_ROOT, "--agent", "--imports", "--in", "packages/api"],
+  ["symbols", "--root", LIVE_ROOT, "--agent", "-l", "30"],
+  ["symbols", "createDb", "--root", LIVE_ROOT],
+  ["symbols", "--root", LIVE_ROOT, "-p", "packages/api/src/lib", "-l", "10"],
+  ["symbols", "Db", "--root", LIVE_ROOT, "-p", "packages/db", "--agent"],
 ].filter((argv) => which.includes(argv[0]));
 
 // --- Running ----------------------------------------------------------------
@@ -170,7 +318,16 @@ function run(binary, c, runEnv) {
   const argv = binary === "node" ? [NODE_ENTRY, ...c.argv] : c.argv;
   const cwd = c.cwd === "repo" ? repo : c.cwd === "neutral" ? neutral : c.cwd;
   const r = spawnSync(command, argv, { cwd, env: runEnv, encoding: "utf8", timeout: 120_000 });
-  return { stdout: r.stdout ?? "", stderr: r.stderr ?? "", code: r.status, signal: r.signal };
+  return { stdout: r.stdout ?? "", stderr: maskStderr(r.stderr ?? ""), code: r.status, signal: r.signal };
+}
+
+/// Worker pids, timings and log timestamps, which change on every run.
+function maskStderr(text) {
+  return text
+    .replace(/PID:\d+/g, "PID:<pid>")
+    .replace(/waited \d+ms, encoded \d+ms/g, "waited <ms>, encoded <ms>")
+    .replace(/^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /gm, "[<ts> ")
+    .replace(/\b\d+(\.\d+)?(ms|s)\b/g, (m) => (/^\d+(\.\d+)?(ms|s)$/.test(m) ? "<time>" : m));
 }
 
 function ping(socket) {

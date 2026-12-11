@@ -4,13 +4,18 @@
 //! `bin.ts`'s fast path, `mcp` parsed alone, and `mcp --existing-index-only`.
 //!
 //! Partial: the legacy (2025) era's handshake, `ping`, `tools/list` for both
-//! profiles, tool input validation and `repo_status` run here; every other
-//! tool answers an explicit not-ported error, and the modern (2026-07-28) era
+//! profiles, tool input validation, `repo_status` and the tools in
+//! `tools::PORTED` run here; every other tool answers an explicit not-ported
+//! error, and the modern (2026-07-28) era
 //! and the document-search bridge run Node's. So `COMMANDS` does not list
 //! `mcp`: `GMAX_RUST_MCP=1` selects this server for testing.
 
+mod exec;
+mod reads;
 mod rpc;
 mod schema;
+mod tools;
+mod trace;
 
 use super::parse::Invocation;
 use super::{help, out, parse, table};

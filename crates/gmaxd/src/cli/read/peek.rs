@@ -82,7 +82,7 @@ fn caller_of(node: &Value) -> Caller {
     }
 }
 
-fn kind_tag(k: Option<&str>) -> String {
+pub(super) fn kind_tag(k: Option<&str>) -> String {
     match k {
         Some(k @ ("member" | "type")) => format!(" ({k})"),
         _ => String::new(),

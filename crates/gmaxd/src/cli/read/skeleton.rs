@@ -1,0 +1,483 @@
+//! `src/commands/skeleton.ts`: a file's signatures without bodies, found by
+//! path, by symbol or by a search query. Rust answers what needs no embedder
+//! in this process; `--sync`, a first run that `ensureSetup` would download
+//! for, and query mode with no daemon to search run Node's CLI with the
+//! original arguments, decided before anything is printed. So does symbol
+//! mode with no daemon: Node's local full-text search logs LanceDB's
+//! `_score` deprecation warning to stderr, and this binary has no logger.
+
+use crate::cli::hand_off;
+use super::common::*;
+use crate::chunk::{js, skeleton::file_skeleton};
+use crate::cli::home::{cwd, global_root, shared_root};
+use crate::cli::ipc;
+use crate::cli::out::log;
+use crate::cli::parse::Invocation;
+use crate::cli::project::{ensure_project_paths, find_project_root};
+use crate::cli::store_access::{Failure, StoreRead, with_store_read};
+use crate::paths::{ContainOptions, resolve, resolve_contained_path};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+
+/// `os.homedir()/.gmax`, where Node keeps models and grammars.
+fn models_home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax")
+}
+
+/// Whether `ensureSetup()` would do nothing: its directories exist and both
+/// models are downloaded.
+fn setup_ready() -> bool {
+    let shared = shared_root();
+    if ![global_root(), shared.join("models"), shared.join("grammars")].iter().all(|d| d.exists()) {
+        return false;
+    }
+    let models = models_home().join("models");
+    let Some(tier) = crate::generation::model_tier(crate::generation::DEFAULT_MODEL_TIER) else { return false };
+    let dense = tier.onnx_model.split('/').fold(models.clone(), |p, s| p.join(s)).join("onnx").join("model_quantized.onnx");
+    let colbert = crate::embed::COLBERT_MODEL.split('/').fold(models, |p, s| p.join(s));
+    dense.exists() && colbert.exists()
+}
+
+/// `isFilePath(target)`.
+fn is_file_path(target: &str) -> bool {
+    if target.contains('/') || target.contains('\\') {
+        return true;
+    }
+    match target.rfind('.') {
+        Some(i) => {
+            let ext = &target[i + 1..];
+            (1..=10).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        }
+        None => false,
+    }
+}
+
+/// `isSymbolLike(target)`.
+fn is_symbol_like(target: &str) -> bool {
+    let mut bytes = target.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_') && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn verify() -> ContainOptions {
+    ContainOptions { verify_existing_target: true, ..Default::default() }
+}
+
+/// `resolveContainedExistingPath(root, target)`.
+fn existing_path(root: &str, target: &str) -> Option<String> {
+    let base = cwd();
+    let first = if target.starts_with('/') { resolve(target, "") } else { resolve(&base, target) };
+    [first, resolve(root, target)]
+        .into_iter()
+        .filter(|c| Path::new(c).exists())
+        .find_map(|c| resolve_contained_path(root, &c, verify()).ok())
+}
+
+/// `resolveContainedExistingPath(root, t) ?? resolveContainedPath(root, t, {verifyExistingTarget})`.
+fn target_path(root: &str, target: &str) -> Result<String, Failure> {
+    match existing_path(root, target) {
+        Some(p) => Ok(p),
+        None => resolve_contained_path(root, target, verify()).map_err(|e| Failure::Error(e.to_string())),
+    }
+}
+
+/// `readContainedTextFileSync(projectRoot, filePath)`.
+fn read_contained_text(root: &str, file: &str) -> Result<String, Failure> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let err = |m: &str| Failure::Error(m.to_string());
+    let resolved = resolve_contained_path(root, file, verify()).map_err(|e| Failure::Error(e.to_string()))?;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&resolved)
+        .map_err(|e| Failure::Error(crate::cli::out::node_fs_error(&e, "open", &resolved, None)))?;
+    let before = f.metadata().map_err(|e| Failure::Error(e.to_string()))?;
+    if !before.is_file() {
+        return Err(err("Path is not a regular file"));
+    }
+    if before.len() > 2 * 1024 * 1024 {
+        return Err(err("File exceeds maximum allowed size"));
+    }
+    let mut buf = Vec::with_capacity(before.len() as usize);
+    f.by_ref().take(before.len()).read_to_end(&mut buf).map_err(|e| Failure::Error(e.to_string()))?;
+    if (buf.len() as u64) < before.len() {
+        return Err(err("Unexpected end of file during read"));
+    }
+    let after = f.metadata().map_err(|e| Failure::Error(e.to_string()))?;
+    if before.mtime_nsec() != after.mtime_nsec() || before.mtime() != after.mtime() || before.len() != after.len() {
+        return Err(err("File changed during read"));
+    }
+    resolve_contained_path(root, &resolved, verify()).map_err(|e| Failure::Error(e.to_string()))?;
+    let lstat = std::fs::symlink_metadata(&resolved).map_err(|e| Failure::Error(e.to_string()))?;
+    let current = std::fs::metadata(&resolved).map_err(|e| Failure::Error(e.to_string()))?;
+    if lstat.file_type().is_symlink() || current.dev() != after.dev() || current.ino() != after.ino() {
+        return Err(err("File identity changed during read"));
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+struct SkelResult {
+    success: bool,
+    skeleton: String,
+    tokens: usize,
+    error: Option<String>,
+}
+
+/// `Math.ceil(s.length / 4)`, counted in UTF-16 units.
+fn token_estimate(s: &str) -> usize {
+    s.encode_utf16().count().div_ceil(4)
+}
+
+/// `getLanguageByExtension(ext)` for the languages with no grammar.
+fn grammarless_language(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        ".md" | ".mdx" => "markdown",
+        ".yml" | ".yaml" => "yaml",
+        ".css" => "css",
+        ".html" => "html",
+        _ => return None,
+    })
+}
+
+/// `createFallbackResult(filePath, content, reason)`.
+fn fallback(file: &str, content: &str, reason: String) -> SkelResult {
+    let lines: Vec<&str> = content.split('\n').collect();
+    let truncated = lines.len() > 30;
+    let mut preview = vec![
+        format!("// Skeleton unavailable: {reason}"),
+        format!("// File: {file}"),
+        format!("// Showing first {} lines{}", lines.len().min(30), if truncated { " (truncated)" } else { "" }),
+        String::new(),
+    ];
+    preview.extend(lines.iter().take(30).map(|l| l.to_string()));
+    if truncated {
+        preview.push(String::new());
+        preview.push(format!("// ... {} more lines", lines.len() - 30));
+    }
+    let skeleton = preview.join("\n");
+    SkelResult { success: false, tokens: token_estimate(&skeleton), skeleton, error: Some(reason) }
+}
+
+/// `Skeletonizer.skeletonizeFile(filePath, content, {includeSummary: true})`.
+/// The command's `--no-summary` never reaches it: commander stores the flag
+/// as `summary`, and the command reads `noSummary`.
+fn skeletonize_file(file: &str, content: &str) -> SkelResult {
+    let ext = js::extname(file).to_lowercase();
+    let Some(grammar) = crate::chunk::chunker::grammar_for(&ext) else {
+        let reason = match grammarless_language(&ext) {
+            Some(id) => format!("No TreeSitter grammar for {id}"),
+            None => format!("Unknown file extension: {ext}"),
+        };
+        return fallback(file, content, reason);
+    };
+    if !models_home().join("grammars").join(format!("tree-sitter-{}.wasm", grammar.name)).exists() {
+        return fallback(file, content, "Failed to load grammar".into());
+    }
+    let skeleton = file_skeleton(file, &js::u16s(content), None);
+    if skeleton.is_empty() {
+        return fallback(file, content, "No functions/methods found".into());
+    }
+    let body = skeleton.split_once('\n').map(|(_, b)| b).unwrap_or("");
+    SkelResult { success: true, tokens: token_estimate(body), skeleton, error: None }
+}
+
+/// `boundedAgentText(text)` from `agent-budget.ts`: at most 120 lines and
+/// 6000 UTF-16 units, with the loss counted.
+pub fn bounded_agent_text(text: &str) -> String {
+    const MAX_CHARS: usize = 6000;
+    const MAX_LINES: usize = 120;
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let lines: Vec<&[u16]> = units.split(|&u| u == 0x0A).collect();
+    let line_limited: Vec<u16> = lines.iter().take(MAX_LINES).copied().collect::<Vec<_>>().join(&0x0A);
+    let mut end = line_limited.len().min(MAX_CHARS);
+    let high = |u: u16| (0xD800..=0xDBFF).contains(&u);
+    let low = |u: u16| (0xDC00..=0xDFFF).contains(&u);
+    if end > 0 && high(line_limited[end - 1]) && line_limited.get(end).is_some_and(|&u| low(u)) {
+        end -= 1;
+    }
+    let excerpt = &line_limited[..end];
+    if excerpt.len() == units.len() {
+        return text.to_string();
+    }
+    let shown = if excerpt.is_empty() { 0 } else { excerpt.split(|&u| u == 0x0A).count() };
+    format!(
+        "{}\n… omitted {} lines, {} characters",
+        String::from_utf16_lossy(excerpt),
+        lines.len().saturating_sub(shown),
+        units.len() - excerpt.len()
+    )
+}
+
+/// `outputResult(result, options)`.
+fn output_result(r: &SkelResult, json_out: bool, agent: bool) {
+    if json_out {
+        let mut o = Map::new();
+        o.insert("success".into(), json!(r.success));
+        o.insert("skeleton".into(), json!(r.skeleton));
+        o.insert("tokens".into(), json!(r.tokens));
+        if let Some(e) = &r.error {
+            o.insert("error".into(), json!(e));
+        }
+        log(&serde_json::to_string_pretty(&Value::Object(o)).unwrap_or_default());
+    } else {
+        log(&if agent { bounded_agent_text(&r.skeleton) } else { r.skeleton.clone() });
+    }
+}
+
+fn cached_result(skeleton: String) -> SkelResult {
+    SkelResult { success: true, tokens: token_estimate(&skeleton), skeleton, error: None }
+}
+
+struct Lookup {
+    path: Option<String>,
+    skeleton: Option<String>,
+}
+
+/// `lookupSkeleton(projectRoot, lancedbDir, {path, symbol})`: `rows.skeleton`.
+/// `None` for a symbol lookup no daemon answers; the command goes to Node.
+fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Result<Option<Lookup>, Failure> {
+    let mut payload = Map::new();
+    payload.insert("projectRoot".into(), json!(root));
+    if let Some(p) = path {
+        payload.insert("path".into(), json!(p));
+    }
+    if let Some(s) = symbol {
+        payload.insert("symbol".into(), json!(s));
+    }
+    let mut cmd = Map::new();
+    cmd.insert("cmd".into(), json!("rows.skeleton"));
+    cmd.extend(payload.clone());
+    let cmd = Value::Object(cmd);
+    fn lookup_of(resp: Value) -> Result<Lookup, Failure> {
+        let text = |k: &str| resp.get(k).filter(|v| !v.is_null()).map(|v| s(Some(v)));
+        Ok(Lookup { path: text("path"), skeleton: text("skeleton") })
+    }
+    let mut needs_node = false;
+    let found = with_store_read(
+        "skeleton",
+        StoreRead {
+            daemon: &mut || ipc::send(&cmd, Some(30_000)),
+            in_process: &mut || {
+                if symbol.is_some() {
+                    needs_node = true;
+                    return Ok(Lookup { path: None, skeleton: None });
+                }
+                verb_in_process(root, "rows.skeleton", &payload).and_then(lookup_of)
+            },
+            render: &mut |resp| lookup_of(resp),
+            fallback_on_oversize: false,
+            extra_fallback: None,
+            daemon_error_message: None,
+            skip_daemon: false,
+        },
+    )?;
+    Ok(if needs_node { None } else { Some(found) })
+}
+
+/// `searchFiles(projectRoot, lancedbDir, query, limit)` on the daemon.
+/// `None` when no daemon answers: Node would search in-process, which needs
+/// the embedder, so the command goes to Node.
+fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>>, Failure> {
+    let cmd = json!({"cmd": "search", "projectRoot": root, "query": query, "limit": limit, "pathPrefix": root});
+    let mut needs_node = false;
+    let data = with_store_read(
+        "skeleton search",
+        StoreRead {
+            daemon: &mut || ipc::send(&cmd, Some(60_000)),
+            in_process: &mut || {
+                needs_node = true;
+                Ok(vec![])
+            },
+            render: &mut |resp| Ok(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default()),
+            fallback_on_oversize: false,
+            extra_fallback: None,
+            daemon_error_message: None,
+            skip_daemon: false,
+        },
+    )?;
+    Ok(if needs_node { None } else { Some(data) })
+}
+
+pub fn run(inv: &Invocation) -> i32 {
+    if flag(inv, "sync") || !setup_ready() {
+        return hand_off();
+    }
+    match skeleton(inv) {
+        Ok(code) => code,
+        Err(f) => report_failure("Error:", &f),
+    }
+}
+
+fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
+    let target = arg(inv, 0).unwrap_or_default();
+    let json_out = flag(inv, "json");
+    let agent = flag(inv, "agent");
+    let here = cwd();
+    let project_root = find_project_root(&here);
+    ensure_project_paths(&project_root);
+    let root = project_root.as_str();
+
+    let resolved = target_path(root, &target)?;
+    if Path::new(&resolved).is_dir() {
+        crate::cli::out::error(
+            &[
+                "skeleton expects a file or symbol, not a directory.",
+                "Try:",
+                "  gmax skeleton src/foo.ts        # one file's structure",
+                "  gmax search \"<topic>\" --agent   # find relevant files first",
+            ]
+            .join("\n"),
+        );
+        return Ok(1);
+    }
+
+    if target.contains(',') {
+        for t in target.split(',').map(trim).filter(|t| !t.is_empty()) {
+            let file = target_path(root, t)?;
+            if !Path::new(&file).exists() {
+                crate::cli::out::error(&format!("Not found: {t}"));
+                continue;
+            }
+            let content = read_contained_text(root, &file)?;
+            output_result(&skeletonize_file(&file, &content), json_out, agent);
+        }
+        return Ok(0);
+    }
+
+    if is_file_path(&target) {
+        let file = resolved;
+        if !Path::new(&file).exists() {
+            crate::cli::out::error(&format!("File not found: {file}"));
+            return Ok(1);
+        }
+        if let Some(cached) = lookup_skeleton(root, Some(&file), None)?.and_then(|l| l.skeleton).filter(|s| !s.is_empty()) {
+            output_result(&cached_result(cached), json_out, agent);
+            return Ok(0);
+        }
+        let content = read_contained_text(root, &file)?;
+        output_result(&skeletonize_file(&file, &content), json_out, agent);
+        return Ok(0);
+    }
+
+    if is_symbol_like(&target) {
+        let Some(found) = lookup_skeleton(root, None, Some(&target))? else { return Ok(hand_off()) };
+        let Some(found_path) = found.path.filter(|p| !p.is_empty()) else {
+            crate::cli::out::error(&format!("Symbol not found in index: {target}"));
+            crate::cli::out::error("Try running 'gmax index' first or use a search query.");
+            return Ok(1);
+        };
+        let file = resolve_contained_path(root, &found_path, verify()).map_err(|e| Failure::Error(e.to_string()))?;
+        if !Path::new(&file).exists() {
+            crate::cli::out::error(&format!("File not found: {file}"));
+            return Ok(1);
+        }
+        if let Some(cached) = found.skeleton.filter(|s| !s.is_empty()) {
+            output_result(&cached_result(cached), json_out, agent);
+            return Ok(0);
+        }
+        let content = read_contained_text(root, &file)?;
+        output_result(&skeletonize_file(&file, &content), json_out, agent);
+        return Ok(0);
+    }
+
+    let parsed = parse_int(opt_str(inv, "limit").unwrap_or("3"));
+    let limit = (if parsed.is_nan() || parsed == 0.0 { 3.0 } else { parsed }).min(10.0) as i64;
+    let Some(data) = search_files(root, &target, limit)? else { return Ok(hand_off()) };
+    if data.is_empty() {
+        crate::cli::out::error(&format!("No results found for: {target}"));
+        return Ok(1);
+    }
+    let mut files: Vec<String> = vec![];
+    for r in &data {
+        let p = r.get("metadata").and_then(|m| m.get("path")).filter(|p| crate::cli::footer::truthy(Some(p))).map(|p| s(Some(p)));
+        if let Some(p) = p
+            && !files.contains(&p)
+        {
+            files.push(p);
+            if files.len() as i64 >= limit {
+                break;
+            }
+        }
+    }
+
+    let mut results: Vec<(String, SkelResult)> = vec![];
+    for file in files {
+        let Ok(abs) = resolve_contained_path(root, &file, verify()) else {
+            let reason = "File outside selected project";
+            let skeleton = format!("// {reason}: {file}");
+            results.push((file, SkelResult { success: false, skeleton, tokens: 0, error: Some(reason.into()) }));
+            continue;
+        };
+        if !Path::new(&abs).exists() {
+            let skeleton = format!("// File not found: {file}");
+            results.push((file, SkelResult { success: false, skeleton, tokens: 0, error: Some("File not found".into()) }));
+            continue;
+        }
+        if let Some(cached) = lookup_skeleton(root, Some(&abs), None)?.and_then(|l| l.skeleton).filter(|s| !s.is_empty()) {
+            results.push((file, cached_result(cached)));
+            continue;
+        }
+        let content = read_contained_text(root, &abs)?;
+        results.push((file, skeletonize_file(&abs, &content)));
+    }
+
+    if json_out {
+        let list: Vec<Value> = results
+            .iter()
+            .map(|(file, r)| {
+                let mut o = Map::new();
+                o.insert("file".into(), json!(file));
+                o.insert("skeleton".into(), json!(r.skeleton));
+                o.insert("tokens".into(), json!(r.tokens));
+                if let Some(e) = &r.error {
+                    o.insert("error".into(), json!(e));
+                }
+                Value::Object(o)
+            })
+            .collect();
+        log(&serde_json::to_string_pretty(&Value::Array(list)).unwrap_or_default());
+    } else {
+        for (_, r) in &results {
+            log(&if agent { bounded_agent_text(&r.skeleton) } else { r.skeleton.clone() });
+            log("");
+        }
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_kinds() {
+        assert!(is_file_path("src/a.ts"));
+        assert!(is_file_path("a.ts"));
+        assert!(!is_file_path("a."));
+        assert!(!is_file_path("a.abcdefghijk"));
+        assert!(!is_file_path("Calculator"));
+        assert!(is_symbol_like("_Calc9"));
+        assert!(!is_symbol_like("9calc"));
+        assert!(!is_symbol_like("auth logic"));
+        assert!(!is_symbol_like(""));
+    }
+
+    #[test]
+    fn bounded_text_counts_what_it_drops() {
+        assert_eq!(bounded_agent_text("a\nb"), "a\nb");
+        let long: String = (0..130).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
+        let out = bounded_agent_text(&long);
+        assert!(out.ends_with("… omitted 10 lines, 50 characters"), "{out}");
+        let wide = "x".repeat(5999) + "😀";
+        assert_eq!(bounded_agent_text(&wide), format!("{}\n… omitted 0 lines, 2 characters", "x".repeat(5999)));
+    }
+
+    #[test]
+    fn fallback_previews_30_lines() {
+        let content: String = (0..32).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+        let r = fallback("/r/a.md", &content, "No TreeSitter grammar for markdown".into());
+        assert!(r.skeleton.starts_with("// Skeleton unavailable: No TreeSitter grammar for markdown\n// File: /r/a.md\n// Showing first 30 lines (truncated)\n\n0\n"));
+        assert!(r.skeleton.ends_with("29\n\n// ... 2 more lines"));
+        assert!(!r.success);
+    }
+}
