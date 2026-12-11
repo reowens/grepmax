@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// `os.homedir()/.gmax`, where Node keeps models and grammars.
-fn models_home() -> PathBuf {
+pub(super) fn models_home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax")
 }
 
@@ -63,7 +63,7 @@ fn verify() -> ContainOptions {
 }
 
 /// `resolveContainedExistingPath(root, target)`.
-fn existing_path(root: &str, target: &str) -> Option<String> {
+pub(super) fn existing_path(root: &str, target: &str) -> Option<String> {
     let base = cwd();
     let first = if target.starts_with('/') { resolve(target, "") } else { resolve(&base, target) };
     [first, resolve(root, target)]
@@ -81,7 +81,7 @@ fn target_path(root: &str, target: &str) -> Result<String, Failure> {
 }
 
 /// `readContainedTextFileSync(projectRoot, filePath)`.
-fn read_contained_text(root: &str, file: &str) -> Result<String, Failure> {
+pub(super) fn read_contained_text(root: &str, file: &str) -> Result<String, Failure> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let err = |m: &str| Failure::Error(m.to_string());
@@ -116,10 +116,10 @@ fn read_contained_text(root: &str, file: &str) -> Result<String, Failure> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-struct SkelResult {
-    success: bool,
-    skeleton: String,
-    tokens: usize,
+pub(super) struct SkelResult {
+    pub(super) success: bool,
+    pub(super) skeleton: String,
+    pub(super) tokens: usize,
     error: Option<String>,
 }
 
@@ -161,7 +161,7 @@ fn fallback(file: &str, content: &str, reason: String) -> SkelResult {
 /// `Skeletonizer.skeletonizeFile(filePath, content, {includeSummary: true})`.
 /// The command's `--no-summary` never reaches it: commander stores the flag
 /// as `summary`, and the command reads `noSummary`.
-fn skeletonize_file(file: &str, content: &str) -> SkelResult {
+pub(super) fn skeletonize_file(file: &str, content: &str) -> SkelResult {
     let ext = js::extname(file).to_lowercase();
     let Some(grammar) = crate::chunk::chunker::grammar_for(&ext) else {
         let reason = match grammarless_language(&ext) {

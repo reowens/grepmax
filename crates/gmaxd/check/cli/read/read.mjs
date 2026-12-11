@@ -3,7 +3,7 @@
 // from this checkout) and through the Rust binary called as `gmax`, compared
 // byte for byte on stdout, stderr and the exit code.
 //
-//   node crates/gmaxd/check/cli/read/read.mjs --rust <gmaxd> --out <dir> [--only <substring>] [--live 1]
+//   node crates/gmaxd/check/cli/read/read.mjs --rust <gmaxd> --out <dir> [--commands a,b] [--only <substring>] [--live <project root>]
 //
 // Scratch phases (a copy of /tmp/gmax-ipc-contract, as differ.mjs makes it):
 //   down    no daemon, autostart off so nothing starts one
@@ -68,6 +68,52 @@ const env = {
   GMAX_BOUNDED_FIRST_DELAY_MS: "3600000",
   GMAX_NODE_ENTRY: NODE_ENTRY,
 };
+
+// `log` reads git history, and the fixture repo has none. A scratch history
+// over the fixture's file names, dated years back so `%ar` holds still; a
+// case with `env: gitEnv` points git at it, the fixture repo as work tree.
+const gitWork = path.join(OUT, "git-history");
+const gitEnv = { GIT_DIR: path.join(gitWork, ".git") };
+{
+  const git = (argv, extra = {}) => {
+    const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...argv], {
+      cwd: gitWork,
+      env: { ...baseEnv, HOME: home, GIT_CONFIG_NOSYSTEM: "1", ...extra },
+      encoding: "utf8",
+    });
+    if (r.status !== 0) throw new Error(`git ${argv.join(" ")}: ${r.stderr}`);
+  };
+  const write = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(gitWork, rel)), { recursive: true });
+    fs.writeFileSync(path.join(gitWork, rel), text);
+  };
+  const commit = (date, name, subject) => {
+    const who = { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: "a@example.com" };
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", subject], { ...who, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+  };
+  fs.mkdirSync(gitWork, { recursive: true });
+  git(["init", "-q"]);
+  write("src/old-math.ts", "export function add(a, b) {\n  return a + b;\n}\n");
+  write("README.md", "# repo\n");
+  commit("2019-03-01T10:00:00Z", "Ada Lovelace", "Add math helpers");
+  write("src/format.ts", "export function formatResult() {}\n");
+  write("src/app.ts", "export function runApp() {}\n");
+  commit("2019-06-01T10:00:00Z", "Ada Lovelace", "Add format and app");
+  git(["tag", "v1"]);
+  fs.rmSync(path.join(gitWork, "src/old-math.ts"));
+  write("src/math.ts", "export function add(a, b) {\n  return a + b;\n}\nexport function multiply() {}\n");
+  commit("2020-01-15T10:00:00Z", "Bö Tester", "Rename\tmath module");
+  fs.writeFileSync(path.join(gitWork, "src/logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 1, 0, 2]));
+  write("tests/math.test.ts", "test('add', () => {});\n");
+  commit("2021-05-01T10:00:00Z", "Bö Tester", "Add logo and tests");
+  write("src/math.ts", "export function add(a, b) {\n  return a + b;\n}\nexport function multiply() {}\nexport class Calculator {}\n");
+  write("src/format.ts", "export function formatResult(label) {}\n");
+  write("src/app.ts", "export function runApp() {}\nexport function computeTotal() {}\n");
+  commit("2022-02-02T10:00:00Z", "Ada Lovelace", "Grow Calculator");
+  write("docs/guide.md", "# Guide\n");
+  commit("2023-08-08T10:00:00Z", "Carol", "Docs");
+}
 
 // --- Cases ------------------------------------------------------------------
 
@@ -267,7 +313,85 @@ const symbolsCases = [
   { cwd: "neutral", argv: ["symbols", "--root", repo, "--agent"] },
   { cwd: "neutral", argv: ["symbols", "add", "--root", repo, "-p", "src"] },
 ];
-const ALL = { search: searchCases, peek: peekCases, trace: traceCases, impact: impactCases, dead: deadCases, audit: auditCases, similar: similarCases, surprises: surprisesCases, extract: extractCases, skeleton: skeletonCases, symbols: symbolsCases };
+const withGit = (argv, cwd = "repo") => ({ cwd, argv, env: gitEnv });
+const logCases = [
+  ...[
+    ["log", "src/math.ts"], ["log", "src/math.ts", "--agent"], ["log", "src/math.ts", "--no-follow"], ["log", "src/math.ts", "--no-follow", "--agent"],
+    ["log", "src"], ["log", "src", "--agent"], ["log", "."], ["log", "./src/../src/format.ts", "--agent"], ["log", `${repo}/src/app.ts`],
+    ["log", "README.md", "-l", "1"], ["log", "src", "-l", "2", "--agent"], ["log", "src", "-l", "x"], ["log", "src", "-l", "0", "--agent"],
+    ["log", "src", "-l", "-3"], ["log", "src", "-l", "999", "--agent"], ["log", "src", "-l", ""],
+    ["log", "src", "--since", "2021-01-01"], ["log", "src", "--since", "2021-01-01", "--agent"], ["log", "src", "--since", "2 weeks ago"],
+    ["log", "src", "--since", "2 weeks ago", "--agent"], ["log", "src", "--since", ""], ["log", "src", "--author", "Ada"],
+    ["log", "src", "--author", "Bö", "--agent"], ["log", "src", "--author", "nobody"], ["log", "src", "--from", "v1"],
+    ["log", "src", "--from", "v1", "--agent"], ["log", "src", "--from", "nope"], ["log", "src", "--from", "nope", "--agent"],
+    ["log", "src", "--from", "v1", "--author", "Ada", "--since", "2020-01-01", "-l", "1"],
+    ["log", "add"], ["log", "add", "--agent"], ["log", "Calculator", "-l", "1"], ["log", "formatResult", "--agent"],
+    ["log", "multiply", "--from", "v1", "--agent"], ["log", "add", "--since", "2 weeks ago"], ["log", "add", "--since", "2 weeks ago", "--agent"],
+    ["log", "add", "--in", "src"], ["log", "add", "--in", "py", "--agent"], ["log", "add", "--in", "py"], ["log", "add", "--exclude", "src"],
+    ["log", "add", "--in", "src", "--in", "tests", "--agent"], ["log", "add", "--in", "../x"], ["log", "src", "--in", "../x", "--agent"],
+    ["log", "nope"], ["log", "nope", "--agent"], ["log", "src/nope.ts"], ["log", "add", "--root", "nope"], ["log", "src/math.ts", "--root", "scratch"],
+    ["log", "add", "--root", "scratch", "--agent"],
+    ["log", "src", "--limit", "2", "--agent"], ["log", "src", "--limit=2"], ["log", "src", "--since=2021-01-01", "--author=Ada"],
+  ].map((argv) => withGit(argv)),
+  withGit(["log", "src/math.ts", "--root", repo], "neutral"), withGit(["log", "add", "--root", repo, "--agent"], "neutral"),
+  withGit(["log", "src/math.ts"], "neutral"),
+  // No history: git refuses on stderr and log finds no commits.
+  ["log", "./src/math.ts"], ["log", "./src/math.ts", "--agent"], ["log", "multiply"], ["log", "multiply", "--agent"],
+];
+const testCases = [
+  ["test", "add"], ["test", "add", "--agent"], ["test", "multiply", "-d", "2"], ["test", "multiply", "-d", "3", "--agent"],
+  ["test", "src/math.ts"], ["test", "src/math.ts", "--agent"], ["test", "src/format.ts"], ["test", "nope"], ["test", "nope", "--agent"],
+  ["test", "src/nope.ts"], ["test", "README.md"], ["test", "README.md", "--agent"], ["test", "runApp"], ["test", "runApp", "--agent"],
+  ["test", "formatResult"], ["test", "Calculator", "--agent"], ["test", "computeTotal", "-d", "3"], ["test", "add", "-d", "x"],
+  ["test", "add", "-d", "x", "--agent"], ["test", "add", "-d", "0", "--agent"], ["test", "add", "-d", "9", "--agent"], ["test", "add", "-d", ""],
+  ["test", "add", "--in", "src"], ["test", "add", "--in", "tests", "--agent"], ["test", "add", "--in", "src", "--in", "tests"],
+  ["test", "add", "--exclude", "tests"], ["test", "add", "--exclude", "tests", "--agent"], ["test", "add", "--in", "../x"],
+  ["test", "add", "--in", "../x", "--agent"], ["test", "add", "--root", "nope"], ["test", "add", "--root", "scratch", "--agent"],
+  ["test", "./src/../src/math.ts"], ["test", "/tmp/gmax-ipc-contract/repo/src/math.ts", "--agent"], ["test", "mean"], ["test", "greet", "--agent"],
+  { cwd: "neutral", argv: ["test", "add", "--root", repo, "--agent"] },
+  ["test", "multiply", "--depth", "2"], ["test", "multiply", "--depth=3", "--agent"], ["test"], ["test", "a", "b"], ["test", "add", "--bogus"],
+  ["test", "add", "-d"], ["test", "--help"], ["log"], ["log", "a", "b"], ["log", "src", "--bogus"], ["log", "src", "-l"], ["log", "--help"],
+  { cwd: "neutral", argv: ["test", "src/math.ts", "--root", repo] },
+  { cwd: "neutral", argv: ["test", "add"] },
+];
+const relatedCases = [
+  ["related", "src/math.ts"], ["related", "src/math.ts", "--agent"], ["related", "src/app.ts"], ["related", "src/app.ts", "--agent"],
+  ["related", "src/format.ts", "--agent"], ["related", "tests/math.test.ts"], ["related", "tests/math.test.ts", "--agent"],
+  ["related", "py/stats.py"], ["related", "py/stats.py", "--agent"], ["related", "swift/Greeter.swift"],
+  ["related", "swift/Greeter.swift", "--agent"], ["related", "README.md"], ["related", "README.md", "--agent"],
+  ["related", "docs/guide.md"], ["related", "docs/guide.md", "--agent"],
+  ["related", "src/nope.ts"], ["related", "src/nope.ts", "--agent"], ["related", "../x.ts"], ["related", "../x.ts", "--agent"],
+  ["related", "src/math.ts", "-l", "1"], ["related", "src/math.ts", "-l", "1", "--agent"], ["related", "src/math.ts", "-l", "0"],
+  ["related", "src/math.ts", "-l", "99", "--agent"], ["related", "src/math.ts", "-l", "x"], ["related", "src/math.ts", "-l", "x", "--agent"],
+  ["related", "py/stats.py", "-l", "x", "--agent"], ["related", "docs/guide.md", "-l", "1", "--agent"],
+  ["related", "src/math.ts", "--in", "src", "--agent"], ["related", "src/math.ts", "--in", "tests"], ["related", "src/math.ts", "--exclude", "tests", "--agent"],
+  ["related", "src/math.ts", "--in", "src,tests", "--exclude", "tests"], ["related", "src/math.ts", "--in", "../outside"],
+  ["related", "src/app.ts", "--in", "py", "--agent"], ["related", "src/math.ts", "--root", "nope"], ["related", "src/math.ts", "--root", "scratch"],
+  ["related"], ["related", "src/math.ts", "--bogus"],
+  { cwd: "neutral", argv: ["related", "src/math.ts"] },
+  { cwd: "neutral", argv: ["related", "src/math.ts", "--root", repo, "--agent"] },
+  { cwd: "neutral", argv: ["related", `${repo}/src/app.ts`, "--root", repo] },
+];
+const contextCases = [
+  ["context", "add two numbers"], ["context", "add two numbers", "--agent"], ["context", "calculator total"],
+  ["context", "format result", "--agent"], ["context", "greet someone"], ["context", "mean of values"],
+  ["context", "calculator total", "--budget", "40"], ["context", "calculator total", "--budget", "200"],
+  ["context", "calculator total", "--budget", "0"], ["context", "calculator total", "--budget", "1"],
+  ["context", "calculator total", "--budget", "-5"], ["context", "calculator total", "--budget", "x"],
+  ["context", "multiply", "-m", "1"], ["context", "multiply", "-m", "x"], ["context", "multiply", "-m", "0", "--agent"],
+  ["context", "multiply", "--max-results", "2"], ["context", "zzqx unmatched words"],
+  ["context", "math", "--root", "scratch"], ["context", "math", "--root", "nope"],
+  ["context", "."], ["context", "src"], ["context", "tests", "--agent"], ["context", "src/math.ts"], ["context", "src/math.ts", "--agent"],
+  ["context", "src/app.ts", "--budget", "50"], ["context", "src/math.ts", "--budget", "1"], ["context", "src/math.ts", "--budget", "-5"],
+  ["context", "src", "--budget", "10"], ["context", "README.md"], ["context", "docs/guide.md"], ["context", "py/stats.py"],
+  ["context", "swift/Greeter.swift"], ["context", "src/nope.ts"], ["context", ".."], ["context", "/tmp"], ["context", "../repo/src"],
+  ["context"], ["context", "math", "--bogus"],
+  { cwd: "neutral", argv: ["context", "src/math.ts"] },
+  { cwd: "neutral", argv: ["context", "src/math.ts", "--root", repo] },
+  { cwd: "neutral", argv: ["context", `${repo}/src`, "--root", repo] },
+  { cwd: "neutral", argv: ["context", "add two numbers", "--root", repo] },
+];
+const ALL = { search: searchCases, peek: peekCases, trace: traceCases, impact: impactCases, dead: deadCases, audit: auditCases, similar: similarCases, surprises: surprisesCases, extract: extractCases, skeleton: skeletonCases, symbols: symbolsCases, log: logCases, test: testCases, related: relatedCases, context: contextCases };
 const which = (args.commands ?? Object.keys(ALL).join(",")).split(",");
 const scratchCases = which.flatMap((k) => ALL[k] ?? []).map((c) => (Array.isArray(c) ? { cwd: "repo", argv: c } : c));
 
@@ -317,7 +441,7 @@ function run(binary, c, runEnv) {
   const command = binary === "node" ? process.execPath : path.join(bin, "gmax");
   const argv = binary === "node" ? [NODE_ENTRY, ...c.argv] : c.argv;
   const cwd = c.cwd === "repo" ? repo : c.cwd === "neutral" ? neutral : c.cwd;
-  const r = spawnSync(command, argv, { cwd, env: runEnv, encoding: "utf8", timeout: 120_000 });
+  const r = spawnSync(command, argv, { cwd, env: c.env ? { ...runEnv, ...c.env } : runEnv, encoding: "utf8", timeout: 120_000 });
   return { stdout: r.stdout ?? "", stderr: maskStderr(r.stderr ?? ""), code: r.status, signal: r.signal };
 }
 

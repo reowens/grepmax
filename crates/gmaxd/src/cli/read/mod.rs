@@ -21,10 +21,14 @@ mod search_render;
 mod impact;
 mod trace;
 mod trace_evidence;
+mod log;
+mod test_find;
+mod related;
+mod context;
 
 use super::parse::Invocation;
 
-pub const COMMANDS: &[&str] = &["peek", "dead", "audit", "similar", "surprises", "search", "trace", "impact", "extract", "skeleton", "symbols", "diff", "recent"];
+pub const COMMANDS: &[&str] = &["peek", "dead", "audit", "similar", "surprises", "search", "trace", "impact", "extract", "skeleton", "symbols", "diff", "recent", "related", "context", "log", "test"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
@@ -39,6 +43,10 @@ pub fn run(inv: &Invocation) -> i32 {
         "extract" => extract::run(inv),
         "skeleton" => skeleton::run(inv),
         "symbols" => symbols::run(inv),
+        "log" => log::run(inv),
+        "test" => test_find::run(inv),
+        "related" => related::run(inv),
+        "context" => context::run(inv),
         "diff" | "recent" => deprecated(&inv.cmd.name),
         other => unreachable!("{other} is not a ported read command"),
     }

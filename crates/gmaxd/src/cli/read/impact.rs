@@ -4,7 +4,6 @@
 
 use super::common::*;
 use super::peek::hop_label_agent;
-use crate::cli::footer::truthy;
 use crate::cli::out::{js_number, log};
 use crate::cli::parse::Invocation;
 use crate::cli::project::{find_project_root, resolve_root_or_exit};
@@ -14,6 +13,7 @@ use crate::verbs::surprises::is_test_path;
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
+use super::test_find::{format_via_agent, format_via_human, group_test_hits_by_file, hop_label_human, TestFile};
 
 pub fn run(inv: &Invocation) -> i32 {
     let Some(root) = resolve_root_or_exit(opt_str(inv, "root")) else { return 1 };
@@ -51,84 +51,6 @@ impl Dependent {
 
 fn strings(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array).map(|a| a.iter().map(|x| s(Some(x))).collect()).unwrap_or_default()
-}
-
-/// `TestFileHit`.
-#[derive(Clone, Debug, PartialEq)]
-struct TestFile {
-    file: String,
-    line: f64,
-    hops: f64,
-    evidence: bool,
-    via: Vec<String>,
-}
-
-fn hop_rank(hops: f64) -> f64 {
-    if hops == -1.0 { 9007199254740991.0 } else { hops }
-}
-
-fn by_evidence_then_hops(ev: (bool, f64), other: (bool, f64)) -> Ordering {
-    ev.0.cmp(&other.0).then_with(|| hop_rank(ev.1).partial_cmp(&hop_rank(other.1)).unwrap_or(Ordering::Equal))
-}
-
-/// `groupTestHitsByFile(hits)`: one row per test file, its best hit's line
-/// and hops, and the caller symbols in it as `via`.
-fn group_test_hits_by_file(hits: &[Value]) -> Vec<TestFile> {
-    let mut ordered: Vec<&Value> = hits.iter().collect();
-    let key = |h: &Value| (truthy(h.get("evidence")), num(h.get("hops")));
-    ordered.sort_by(|a, b| by_evidence_then_hops(key(a), key(b)));
-    let mut by_file: IndexMap<String, TestFile> = IndexMap::new();
-    for h in ordered {
-        let g = by_file.entry(s(h.get("file"))).or_insert_with(|| TestFile {
-            file: s(h.get("file")),
-            line: num(h.get("line")),
-            hops: num(h.get("hops")),
-            evidence: truthy(h.get("evidence")),
-            via: Vec::new(),
-        });
-        let symbol = h.get("symbol").and_then(Value::as_str).unwrap_or("");
-        if !symbol.is_empty() && symbol != "(referenced)" && !g.via.iter().any(|v| v == symbol) {
-            g.via.push(symbol.to_string());
-        }
-    }
-    let mut out: Vec<TestFile> = by_file.into_values().collect();
-    out.sort_by(|a, b| {
-        by_evidence_then_hops((a.evidence, a.hops), (b.evidence, b.hops)).then_with(|| locale_compare(&a.file, &b.file))
-    });
-    out
-}
-
-const MAX_VIA: usize = 3;
-
-/// `formatViaAgent(via)`.
-fn via_agent(via: &[String]) -> String {
-    if via.is_empty() {
-        return String::new();
-    }
-    let more = if via.len() > MAX_VIA { format!("(+{})", via.len() - MAX_VIA) } else { String::new() };
-    format!("\tvia={}{more}", via[..via.len().min(MAX_VIA)].join(","))
-}
-
-/// `formatViaHuman(via)`.
-fn via_human(via: &[String]) -> String {
-    if via.is_empty() {
-        return String::new();
-    }
-    let more = if via.len() > MAX_VIA { format!(" (+{} more)", via.len() - MAX_VIA) } else { String::new() };
-    format!(", via {}{more}", via[..via.len().min(MAX_VIA)].join(", "))
-}
-
-/// `hopLabelHuman(hops, evidence)`.
-fn hop_label_human(hops: f64, evidence: bool) -> String {
-    if evidence {
-        "same-file candidate".into()
-    } else if hops == -1.0 {
-        "via import".into()
-    } else if hops == 0.0 {
-        "calls directly".into()
-    } else {
-        format!("{} hop{} away", js_number(hops), if hops > 1.0 { "s" } else { "" })
-    }
 }
 
 fn impact(inv: &Invocation, root: &str) -> Result<i32, Failure> {
@@ -217,7 +139,7 @@ fn impact(inv: &Invocation, root: &str) -> Result<i32, Failure> {
                 rel(&t.file),
                 js_number(t.line + 1.0),
                 hop_label_agent(t.hops, t.evidence),
-                via_agent(&t.via)
+                format_via_agent(&t.via)
             ));
         }
         if non_test.is_empty() && tests.is_empty() {
@@ -251,7 +173,7 @@ fn impact(inv: &Invocation, root: &str) -> Result<i32, Failure> {
                         rel(&t.file),
                         js_number(t.line + 1.0),
                         hop_label_human(t.hops, t.evidence),
-                        via_human(&t.via)
+                        format_via_human(&t.via)
                     ));
                 }
             }
@@ -423,7 +345,7 @@ fn format_rollup_human(r: &Rollup, o: &RollupOpts) -> String {
                 rel(&t.file),
                 js_number(t.line + 1.0),
                 hop_label_human(t.hops, t.evidence),
-                via_human(&t.via)
+                format_via_human(&t.via)
             ));
         }
     }
@@ -456,7 +378,7 @@ fn format_rollup_agent(r: &Rollup, o: &RollupOpts) -> String {
                 "test".to_string(),
                 format!("{}:{}", rel(&t.file), js_number(t.line + 1.0)),
                 hop_label_agent(t.hops, t.evidence),
-                trim(&via_agent(&t.via)).to_string(),
+                trim(&format_via_agent(&t.via)).to_string(),
             ];
             lines.push(cols.into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join("\t"));
         }
@@ -488,9 +410,9 @@ mod tests {
     #[test]
     fn labels_and_via_details() {
         let via: Vec<String> = ["a", "b", "c", "d", "e"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(via_agent(&via), "\tvia=a,b,c(+2)");
-        assert_eq!(via_human(&via[..2]), ", via a, b");
-        assert_eq!(via_human(&via), ", via a, b, c (+2 more)");
+        assert_eq!(format_via_agent(&via), "\tvia=a,b,c(+2)");
+        assert_eq!(format_via_human(&via[..2]), ", via a, b");
+        assert_eq!(format_via_human(&via), ", via a, b, c (+2 more)");
         assert_eq!(hop_label_human(1.0, false), "1 hop away");
         assert_eq!(hop_label_human(2.0, false), "2 hops away");
         assert_eq!(hop_label_human(0.0, true), "same-file candidate");

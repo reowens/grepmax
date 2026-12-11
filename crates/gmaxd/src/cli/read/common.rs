@@ -604,6 +604,63 @@ pub fn read_rows(name: &str, project_root: &str, scope: &Scope, select: &[&str],
     )
 }
 
+/// `readRows({..., scoped: false})`: the same `rows.locate` with the path
+/// scope left off, for a file named outright. In-process, Node calls
+/// `runLocate` without the handler's containment check, so a path outside
+/// the root matches nothing there rather than failing.
+pub fn read_rows_unscoped(name: &str, project_root: &str, scope: &Scope, select: &[&str], matches: Value, limit: Option<u64>) -> Result<Vec<Vec<Value>>, Failure> {
+    if matches.as_array().is_some_and(|m| m.is_empty()) {
+        return Ok(vec![]);
+    }
+    let mut payload = Map::new();
+    payload.insert("projectRoot".into(), json!(project_root));
+    payload.insert(
+        "scope".into(),
+        json!({"pathPrefix": scope.path_prefix, "inPrefixes": scope.in_prefixes, "excludePrefixes": scope.exclude_prefixes}),
+    );
+    payload.insert("select".into(), json!(select));
+    payload.insert("matches".into(), matches);
+    if let Some(limit) = limit {
+        payload.insert("limit".into(), json!(limit));
+    }
+    payload.insert("scoped".into(), json!(false));
+    let all: Vec<Value> = payload["matches"].as_array().cloned().unwrap_or_default();
+    let inside = |m: &Value| m.get("kind") != Some(&json!("path")) || paths::contained(project_root, m.get("path").and_then(Value::as_str).unwrap_or("")).is_ok();
+    let mut cmd = Map::new();
+    cmd.insert("cmd".into(), json!("rows.locate"));
+    cmd.extend(payload.clone());
+    let cmd = Value::Object(cmd);
+    let rows_of = |resp: Value| -> Vec<Vec<Value>> {
+        resp.get("rows")
+            .and_then(Value::as_array)
+            .map(|groups| groups.iter().map(|g| g.as_array().cloned().unwrap_or_default()).collect())
+            .unwrap_or_default()
+    };
+    with_store_read(
+        name,
+        StoreRead {
+            daemon: &mut || ipc::send(&cmd, Some(60_000)),
+            in_process: &mut || {
+                let kept: Vec<Value> = all.iter().filter(|m| inside(m)).cloned().collect();
+                let mut found = if kept.is_empty() {
+                    vec![]
+                } else {
+                    let mut local = payload.clone();
+                    local.insert("matches".into(), Value::Array(kept));
+                    verb_in_process(project_root, "rows.locate", &local).map(rows_of)?
+                }
+                .into_iter();
+                Ok(all.iter().map(|m| if inside(m) { found.next().unwrap_or_default() } else { vec![] }).collect())
+            },
+            render: &mut |resp| Ok(rows_of(resp)),
+            fallback_on_oversize: false,
+            extra_fallback: None,
+            daemon_error_message: None,
+            skip_daemon: false,
+        },
+    )
+}
+
 /// `FOOTER_TIMEOUT_MS` in `tests-footer.ts`.
 pub const FOOTER_TIMEOUT_MS: u64 = 1500;
 
