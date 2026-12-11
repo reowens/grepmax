@@ -247,11 +247,18 @@ fn save_registry(home: &Path, entries: &[RawEntry]) -> Result<()> {
     Ok(())
 }
 
+/// How long a registry write waits for another process's lock, polling every
+/// `REGISTRY_LOCK_POLL`; `REGISTRY_LOCK_WAIT_MS` in Node.
+const REGISTRY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(1_000);
+const REGISTRY_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// `withRegistryLock`: the registry file is created as `[]` if missing, then
-/// locked; a lock another process holds is an error, as `lockSync` with no
-/// retries throws ELOCKED. The daemon's threads (each watcher's reindex and
-/// the commands) take turns first, as Node's 1 thread runs its synchronous
-/// writes one after another and never finds its own lock held.
+/// locked. A lock another process holds (a daemon stamping a sync while
+/// `gmax add` absorbs projects) is waited for up to `REGISTRY_LOCK_WAIT`,
+/// then is an error, ELOCKED as `lockSync` throws it. The daemon's threads
+/// (each watcher's reindex and the commands) take turns first, as Node's 1
+/// thread runs its synchronous writes one after another and never finds its
+/// own lock held.
 fn with_registry_lock<T>(home: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
     static IN_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,15 +267,20 @@ fn with_registry_lock<T>(home: &Path, f: impl FnOnce() -> Result<T>) -> Result<T
     if !path.exists() {
         std::fs::write(&path, "[]\n")?;
     }
+    let deadline = std::time::Instant::now() + REGISTRY_LOCK_WAIT;
+    let mut f = Some(f);
     let mut out = None;
-    let held = crate::lease::lock::with_file_lock(&path, || {
-        out = Some(f());
-        Ok(())
-    })?;
-    match (held, out) {
-        (Some(()), Some(result)) => result,
-        _ => Err(anyhow!("Lock file is already being held")),
+    loop {
+        let held = crate::lease::lock::with_file_lock(&path, || {
+            out = f.take().map(|f| f());
+            Ok(())
+        })?;
+        if held.is_some() || std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(REGISTRY_LOCK_POLL);
     }
+    out.unwrap_or_else(|| Err(anyhow!("Lock file is already being held")))
 }
 
 pub const WORKTREE_REFUSAL: &str = "gmax does not index git worktrees \u{2014} they duplicate the repository they were cut from. Add the main repository root instead.";

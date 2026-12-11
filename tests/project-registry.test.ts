@@ -836,3 +836,51 @@ describe("strict registry reads", () => {
     }
   });
 });
+
+describe("registry lock held by another process", () => {
+  const entry = {
+    root: "/work/locked",
+    name: "locked",
+    vectorDim: 384,
+    modelTier: "small",
+    embedMode: "cpu",
+    lastIndexed: "",
+  };
+  const lockDir = () => `${fs.realpathSync(REGISTRY_FILE)}.lock`;
+
+  it("waits for a lock that is released shortly", async () => {
+    const { getProject, registerProject } = await import(
+      "../src/lib/utils/project-registry"
+    );
+    const { spawn } = await import("node:child_process");
+    fs.writeFileSync(REGISTRY_FILE, "[]\n");
+    fs.mkdirSync(lockDir());
+    const holder = spawn("sh", ["-c", `sleep 0.2; rmdir '${lockDir()}'`]);
+    const exited = new Promise((resolve) => holder.once("exit", resolve));
+    try {
+      registerProject(entry);
+      expect(getProject(entry.root)?.name).toBe("locked");
+      expect(fs.existsSync(lockDir())).toBe(false);
+    } finally {
+      await exited;
+    }
+  });
+
+  it("still fails with ELOCKED on a lock that stays held", async () => {
+    const { registerProject } = await import(
+      "../src/lib/utils/project-registry"
+    );
+    fs.writeFileSync(REGISTRY_FILE, "[]\n");
+    fs.mkdirSync(lockDir());
+    try {
+      const start = Date.now();
+      expect(() => registerProject(entry)).toThrow(
+        "Lock file is already being held",
+      );
+      expect(Date.now() - start).toBeGreaterThanOrEqual(900);
+      expect(fs.readFileSync(REGISTRY_FILE, "utf8")).toBe("[]\n");
+    } finally {
+      fs.rmdirSync(lockDir());
+    }
+  });
+});

@@ -190,6 +190,36 @@ function saveRegistry(entries: ProjectEntry[]): void {
   fs.renameSync(tmp, REGISTRY_PATH);
 }
 
+/** How long a registry write waits for another process's lock. Writers hold
+ * it only for a read and a rename, so a lock still held after this is stuck
+ * (it goes stale at 10 s) and the write fails with ELOCKED as before. */
+const REGISTRY_LOCK_WAIT_MS = 1_000;
+const REGISTRY_LOCK_POLL_MS = 10;
+
+/** `lockSync` refuses retries, and the writers are synchronous, so a lock
+ * another process holds (the daemon stamping a sync while `gmax add` absorbs
+ * projects) is waited for here with a blocking sleep. */
+function lockRegistry(): () => void {
+  const deadline = Date.now() + REGISTRY_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      return lockfile.lockSync(REGISTRY_PATH, { stale: 10_000 });
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code !== "ELOCKED" ||
+        Date.now() >= deadline
+      )
+        throw error;
+      Atomics.wait(
+        new Int32Array(new SharedArrayBuffer(4)),
+        0,
+        0,
+        REGISTRY_LOCK_POLL_MS,
+      );
+    }
+  }
+}
+
 function withRegistryLock<T>(fn: () => T): T {
   // Ensure the directory exists for the lock target
   fs.mkdirSync(path.dirname(REGISTRY_PATH), { recursive: true });
@@ -199,7 +229,7 @@ function withRegistryLock<T>(fn: () => T): T {
   }
   let release: (() => void) | undefined;
   try {
-    release = lockfile.lockSync(REGISTRY_PATH, { stale: 10_000 });
+    release = lockRegistry();
     return fn();
   } finally {
     try {

@@ -132,8 +132,10 @@ fn a_held_lock_is_an_error_and_numbers_print_as_javascript() {
     let home = scratch("lock");
     std::fs::write(registry_path(&home), "[{\"root\":\"/r\",\"name\":\"n\",\"vectorDim\":3.84e2,\"modelTier\":\"small\",\"embedMode\":\"cpu\",\"lastIndexed\":\"t\"}]").unwrap();
     std::fs::create_dir(home.join("projects.json.lock")).unwrap();
+    let start = std::time::Instant::now();
     let err = remove_project(&home, "/x").unwrap_err().to_string();
     assert_eq!(err, "Lock file is already being held");
+    assert!(start.elapsed() >= REGISTRY_LOCK_WAIT, "{:?}", start.elapsed());
     std::fs::remove_dir(home.join("projects.json.lock")).unwrap();
     remove_project(&home, "/x").unwrap();
     let text = std::fs::read_to_string(registry_path(&home)).unwrap();
@@ -141,6 +143,27 @@ fn a_held_lock_is_an_error_and_numbers_print_as_javascript() {
     let g = resolve_generation(&raw(json!({"modelTier": "small"}))).unwrap();
     assert_eq!(g, embedder_generation());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_lock_another_process_releases_soon_is_waited_for() {
+    let home = scratch("wait");
+    std::fs::write(registry_path(&home), "[]\n").unwrap();
+    let lock = lock_path_of(&home);
+    std::fs::create_dir(&lock).unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::fs::remove_dir(lock).unwrap();
+    });
+    register_project(&home, &base("/wait/a")).unwrap();
+    holder.join().unwrap();
+    assert_eq!(load_raw(&home).unwrap().len(), 1);
+    assert!(!lock_path_of(&home).exists());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+fn lock_path_of(home: &Path) -> PathBuf {
+    crate::lease::lock::lock_path(&std::fs::canonicalize(registry_path(home)).unwrap())
 }
 
 #[test]
