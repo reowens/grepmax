@@ -213,7 +213,7 @@ fn result_start_line(r: &Value) -> f64 {
 /// worker stands in only where `embed_local` cannot.
 fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64, rerank: bool) -> Result<Vec<Value>, Failure> {
     exec::in_process_search(exec, ctx, root, query, limit, rerank)?.ok_or_else(|| {
-        Failure::Error("gmax: diff_changes's query search without a daemon is not ported to the Rust MCP server for this embedding setup; unset GMAX_RUST_MCP to use Node's".into())
+        Failure::Error("gmax: diff_changes's query search without a daemon is not ported to the Rust MCP server for this embedding setup; set GMAX_RUST_MCP=0 to use Node's".into())
     })
 }
 

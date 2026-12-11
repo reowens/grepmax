@@ -509,9 +509,9 @@ command, option or help text changes) and prints Node's help and errors.
 - **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
 - **Starting the daemon from `search`:** with no daemon and autostart on, `search` starts the
   watcher itself (`cli::admin::add::launch_watcher`) and answers in Rust.
-- **MCP** (`cli/mcp/`) answers only with `GMAX_RUST_MCP=1` until every tool is ported, and the
-  same switch selects `gmax mcp --existing-index-only` (`documents.rs`); an unported tool returns
-  a tool error naming it. The server speaks both protocol eras (2025 and 2026-07-28, `era.rs`),
+- **MCP** (`cli/mcp/`) answers `gmax mcp` and `gmax mcp --existing-index-only` (`documents.rs`)
+  unless `GMAX_RUST_MCP=0`, which hands both to Node; a path not ported (another embedding tier
+  with no daemon) returns a tool error naming it. The server speaks both protocol eras (2025 and 2026-07-28, `era.rs`),
   reads each line as `JSON.parse` does (`cli/js_json.rs`, shared with `gmax serve`'s bodies:
   `Infinity`, lone surrogates and any depth, written back as `JSON.stringify` writes them),
   checks every message as the SDK's schemas do (`message.rs`), runs each tool call on its own

@@ -612,7 +612,7 @@ impl Conn {
             }
         };
         if self.server.answer.is_none() && name != "repo_status" && !tools::PORTED.contains(&name) {
-            let text = format!("gmax: {name} is not ported to the Rust MCP server yet; unset GMAX_RUST_MCP to use Node's");
+            let text = format!("gmax: {name} is not ported to the Rust MCP server yet; set GMAX_RUST_MCP=0 to use Node's");
             return self.result(id, "tools/call", tool_error(&text), modern);
         }
         let cancelled = Arc::<Signal>::default();

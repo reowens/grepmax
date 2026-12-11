@@ -78,7 +78,7 @@ pub fn investigate(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> Re
     }
     Ok(match run(exec, &question, &ctx.root, max_rounds) {
         Ok(Some(answer)) => ok(&answer, None),
-        Ok(None) => err("gmax: investigate is not ported to the Rust MCP server for this embedding setup; unset GMAX_RUST_MCP to use Node's"),
+        Ok(None) => err("gmax: investigate is not ported to the Rust MCP server for this embedding setup; set GMAX_RUST_MCP=0 to use Node's"),
         Err(e) => err(&format!("Investigate failed: {e}")),
     })
 }

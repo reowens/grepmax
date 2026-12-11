@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 fn not_ported(what: &str) -> Value {
-    err(&format!("gmax: semantic_search {what} is not ported to the Rust MCP server; unset GMAX_RUST_MCP to use Node's"))
+    err(&format!("gmax: semantic_search {what} is not ported to the Rust MCP server; set GMAX_RUST_MCP=0 to use Node's"))
 }
 
 /// `isExplicitCrossProjectSearch(args)`.

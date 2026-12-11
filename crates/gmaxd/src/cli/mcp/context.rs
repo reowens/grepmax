@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 /// stands in only where `embed_local` cannot (another model tier or mode, no
 /// ONNX Runtime or models, a limit it cannot carry).
 const NO_DAEMON: &str =
-    "gmax: build_context without the daemon is not ported to the Rust MCP server for this embedding setup; unset GMAX_RUST_MCP to use Node's";
+    "gmax: build_context without the daemon is not ported to the Rust MCP server for this embedding setup; set GMAX_RUST_MCP=0 to use Node's";
 
 /// `Number(v) || fallback`.
 fn number_or(v: Option<&Value>, fallback: f64) -> f64 {

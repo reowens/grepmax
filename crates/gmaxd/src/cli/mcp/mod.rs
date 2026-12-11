@@ -3,14 +3,13 @@
 //! `gmax mcp` through the full parser (root options given); `run_direct` is
 //! `bin.ts`'s fast path, `mcp` parsed alone, and `mcp --existing-index-only`.
 //!
-//! Partial: both protocol eras (2025 and 2026-07-28, `rpc.rs`), `tools/list`
-//! for both profiles, tool input validation, cancellation, `repo_status`,
-//! the tools in `tools::PORTED` (the model tools `investigate` and
-//! `review_commit` among them, calling the local LLM server from this
-//! process as Node's do) and the document-search bridge (`documents.rs`)
-//! run here; every other tool answers an explicit not-ported error. So
-//! `COMMANDS` does not list `mcp`: `GMAX_RUST_MCP=1` selects this server
-//! for testing.
+//! Both protocol eras (2025 and 2026-07-28, `rpc.rs`), `tools/list` for
+//! both profiles, tool input validation, cancellation, every tool in the
+//! catalog (`tools::PORTED`; the model tools call the local LLM server from
+//! this process as Node's do) and the document-search bridge
+//! (`documents.rs`) run here. A path not ported (another embedding tier
+//! with no daemon) answers a tool error naming it. `GMAX_RUST_MCP=0`
+//! selects Node's server instead.
 
 mod audit;
 mod context;
@@ -38,14 +37,14 @@ mod trace;
 use super::parse::Invocation;
 use super::{help, out, parse, table};
 
-/// `mcp::COMMANDS.contains(&name)` in `cli/mod.rs`: true for `mcp` only when
-/// `GMAX_RUST_MCP=1`, until every tool is ported and this becomes `&["mcp"]`.
+/// `mcp::COMMANDS.contains(&name)` in `cli/mod.rs`: true for `mcp` unless
+/// `GMAX_RUST_MCP=0`, which hands the server to Node.
 pub struct RustMcpGate;
 pub const COMMANDS: RustMcpGate = RustMcpGate;
 
 impl RustMcpGate {
     pub fn contains(&self, name: &&str) -> bool {
-        *name == "mcp" && std::env::var("GMAX_RUST_MCP").as_deref() == Ok("1")
+        *name == "mcp" && std::env::var("GMAX_RUST_MCP").as_deref() != Ok("0")
     }
 }
 
