@@ -61,11 +61,17 @@ pub fn tool_error(prefix: &str, f: &Failure) -> Value {
 }
 
 /// `tool(name, ...)`'s handler wrapper: the `root` argument picks the
-/// store context, then the handler runs as one `Starting <name>` stage.
+/// store context, then the handler runs as one `Starting <name>` stage. A
+/// cancel before the handler resolves fails the call with its reason, logged
+/// against `target` (`checkMcpCancellation` first, and `mcpOperation`'s
+/// checks around the stage).
 pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
     let start = std::time::Instant::now();
     let project_root = crate::cli::project::find_project_root(&crate::cli::home::cwd());
     let mut target = project_root.clone();
+    if let Err(e) = exec.check() {
+        return failed(name, &args, start, &e, &target);
+    }
     if let Some(Value::String(r)) = args.get("root") {
         let raw = crate::rank::js_trim(r);
         if !raw.is_empty() {
@@ -104,6 +110,9 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
         args.insert("root".into(), json!(selected));
         ctx.root = selected;
     }
+    if let Err(e) = exec.check() {
+        return failed(name, &args, start, &e, &target);
+    }
     exec.stage(&format!("Starting {name}"));
     let result = match name {
         "list_projects" => list_projects(&ctx, &args),
@@ -130,6 +139,9 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
         "index_status" => status::index_status(exec, &ctx, &args),
         other => unreachable!("{other} is not a ported tool"),
     };
+    if let Err(e) = exec.check() {
+        return failed(name, &args, start, &e, &target);
+    }
     let result = result.unwrap_or_else(|f| tool_error("Tool failed", &f));
     exec::log_tool_call(name, &args, start, &result, &ctx.root);
     result

@@ -6,7 +6,6 @@ use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
 use super::graph::{clamp_arg, registered_root, str_arg};
 use super::tools::{err, ok, tool_error};
 use crate::cli::footer::truthy;
-use crate::cli::ipc;
 use crate::cli::out::{js_number, to_fixed};
 use crate::cli::read::common::{num, s, store_verb};
 use crate::cli::read::peek::hop_label_agent;
@@ -79,7 +78,7 @@ pub(super) fn locate_rows(
     let resp = exec::read_store(
         ctx,
         "locate",
-        &mut || ipc::send(&cmd, Some(60_000)),
+        &mut || exec::send(&cmd, Some(60_000)),
         &mut || store_verb(&ctx.lancedb_dir, "rows.locate", &payload),
         &mut Ok,
         None,

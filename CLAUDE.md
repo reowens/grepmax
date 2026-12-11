@@ -522,7 +522,7 @@ the Rust binary on a scratch home and compares them byte for byte:
 | `check/cli/hooks/hooks.mjs --rust <gmaxd> --out <dir>` | every plugin hook: output, files written, lines the fake daemon received |
 | `check/cli/read/read.mjs --rust <gmaxd> --out <dir> [--commands a,b] [--live <project root>]` | read commands in the phases down, up and bypass; `--live` adds read-only cases against the live daemon |
 | `check/cli/admin/differ.mjs --rust <gmaxd> --out <dir>` | admin commands: output and every file left in the tree; keep `<dir>` short, as the daemon's socket path has a length limit |
-| `check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir>` | fixed JSON-RPC sessions, every stdout line; its `--live` mode takes a watch lease under the real home |
+| `check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir>` | fixed JSON-RPC sessions, every stdout line, and in the `[fake]` sessions each step's query log lines and fake-daemon commands; its `--live` mode takes a watch lease under the real home |
 
 All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
 from run to run (pids, timings, timestamps, disk-free figures); a difference left in a run is a

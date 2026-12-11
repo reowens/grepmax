@@ -10,9 +10,10 @@ use crate::cli::{ipc, out};
 use crate::generation::registry::{self, ProjectEntry, RawEntry};
 use crate::walk::node_path;
 use serde_json::{Map, Value, json};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A registry entry: its JSON object and its parsed form.
 #[derive(Clone)]
@@ -40,25 +41,91 @@ pub fn list_projects(home: &Path) -> Result<Vec<Project>, String> {
         .collect())
 }
 
-/// One request's progress stages: `mcpOperation`'s notification, sent when
-/// the call carried `_meta.progressToken`.
+/// A request's `AbortController` (`Protocol._oncancel`,
+/// `core-internal/src/shared/protocol.ts`): aborted by its
+/// `notifications/cancelled`, with that notification's `reason`.
+#[derive(Default)]
+pub struct Signal {
+    pub aborted: AtomicBool,
+    reason: OnceLock<Option<String>>,
+}
+
+impl Signal {
+    /// `controller.abort(params.reason)`; a second cancel changes nothing.
+    pub fn abort(&self, reason: Option<&Value>) {
+        if self.reason.set(reason.and_then(Value::as_str).map(String::from)).is_ok() {
+            self.aborted.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `signal.throwIfAborted()`, as `toolError` prints what it throws: the
+    /// reason, or the `AbortError` an abort without one raises.
+    pub fn check(&self) -> Result<(), String> {
+        if !self.aborted.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        Err(self.reason.get().cloned().flatten().unwrap_or_else(|| "This operation was aborted".into()))
+    }
+}
+
+thread_local! {
+    /// `executions`' store (`src/lib/utils/mcp-execution.ts`): the signal of
+    /// the call this thread is running.
+    static SIGNAL: RefCell<Option<Arc<Signal>>> = const { RefCell::new(None) };
+}
+
+/// `checkMcpCancellation()`; outside a call there is nothing to check.
+pub fn check_cancellation() -> Result<(), Failure> {
+    SIGNAL.with_borrow(|s| s.as_ref().map_or(Ok(()), |s| s.check().map_err(Failure::Error)))
+}
+
+/// `sendDaemonCommand(cmd, {timeoutMs, signal: mcpSignal()})`: a cancel
+/// closes the socket and answers `aborted`, and after one nothing is sent.
+pub fn send(cmd: &Value, timeout_ms: Option<u64>) -> Value {
+    match SIGNAL.with_borrow(Option::clone) {
+        Some(signal) => ipc::send_until(cmd, timeout_ms, Some(&|| signal.aborted.load(Ordering::SeqCst))),
+        None => ipc::send(cmd, timeout_ms),
+    }
+}
+
+/// One request's execution (`withMcpExecution`): its signal is this
+/// thread's until it is dropped, and its progress stages are
+/// `mcpOperation`'s notification, sent when the call carried
+/// `_meta.progressToken` and was not cancelled
+/// (`execution.request.signal.aborted`).
 pub struct Exec {
     token: Option<Value>,
     stages: Cell<u64>,
+    signal: Arc<Signal>,
 }
 
 impl Exec {
-    pub fn new(token: Option<Value>) -> Exec {
-        Exec { token, stages: Cell::new(0) }
+    pub fn new(token: Option<Value>, signal: Arc<Signal>) -> Exec {
+        SIGNAL.set(Some(signal.clone()));
+        Exec { token, stages: Cell::new(0), signal }
     }
 
     pub fn stage(&self, message: &str) {
         if let Some(token) = &self.token {
             let progress = self.stages.get() + 1;
             self.stages.set(progress);
-            super::rpc::write(&json!({"jsonrpc": "2.0", "method": "notifications/progress",
-                "params": {"progressToken": token, "progress": progress, "message": message}}));
+            super::rpc::write_unless(
+                &json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": {"progressToken": token, "progress": progress, "message": message}}),
+                &self.signal.aborted,
+            );
         }
+    }
+
+    /// `checkMcpCancellation()` for this call.
+    pub fn check(&self) -> Result<(), String> {
+        self.signal.check()
+    }
+}
+
+impl Drop for Exec {
+    fn drop(&mut self) {
+        SIGNAL.set(None);
     }
 }
 
@@ -225,24 +292,47 @@ pub fn read_store<T>(
     render: &mut dyn FnMut(Value) -> Result<T, Failure>,
     daemon_error_message: Option<&dyn Fn(&Value) -> String>,
 ) -> Result<T, Failure> {
-    store_access::with_store_read(
-        name,
-        StoreRead {
-            daemon,
-            in_process,
-            render,
-            fallback_on_oversize: true,
-            extra_fallback: Some(&session_fallback),
-            daemon_error_message,
-            skip_daemon: ctx.secondary,
-        },
-    )
+    let read = StoreRead {
+        daemon,
+        in_process,
+        render,
+        fallback_on_oversize: true,
+        extra_fallback: Some(&session_fallback),
+        daemon_error_message,
+        skip_daemon: ctx.secondary,
+    };
+    with_signal(name, read)
+}
+
+/// `withStoreRead(name, {signal: mcpSignal(), ...})`: it throws the cancel
+/// before the read, after the daemon answers and around the in-process read.
+fn with_signal<T>(name: &str, read: StoreRead<T>) -> Result<T, Failure> {
+    check_cancellation()?;
+    let StoreRead { daemon, in_process, render, fallback_on_oversize, extra_fallback, daemon_error_message, skip_daemon } = read;
+    let mut in_process = || {
+        check_cancellation()?;
+        let r = in_process()?;
+        check_cancellation().map(|()| r)
+    };
+    let mut render = |resp| check_cancellation().and_then(|()| render(resp));
+    let read = StoreRead {
+        daemon,
+        in_process: &mut in_process,
+        render: &mut render,
+        fallback_on_oversize,
+        extra_fallback,
+        daemon_error_message,
+        skip_daemon,
+    };
+    let result = store_access::with_store_read(name, read);
+    check_cancellation()?;
+    result
 }
 
 /// `sendMcpCommand(cmd, {timeoutMs})`.
 pub fn send_mcp_command(exec: &Exec, cmd: &Value, timeout_ms: u64) -> Value {
     exec.stage(&format!("Daemon: {}", js_string(&cmd["cmd"])));
-    ipc::send(cmd, Some(timeout_ms))
+    send(cmd, Some(timeout_ms))
 }
 
 /// `searchStore`'s `inProcess` branch up to the embedder: the `Searcher`
@@ -265,6 +355,7 @@ pub fn in_process_search_denied(exec: &Exec) -> Option<Failure> {
 /// pool's worker would, which the caller reports as not ported.
 pub fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64, rerank: bool) -> Result<Option<Vec<Value>>, Failure> {
     use crate::cli::embed_local;
+    check_cancellation()?;
     if let Some(denied) = in_process_search_denied(exec) {
         return Err(denied);
     }
@@ -283,10 +374,20 @@ pub fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, l
     })
 }
 
+/// `localStore(fn)`'s `mcpOperation("Reading selected local store", ...)`
+/// up to its work (`src/lib/utils/mcp-execution.ts`): the cancel is checked
+/// before the stage and after it, so a cancelled call never opens the store.
+pub fn local_stage(exec: &Exec) -> Result<(), Failure> {
+    check_cancellation()?;
+    exec.stage("Reading selected local store");
+    check_cancellation()
+}
+
 /// `localStore(fn)`: the verb over the selected store, opened for this call.
 pub fn local_store(exec: &Exec, ctx: &StoreCtx, verb: &str, payload: &Map<String, Value>) -> Result<Value, Failure> {
-    exec.stage("Reading selected local store");
-    store_verb(&ctx.lancedb_dir, verb, payload)
+    local_stage(exec)?;
+    let r = store_verb(&ctx.lancedb_dir, verb, payload)?;
+    check_cancellation().map(|()| r)
 }
 
 /// `graphVerb(verb, {projectRoot, scope, payload})` over the whole project
@@ -299,6 +400,7 @@ pub fn graph_verb(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: 
 /// `graph_verb` after its `Reading <verb>` stage, for callers that start
 /// several verbs at once (`Promise.all`) and so announce them all first.
 pub fn graph_read(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: Map<String, Value>) -> Result<Value, Failure> {
+    check_cancellation()?;
     let mut wire = Map::new();
     wire.insert("projectRoot".into(), json!(root));
     wire.insert("inPrefixes".into(), json!([]));
@@ -309,10 +411,10 @@ pub fn graph_read(exec: &Exec, ctx: &StoreCtx, verb: &str, root: &str, payload: 
     cmd.insert("cmd".into(), json!(verb));
     cmd.extend(wire.clone());
     let cmd = Value::Object(cmd);
-    store_access::with_store_read(
+    with_signal(
         verb,
         StoreRead {
-            daemon: &mut || ipc::send(&cmd, Some(60_000)),
+            daemon: &mut || send(&cmd, Some(60_000)),
             in_process: &mut || local_store(exec, ctx, verb, &wire),
             render: &mut Ok,
             fallback_on_oversize: true,
@@ -453,6 +555,9 @@ pub fn log_tool_call(name: &str, args: &Map<String, Value>, start: std::time::In
         let units: Vec<u16> = text.encode_utf16().take(200).collect();
         entry.insert("error".into(), json!(String::from_utf16_lossy(&units)));
     }
+    // Node's `logQuery` is synchronous, so one call rotates and appends at a time.
+    static LOG: Mutex<()> = Mutex::new(());
+    let _log = LOG.lock().unwrap_or_else(|e| e.into_inner());
     let logs = global_root().join("logs");
     let _ = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(&logs)?;

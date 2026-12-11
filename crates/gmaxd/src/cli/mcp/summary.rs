@@ -38,7 +38,7 @@ fn overview_text(exec: &Exec, ctx: &StoreCtx, project: &exec::Project) -> Result
         "project",
         &mut || exec::send_mcp_command(exec, &cmd, 120_000),
         &mut || {
-            exec.stage("Reading selected local store");
+            exec::local_stage(exec)?;
             with_local_store(&ctx.lancedb_dir, async |store| crate::verbs::rows::run_project(store, &root).await)
         },
         &mut |resp| Ok(resp.get("overview").cloned().unwrap_or(Value::Null)),

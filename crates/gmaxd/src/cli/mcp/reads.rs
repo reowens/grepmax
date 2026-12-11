@@ -7,7 +7,6 @@ use crate::cli::read::common::{contained_file as resolve_contained_file, fs_erro
 use crate::cli::read::search_libs::extract_imports_from_content;
 use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
 use super::tools::{err, ok, tool_error};
-use crate::cli::ipc;
 use crate::cli::store_access::{Failure, js_string};
 use crate::rank::js_trim;
 use crate::walk::node_path;
@@ -326,7 +325,7 @@ fn extract(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, symbol: &str)
     let groups = exec::read_store(
         ctx,
         "locate",
-        &mut || ipc::send(&cmd, Some(60_000)),
+        &mut || exec::send(&cmd, Some(60_000)),
         &mut || store_verb(&ctx.lancedb_dir, "rows.locate", &payload),
         &mut |resp| Ok(resp),
         None,

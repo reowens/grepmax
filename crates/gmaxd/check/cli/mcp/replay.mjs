@@ -302,6 +302,466 @@ if (!LIVE) {
   sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
   sessions.push(...mine.filter((s) => s.state === "up"));
 }
+// gmax mcp --existing-index-only, the document-search bridge: its catalog,
+// argument errors, path checks and the daemon's answers, from the repo, a
+// folder of it, a folder outside every project and with a secondary store.
+// The oversized line is last: it closes the transport.
+const R = path.join(FIXTURE, "repo");
+const status_ = (paths) => call("document_search_status", { paths });
+const search_ = (query, prefixes) => call("semantic_search", { query, prefixes });
+const bridge = [
+  init(), { notify: "notifications/initialized" }, { method: "tools/list", params: {} }, { method: "ping" },
+  { raw: '{"jsonrpc":"2.0","x":1}' }, call("nosuch", {}), call("repo_status", {}),
+  { method: "tools/call", params: { name: "semantic_search" } }, call("document_search_status", {}), status_("x"),
+  status_(Array.from({ length: 2001 }, () => "/x.md")), status_([1]), search_("", []), search_(5, "x"), search_("q".repeat(501), ["/"]),
+  search_("guide", Array.from({ length: 33 }, () => R)),
+  status_([`${R}/README.md`, `${R}/docs/guide.md`, `${R}/docs/missing.md`, `${R}/README.md`]), status_([]), status_([`${R}/docs/guide.md`]),
+  status_(["README.md"]), status_([""]), status_([`${R}/src/app.ts`]), status_([`${R}/docs`]), status_(["/etc/passwd"]),
+  status_([`${R}/docs/nope.ts`]), status_([`${R}/nope/deeper/x.md`]), status_(["/nope/x.md"]), status_([`${R}/README.md\u0000`]),
+  search_("guide", [R]), search_("guide", [`${R}/docs`]), search_("guide", [`${R}/README.md`]), search_("compute the total", [`${R}/src`]),
+  search_("guide", ["docs"]), search_("guide", ["/etc"]), search_("guide", [`${R}/nope`]),
+  { raw: `{"jsonrpc":"2.0","id":99,"method":"ping","params":{"pad":"${"a".repeat(1100000)}"}}` },
+];
+if (!LIVE) {
+  const where = [[repo, "repo", {}], [path.join(repo, "docs"), "docs", {}], [neutral, "neutral", {}], [repo, "repo secondary", { GMAX_SECONDARY_STORE: "1" }]];
+  const mine = edges.flatMap(([state, extra]) => where.map(([cwd, name, e]) => ({
+    label: `[${state}] (${name}) bridge`, state, cwd, env: { ...extra, ...e }, args: ["--existing-index-only"], steps: bridge,
+  })));
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
+}
+// The 2026-07-28 era (serveStdio's opening exchange) and cancellation. The
+// first message decides a connection's era, so a rule that needs a fresh
+// connection has its own session. `sentinel` is a request both eras answer
+// at once, sent after a step whose effect is no output, so a late line lands
+// in a step of its own.
+const E26 = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+const PV = "io.modelcontextprotocol/protocolVersion";
+const CAPS = "io.modelcontextprotocol/clientCapabilities";
+const m26 = (method, params = {}, meta = {}) => ({ method, params: { ...params, _meta: { ...E26, ...meta } } });
+const call26 = (name, a, meta = {}) => m26("tools/call", { name, arguments: a }, meta);
+const discover = m26("server/discover");
+const listen = (id, notifications, meta = {}) => ({ ...m26("subscriptions/listen", notifications === undefined ? {} : { notifications }, meta), id });
+const sentinel = { method: "gmax/sentinel" };
+// Before the era is decided a sentinel must not decide it: an invalid envelope.
+const unpinned = m26("gmax/sentinel", {}, { [PV]: 5 });
+const response = { raw: '{"jsonrpc":"2.0","result":{},"id":99}' };
+const era = {
+  "discover then initialize": [
+    discover, discover, init(), { notify: "notifications/initialized" }, { method: "tools/list", params: {} }, discover,
+    listen("l", { toolsListChanged: true }), m26("tools/list"), { method: "ping" },
+  ],
+  modern: [
+    discover, m26("tools/list"), m26("tools/list", { cursor: 5 }), m26("tools/list", { cursor: "abc" }), m26("ping"), { method: "ping" },
+    m26("nope"), { method: "nope" }, { method: "resources/list", params: {} }, m26("logging/setLevel", { level: "debug" }),
+    init(), { method: "initialize", params: {} }, { method: "initialize" }, m26("initialize", init().params),
+    m26("initialize", init().params, { [PV]: "2027-01-01" }), m26("initialize", init().params, { [CAPS]: undefined }),
+    { method: "tools/list", params: {} }, { method: "tools/list" }, { method: "tools/call", params: { name: "repo_status", arguments: {} } },
+    m26("tools/list", {}, { [CAPS]: undefined }), m26("tools/list", {}, { [PV]: "2027-01-01" }), m26("tools/list", {}, { [PV]: 5 }),
+    m26("tools/list", {}, { [CAPS]: "x", "io.modelcontextprotocol/clientInfo": { name: 1 }, "io.modelcontextprotocol/logLevel": "loud" }),
+    m26("tools/list", {}, { "io.modelcontextprotocol/clientInfo": { name: "c", version: "1" }, "io.modelcontextprotocol/logLevel": "debug", progressToken: "p" }),
+    m26("tools/call", {}), call26("nosuch", {}), call26("repo_status", { cwd: 7 }), call26("repo_status", {}),
+    call26("list_projects", {}, { progressToken: "p" }), call26("code_skeleton", { target: "src/app.ts" }, { progressToken: 3 }),
+    call26("semantic_search", {}), discover, response, { notify: "notifications/initialized" }, sentinel,
+  ],
+  "first message errors": [
+    m26("tools/list", {}, { [PV]: 5 }), m26("tools/list", {}, { [CAPS]: undefined }), m26("tools/list", {}, { [CAPS]: 5 }),
+    { notify: "notifications/cancelled", params: { requestId: 1, _meta: { ...E26, [PV]: 5 } } }, unpinned,
+    { notify: "notifications/initialized", params: { _meta: { ...E26, [PV]: "2027-01-01" } } }, unpinned,
+    m26("tools/list", {}, { [PV]: "2027-01-01" }), m26("tools/list", {}, { [PV]: "2025-06-18" }), response, unpinned,
+    init(), { method: "tools/list", params: {} }, discover, listen("l", { toolsListChanged: true }),
+  ],
+  "enveloped initialize first": [m26("initialize", init().params), m26("tools/list"), discover],
+  "initialize naming 2027 first": [m26("initialize", init().params, { [PV]: "2027-01-01" }), discover, m26("initialize", init().params, { [PV]: "2027-01-01" })],
+  "notification first": [{ notify: "notifications/initialized" }, m26("tools/list"), discover, init()],
+  listen: [
+    listen("a", { toolsListChanged: true, promptsListChanged: true, resourceSubscriptions: ["x"], extra: 1 }),
+    { ...listen("b"), nowait: true }, { method: "subscriptions/listen", id: "c", params: { notifications: {} } },
+    { ...listen("d", {}), nowait: true }, { ...listen("e", { toolsListChanged: "yes" }), nowait: true },
+    { ...listen("f", { toolsListChanged: true }, { [PV]: "2027-01-01" }), nowait: true },
+    { ...listen("g", {}, { [CAPS]: undefined }), nowait: true },
+    { cancel: "a" }, sentinel, { cancel: "zzz" }, sentinel, { cancel: "d", params: { _meta: E26 } }, sentinel,
+    listen("d", { toolsListChanged: true }), { ...listen("d", { resourcesListChanged: true }), nowait: true }, sentinel,
+  ],
+  "cancel unknown id": [
+    init(), { notify: "notifications/initialized" }, { cancel: 999 }, sentinel, { cancel: "x", params: { reason: "r" } }, sentinel,
+    { notify: "notifications/cancelled", params: {} }, sentinel, { notify: "notifications/cancelled" }, sentinel, { method: "ping" },
+  ],
+  "modern cancel unknown id": [discover, m26("tools/list"), { cancel: 999 }, sentinel, { cancel: "x", params: { _meta: E26 } }, sentinel, m26("tools/list")],
+  "progress token": [
+    { method: "tools/list", params: { _meta: { progressToken: 1.5 } }, nowait: true }, sentinel, init(),
+    { ...call("repo_status", {}, { _meta: { progressToken: 1.5 } }), nowait: true }, call("repo_status", {}, { _meta: { progressToken: "p" } }), sentinel,
+  ],
+};
+if (!LIVE) {
+  const at = sessions.findIndex((s) => s.state === "up");
+  sessions.splice(at, 0, ...Object.entries(era).map(([name, steps]) => ({
+    label: `[down] (repo) profile=full era ${name}`, state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full" }, steps,
+  })));
+}
+// The 2026-07-28 envelope's nested checks (clientCapabilities, clientInfo and
+// its icons) at each place that reports them, and the transport's drop of a
+// progress token that is neither a string nor a safe integer, as a request
+// and a notification, before the era is decided and in each era. A dropped
+// message only shows on stderr.
+const INFO = "io.modelcontextprotocol/clientInfo";
+const nested = [
+  { [CAPS]: { roots: { listChanged: 1 } } },
+  { [CAPS]: { experimental: { a: 1, b: { c: [] } }, extensions: { x: [] }, tasks: 5 } },
+  { [CAPS]: { elicitation: [] } },
+  { [CAPS]: { elicitation: { form: { applyDefaults: "y" }, url: 3 }, sampling: { context: [], tools: null } } },
+  { [INFO]: { name: "c", version: "1", icons: [{ src: 1, sizes: [2], theme: "x" }, 5] } },
+  { [INFO]: { name: "c", icons: 5, websiteUrl: null }, "io.modelcontextprotocol/logLevel": "loud", [CAPS]: { roots: [] } },
+];
+const nestedOk = [{ [CAPS]: { elicitation: {}, tasks: 5, extensions: {} } }, { [INFO]: { name: "c", version: "1", icons: [{ src: "a", theme: "dark" }] } }];
+// JSON.stringify writes integer-like keys first; zod walks a record's keys the same way whatever order they arrive in.
+const keyOrder = (id) => ({
+  raw: `{"jsonrpc":"2.0","id":"${id}","method":"tools/list","params":{"_meta":{"${PV}":"2026-07-28","${CAPS}":{"experimental":{"b":1,"0":[],"__proto__":2}}}}}`,
+});
+const tokens = [1.5, -9007199254740992, 9007199254740992, 1e21, true, null, {}, []];
+const dropped = (meta) => tokens.flatMap((progressToken) => [
+  { method: "tools/list", params: { _meta: { ...meta, progressToken } }, nowait: true },
+  { notify: "notifications/cancelled", params: { requestId: 1, _meta: { ...meta, progressToken } } },
+]);
+const envelope = {
+  "envelope first message": [
+    ...nested.map((bad) => m26("tools/list", {}, bad)), keyOrder("k"),
+    { notify: "notifications/initialized", params: { _meta: { ...E26, ...nested[4] } } }, unpinned,
+    listen("l", { toolsListChanged: true }, nested[3]), m26("tools/list", {}, nestedOk[0]), m26("tools/list", {}, nestedOk[1]),
+  ],
+  "envelope modern": [
+    discover, m26("tools/list"), ...nested.map((bad) => m26("tools/list", {}, bad)), keyOrder("k"), call26("repo_status", {}, nested[4]),
+    listen("l", { toolsListChanged: true }, nested[1]), m26("initialize", init().params, nested[0]), m26("initialize", init().params, nested[4]),
+    m26("tools/list", {}, nestedOk[0]), m26("tools/list", {}, nestedOk[1]),
+  ],
+  "enveloped initialize with bad capabilities first": [m26("initialize", init().params, nested[2]), m26("tools/list"), discover],
+  "enveloped initialize with bad icons first": [m26("initialize", init().params, nested[4]), { notify: "notifications/initialized" }, discover],
+  "progress token shapes before the era": [...dropped({}), ...dropped(E26), sentinel],
+  "progress token shapes legacy": [init(), { notify: "notifications/initialized" }, ...dropped({}), sentinel],
+  "progress token shapes modern": [discover, m26("tools/list"), ...dropped(E26), sentinel],
+};
+if (!LIVE) {
+  const at = sessions.findIndex((s) => s.state === "up");
+  sessions.splice(at, 0, ...Object.entries(envelope).map(([name, steps]) => ({
+    label: `[down] (repo) profile=full era ${name}`, state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full" }, steps,
+  })));
+}
+// The transport's JSONRPCMessageSchema check: a line that fails it is dropped
+// with zod's issues on stderr, whatever the era. A number past f64's range is
+// JSON.parse's Infinity. The dropped lines go as one chunk; each valid
+// response and each answered oddity (an integral float id, Infinity where no
+// check reads it) is a step of its own.
+const malformed = [
+  "5", '"x"', "null", "[]", "1e400", "{}", '{"id":1,"method":"ping"}', '{"jsonrpc":"1.0","id":1,"method":"ping"}',
+  ...["1.5", "null", "true", "{}", "1e400", "-1e400", "9007199254740992", "-1e21"].map((id) => `{"jsonrpc":"2.0","id":${id},"method":"ping"}`),
+  '{"jsonrpc":"2.0","id":1,"method":"ping","x":1}', '{"jsonrpc":"2.0","method":"ping","z":1,"10":1,"2":1,"__proto__":1,"a\\"b":1}',
+  '{"jsonrpc":"2.0","id":1,"method":5}', '{"jsonrpc":"2.0","method":1e400}', '{"jsonrpc":"2.0","id":"m"}',
+  ...["5", "null", "[]", '"s"', "1e400"].map((p) => `{"jsonrpc":"2.0","id":1,"method":"ping","params":${p}}`),
+  ...["5", "null", "[]", "1e400", '{"io.modelcontextprotocol/related-task":5}', '{"io.modelcontextprotocol/related-task":{"taskId":5}}',
+    '{"io.modelcontextprotocol/related-task":{}}', '{"io.modelcontextprotocol/related-task":1e400,"progressToken":-1e400}',
+    '{"progressToken":1e400}', '{"progressToken":1.5,"io.modelcontextprotocol/related-task":null}']
+    .flatMap((m) => [`{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":${m}}}`, `{"jsonrpc":"2.0","method":"ping","params":{"_meta":${m}}}`]),
+  '{"jsonrpc":"2.0","id":1.5,"method":"ping","params":{"_meta":{"progressToken":1.5}}}', '{"jsonrpc":"2.0","method":5,"params":{"_meta":{"progressToken":true}}}',
+  '{"jsonrpc":"2.0","id":1,"result":5}', '{"jsonrpc":"2.0","id":1,"result":{"_meta":5}}', '{"jsonrpc":"2.0","id":1,"result":1e400}',
+  '{"jsonrpc":"2.0","id":1,"result":{},"x":1}', '{"jsonrpc":"2.0","result":{}}', '{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":1,"message":"m"}}',
+  '{"jsonrpc":"2.0","error":{"code":1.5,"message":"m"}}', '{"jsonrpc":"2.0","id":1,"error":{"code":1e21,"message":5}}',
+  '{"jsonrpc":"2.0","error":{"code":1e400}}', '{"jsonrpc":"2.0","id":null,"error":{"code":-1e400,"message":"m"}}', '{"jsonrpc":"2.0","error":5}',
+];
+const dropAll = { raw: malformed.join("\n") };
+const responses = [
+  { raw: '{"jsonrpc":"2.0","error":{"code":1,"message":"m","data":1e400}}' },
+  { raw: '{"jsonrpc":"2.0","id":7.0,"result":{"_meta":{"io.modelcontextprotocol/serverInfo":5},"a":-1e400}}' },
+];
+const meta26 = JSON.stringify(E26);
+const oddities = (method, meta) => ["-0.0", "1e2", "3.0", "-9007199254740991.0"].map((id) => ({ raw: `{"jsonrpc":"2.0","id":${id},"method":"${method}"${meta ? `,"params":{"_meta":${meta}}` : ""}}` }))
+  .concat({ raw: `{"jsonrpc":"2.0","id":"inf","method":"${method}","params":{"x":[1e400,-1e400],"_meta":{${meta ? `${meta.slice(1, -1)},` : ""}"y":1e999,"io.modelcontextprotocol/related-task":{"taskId":"t","z":1e400}}}}` });
+const transport = {
+  "malformed before the era": [dropAll, unpinned, ...responses, unpinned, discover, dropAll, ...responses, unpinned, init(), { method: "ping" }],
+  "malformed legacy": [init(), { notify: "notifications/initialized" }, dropAll, sentinel, ...responses, sentinel, ...oddities("ping"), ...oddities("nope"), sentinel],
+  "malformed modern": [discover, m26("tools/list"), dropAll, sentinel, ...responses, sentinel, ...oddities("nope", meta26), ...oddities("ping"), sentinel],
+};
+if (!LIVE) {
+  const at = sessions.findIndex((s) => s.state === "up");
+  sessions.splice(at, 0, ...Object.entries(transport).map(([name, steps]) => ({
+    label: `[down] (repo) profile=full era ${name}`, state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full" }, steps,
+  })));
+}
+// A tool call running while other messages arrive: a fake daemon (its home a
+// copy of the fixture's, OUT/f for the socket path's length limit) answers
+// ping and watch at once and holds every other command FAKE_HOLD_MS before answering
+// "daemon not ready", which the tool reads through its own store instead.
+const FAKE_HOLD_MS = 1500;
+const fakeHome = path.join(OUT, "f");
+const held = (a) => ({ ...a, id: "t", nowait: true });
+const fake = {
+  "cancelled mid-tool": [
+    init(), { notify: "notifications/initialized" }, held(call("extract_symbol", { symbol: sym }, progress)), { method: "ping" }, { cancel: "t" },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "ping during a tool call": [
+    init(), { notify: "notifications/initialized" }, held(call("extract_symbol", { symbol: sym }, progress)), { method: "ping" },
+    { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "modern cancelled mid-tool": [
+    discover, held(call26("extract_symbol", { symbol: sym }, { progressToken: "p" })), m26("tools/list"), { cancel: "t" },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "modern listen during a tool call": [
+    discover, held(call26("extract_symbol", { symbol: sym }, { progressToken: "p" })), listen("l", { toolsListChanged: true }),
+    { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+};
+if (!LIVE) {
+  fs.cpSync(path.join(FIXTURE, "data"), fakeHome, { recursive: true });
+  for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(fakeHome, f), { force: true });
+  const at = sessions.findIndex((s) => s.state === "up");
+  sessions.splice(at, 0, ...Object.entries(fake).map(([name, steps]) => ({
+    label: `[fake] (repo) profile=full ${name}`, state: "down", cwd: repo, fake: true,
+    env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome }, steps,
+  })));
+}
+// A cancelled call's query log entry and the daemon work it leaves: the fake
+// home turns queryLog on (Node's default config otherwise), and after each
+// step each side's new query log lines and the commands the fake daemon
+// received are compared, `ts`, `ms` and pids masked, the commands in sorted
+// order (the watch lease is sent from the background). `together` writes its
+// messages in one chunk, so a cancel lands before its call's handler starts.
+const FAKE_DAEMON_LOG = path.join(OUT, "fake-daemon.log");
+const sideLogs = (s) => (s.fake ? [path.join(fakeHome, "logs", "queries.jsonl"), FAKE_DAEMON_LOG] : []);
+const LOG_MASK = [[/"ts":"[^"]*"/g, '"ts":"<ts>"'], [/"pid":\d+/g, '"pid":<n>'], [/mcp:\d+/g, "mcp:<n>"]];
+function logReader(files) {
+  const size = (f) => (fs.existsSync(f) ? fs.statSync(f).size : 0);
+  const at = files.map(size);
+  return () => files.map((f, i) => {
+    const text = fs.existsSync(f) ? fs.readFileSync(f).subarray(at[i]).toString() : "";
+    at[i] += Buffer.byteLength(text);
+    const got = text.split("\n").filter(Boolean).map((l) => normalize(LOG_MASK.reduce((t, [re, to]) => t.replace(re, to), l)));
+    return i === 0 ? got : got.sort();
+  });
+}
+function compareLogs(s, node, rust) {
+  node.logs.forEach((log, i) => {
+    if (!log.flat().length && !rust.logs[i]?.flat().length) return;
+    messages++;
+    if (JSON.stringify(log) === JSON.stringify(rust.logs[i])) return void same++;
+    console.log(`DIFF  ${s.label} ${i < s.steps.length ? `step ${i}` : "after-eof"} query log / daemon commands`);
+    results.push({ label: s.label, step: i, log: { node: log, rust: rust.logs[i] } });
+  });
+}
+const repoLink = path.join(OUT, "repo-link");
+const together = (...msgs) => ({ raw: msgs.map((m) => JSON.stringify({ jsonrpc: "2.0", ...m })).join("\n") });
+const cancelled = (id, reason) => ({ method: "notifications/cancelled", params: { requestId: id, ...(reason && { reason }) } });
+const cancels = {
+  "cancel with a reason during the daemon wait": [
+    init(), { notify: "notifications/initialized" }, held(call("index_status", {}, progress)), { cancel: "t", params: { reason: "stopped" } },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "cancel during a graph read": [
+    init(), { notify: "notifications/initialized" }, held(call("trace_calls", { symbol: sym, root: "repo" }, progress)), { cancel: "t" },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "cancel during a symbol read": [
+    init(), { notify: "notifications/initialized" }, held(call("list_symbols", {}, progress)), { cancel: "t", params: { reason: "r" } },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "cancel after the result": [
+    init(), { notify: "notifications/initialized" }, { ...call("list_projects", {}), id: "t" }, { cancel: "t" }, sentinel,
+    { ...call("extract_symbol", { symbol: sym }, progress), id: "u" }, { cancel: "u" }, sentinel,
+  ],
+  "cancel on a tool with no daemon work": [
+    init(), { notify: "notifications/initialized" }, together({ id: "t", ...call("list_projects", {}, progress) }, cancelled("t")), sentinel,
+    together({ id: "u", ...call("summarize_directory", { root: "repo" }) }, cancelled("u", "gone")), sentinel,
+    together({ id: "v", ...call("repo_status", {}) }, cancelled("v")), sentinel, call("list_projects", {}),
+  ],
+  "modern cancel during the daemon wait": [
+    discover, held(call26("extract_symbol", { symbol: sym }, { progressToken: "p" })), { cancel: "t", params: { reason: "r", _meta: E26 } },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  // A cancelled call logs the root it was given (a link to the repo), or the
+  // cwd's project when it stops before reading `root`; a finished one logs
+  // the selected project's root.
+  "cancel and the logged project": [
+    init(), { notify: "notifications/initialized" }, held(call("extract_symbol", { symbol: sym, root: repoLink }, progress)), { cancel: "t" },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, together({ id: "u", ...call("list_symbols", { root: "scratch" }) }, cancelled("u")), sentinel,
+    call("list_projects", { root: repoLink }),
+  ],
+  "cancel with a reason that is not a string": [
+    init(), { notify: "notifications/initialized" }, held(call("extract_symbol", { symbol: sym }, progress)), { cancel: "t", params: { reason: 5 } },
+    sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+};
+if (!LIVE) {
+  fs.symlinkSync(path.join(FIXTURE, "repo"), repoLink);
+  fs.writeFileSync(path.join(fakeHome, "config.json"), `${JSON.stringify({ modelTier: "small", vectorDim: 384, embedMode: "cpu", queryLog: true })}\n`);
+  const at = sessions.findIndex((s) => s.state === "up");
+  sessions.splice(at, 0, ...Object.entries(cancels).map(([name, steps]) => ({
+    label: `[fake] (repo) profile=full ${name}`, state: "down", cwd: repo, fake: true,
+    env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome }, steps,
+  })));
+}
+// Overlapping calls (`Protocol._onrequest` starts every handler at once):
+// a later call answers before an earlier one still waiting on the fake
+// daemon, a cancel reaches the second of two running calls, and requests
+// are answered while calls run. A local read with no daemon (GMAX_NO_DAEMON,
+// or a secondary store) is held at its store lease by an exclusive intent
+// with no owner, which neither side clears, and cancelled while it waits.
+// The bridge's fake daemon passes its ping and holds `documents.*`.
+const BRIDGE_PING = { ok: true, ready: true, capabilities: { watchLeases: true, existingIndexOnlySearch: 1 }, resourceGeneration: 1 };
+const INTENT = path.join(`${path.join(fakeHome, "lancedb")}.lease`, "exclusive-intent");
+const hold = { act: () => fs.mkdirSync(INTENT, { recursive: true }), wait: 0 };
+const release = { act: () => fs.rmSync(INTENT, { recursive: true, force: true }), wait: FAKE_HOLD_MS };
+const tok = (progressToken) => ({ _meta: { progressToken } });
+const run = (id, a, wait) => ({ ...a, id, nowait: true, ...(wait && { wait }) });
+const opened = [init(), { notify: "notifications/initialized" }];
+const concurrent = {
+  "a later call answers first": [
+    ...opened, run("a", call("extract_symbol", { symbol: sym }, tok("pa"))), run("b", call("list_projects", {}, tok("pb"))),
+    { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "3 calls answer out of order": [
+    ...opened, run("a", call("index_status", {}), 250), run("b", call("extract_symbol", { symbol: sym }, tok("pb")), 250),
+    run("c", call("list_projects", {}, tok("pc"))), { wait: 1300 }, { wait: 1500 }, { wait: 2000 }, sentinel,
+  ],
+  "cancel the second of 2 running calls": [
+    ...opened, run("a", call("extract_symbol", { symbol: sym }, tok("pa")), 200), run("b", call("list_symbols", {}, tok("pb")), 300),
+    { cancel: "b", params: { reason: "second" } }, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "cancel the first of 2 running calls": [
+    ...opened, run("a", call("extract_symbol", { symbol: sym }, tok("pa")), 200), run("b", call("list_symbols", {}, tok("pb")), 300),
+    { cancel: "a", params: { reason: "first" } }, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+  "ping and tools/list during 2 running calls": [
+    ...opened, run("a", call("extract_symbol", { symbol: sym }, tok("pa"))), run("b", call("list_symbols", {}, tok("pb"))),
+    { method: "ping" }, { method: "tools/list", params: {} }, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  ],
+};
+const localReads = [
+  ...opened, hold, run("t", call("summarize_project", {}, progress)), { cancel: "t" }, release, sentinel,
+  hold, run("u", call("index_status", {}, progress)), { cancel: "u", params: { reason: "r" } }, release, sentinel,
+  call("list_projects", {}),
+];
+const bridgeCancels = [
+  ...opened, together({ id: "t", ...call("document_search_status", { paths: [`${R}/README.md`] }) }, cancelled("t")), sentinel,
+  run("u", call("semantic_search", { query: "guide", prefixes: [`${R}/docs`] })), { cancel: "u" }, { wait: FAKE_HOLD_MS }, sentinel,
+  run("v", call("semantic_search", { query: "guide", prefixes: [`${R}/docs`] })), call("document_search_status", { paths: ["README.md"] }),
+  { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+];
+const bridgeCancels26 = [
+  discover, run("u", call26("document_search_status", { paths: [`${R}/README.md`] })), { cancel: "u", params: { _meta: E26 } },
+  { wait: FAKE_HOLD_MS }, sentinel,
+];
+if (!LIVE) {
+  const env = { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome };
+  const bridge = { cwd: repo, args: ["--existing-index-only"], fake: "bridge", env: { GMAX_NO_AUTOSTART: "1", GMAX_HOME: fakeHome } };
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0,
+    ...Object.entries(concurrent).map(([name, steps]) => ({ label: `[fake] (repo) profile=full concurrent ${name}`, state: "down", cwd: repo, fake: true, env, steps })),
+    { label: "[fake] (repo) profile=full concurrent no-daemon local reads cancelled", state: "down", cwd: repo, fake: true, env: { ...env, GMAX_NO_DAEMON: "1" }, steps: localReads },
+    { label: "[fake] (repo) profile=full concurrent secondary local reads cancelled", state: "down", cwd: repo, fake: true, env: { ...env, GMAX_SECONDARY_STORE: "1" }, steps: localReads },
+    { label: "[fake] (repo) bridge concurrent cancels", state: "down", ...bridge, steps: bridgeCancels },
+    { label: "[fake] (repo) bridge concurrent modern cancel", state: "down", ...bridge, steps: bridgeCancels26 },
+  );
+}
+function startFakeDaemon(mode) {
+  const sock = path.join(fakeHome, "daemon.sock");
+  const log = path.join(OUT, "fake-daemon.log");
+  const sockets = new Set();
+  const server = net.createServer((s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+    s.on("error", () => {});
+    let buf = "";
+    s.on("data", (d) => {
+      buf += d;
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        fs.appendFileSync(log, `${line}\n`);
+        let msg = {};
+        try {
+          msg = JSON.parse(line) ?? {};
+        } catch {}
+        if (msg.cmd === "ping") s.write(`${JSON.stringify(mode === "bridge" ? BRIDGE_PING : { ok: true, ready: true, capabilities: { watchLeases: true } })}\n`);
+        else if (msg.cmd === "watch") s.write(`${JSON.stringify({ ok: true })}\n`);
+        else setTimeout(() => !s.destroyed && s.write(`${JSON.stringify({ ok: false, error: "daemon not ready" })}\n`), FAKE_HOLD_MS);
+      }
+    });
+  });
+  const close = () => new Promise((r) => (sockets.forEach((s) => s.destroy()), server.close(r)));
+  return new Promise((resolve) => server.listen(sock, () => resolve({ close })));
+}
+// The bridge in the 2026-07-28 era: its identity on discover and each tool.
+const bridge26 = [
+  discover, m26("tools/list"), call26("document_search_status", { paths: [`${R}/README.md`, `${R}/docs/missing.md`] }),
+  call26("semantic_search", { query: "guide", prefixes: [`${R}/docs`] }), call26("semantic_search", { query: "" }),
+  call26("document_search_status", { paths: ["README.md"] }), call26("repo_status", {}), init(),
+];
+if (!LIVE) {
+  const mine = edges.map(([state, extra]) => ({
+    label: `[${state}] (repo) bridge modern`, state, cwd: repo, env: extra, args: ["--existing-index-only"], steps: bridge26,
+  }));
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
+}
+// How a connection ends: SIGTERM and SIGINT with 0, 1 and 2 open listens in
+// both eras (the main server writes each listen's graceful-close result and
+// exits 0; the bridge sets no handler and dies by the signal), a signal
+// during a tool call, and stdin past the read buffer's limit with no newline
+// (the transport closes at the chunk that passes it; the process exits once
+// stdin ends or its paused stream fills). `signal` sends one to the server's
+// own pid, after a step that shows the server is up; `stream` writes that
+// many bytes with no newline. Sizes stay at
+// least 64 KiB from a boundary, since the chunking is the OS's.
+const MAIN_LIMIT = 10 * 1024 * 1024;
+const BRIDGE_LIMIT = 1024 * 1024;
+const kill = (signal) => ({ signal, wait: 3000 });
+const stream = (bytes, wait = 3000) => ({ stream: bytes, wait });
+const endings = {};
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  Object.assign(endings, {
+    [`${sig} before the era is decided`]: [unpinned, kill(sig)],
+    [`${sig} legacy`]: [init(), { notify: "notifications/initialized" }, { method: "ping" }, kill(sig)],
+    [`${sig} modern no listen`]: [discover, m26("tools/list"), kill(sig)],
+    [`${sig} modern 1 listen`]: [discover, listen("a", { toolsListChanged: true }), kill(sig)],
+    [`${sig} modern 2 listens`]: [
+      discover, listen("a", { toolsListChanged: true }), listen(7, {}), { ...listen("b", {}), nowait: true }, { cancel: "b", params: { _meta: E26 } },
+      sentinel, { ...listen("a", {}), nowait: true }, sentinel, kill(sig),
+    ],
+    [`${sig} listen first`]: [listen("z", { toolsListChanged: true }), listen("y", {}), kill(sig)],
+  });
+}
+const overflows = (limit) => ({
+  "oversized line alone": [stream(limit + 500_000)],
+  "oversized line after messages": [init(), { notify: "notifications/initialized" }, { method: "ping" }, { method: "tools/list", params: {} }, stream(limit + 500_000)],
+  "modern oversized line with a listen open": [discover, listen("a", { toolsListChanged: true }), stream(limit + 500_000)],
+  "oversized by 1 byte, then a signal": [init(), stream(limit + 1, 1000), kill("SIGTERM")],
+  "modern oversized by 1 byte with a listen, then a signal": [discover, listen("a", {}), stream(limit + 1, 1000), kill("SIGINT")],
+  "oversized by 1 byte, then stdin ends": [init(), { method: "ping" }, stream(limit + 1, 1000)],
+});
+if (!LIVE) {
+  const mine = [
+    ...Object.entries(endings).flatMap(([name, steps]) => [
+      { label: `[down] (repo) profile=full ending ${name}`, env: { GMAX_MCP_TOOL_PROFILE: "full" }, steps },
+      { label: `[down] (repo) bridge ending ${name}`, env: {}, args: ["--existing-index-only"], steps },
+    ]),
+    ...Object.entries(overflows(MAIN_LIMIT)).map(([name, steps]) => ({ label: `[down] (repo) profile=full ending ${name}`, env: { GMAX_MCP_TOOL_PROFILE: "full" }, steps })),
+    ...Object.entries(overflows(BRIDGE_LIMIT)).map(([name, steps]) => ({ label: `[down] (repo) bridge ending ${name}`, env: {}, args: ["--existing-index-only"], steps })),
+  ].map((s) => ({ ...s, state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1", ...s.env } }));
+  const busy = {
+    "SIGTERM during a tool call": [init(), { notify: "notifications/initialized" }, held(call("extract_symbol", { symbol: sym }, progress)), kill("SIGTERM")],
+    "modern SIGINT during a tool call with a listen": [
+      discover, listen("l", { toolsListChanged: true }), held(call26("extract_symbol", { symbol: sym }, { progressToken: "p" })), kill("SIGINT"),
+    ],
+    "oversized line during a tool call": [
+      init(), { notify: "notifications/initialized" }, held(call("extract_symbol", { symbol: sym }, progress)), stream(MAIN_LIMIT + 1, FAKE_HOLD_MS + 1000),
+    ],
+  };
+  mine.push(...Object.entries(busy).map(([name, steps]) => ({
+    label: `[fake] (repo) profile=full ending ${name}`, state: "down", cwd: repo, fake: true,
+    env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome }, steps,
+  })));
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine);
+}
 // --only <text>: replay just the sessions whose label contains it.
 if (args.only) sessions.splice(0, sessions.length, ...sessions.filter((s) => s.label.includes(String(args.only))));
 
@@ -313,8 +773,8 @@ const normalize = (s) => NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s)
 async function runSession(which, s) {
   const runEnv = { ...env, ...s.env, ...(which === "rust" ? { GMAX_RUST_MCP: "1" } : {}) };
   const child = which === "node"
-    ? spawn(process.execPath, [NODE_ENTRY, "mcp"], { cwd: s.cwd, env: runEnv })
-    : spawn(path.join(bin, "gmax"), ["mcp"], { cwd: s.cwd, env: runEnv });
+    ? spawn(process.execPath, [NODE_ENTRY, "mcp", ...(s.args ?? [])], { cwd: s.cwd, env: runEnv })
+    : spawn(path.join(bin, "gmax"), ["mcp", ...(s.args ?? [])], { cwd: s.cwd, env: runEnv });
   let buf = "";
   let stderr = "";
   const lines = [];
@@ -327,31 +787,51 @@ async function runSession(which, s) {
     }
   });
   child.stderr.on("data", (d) => (stderr += d));
-  const exited = new Promise((r) => child.once("exit", (code) => r(code)));
+  child.stdin.on("error", () => {});
+  let closed = false;
+  child.once("close", () => (closed = true));
+  const exited = new Promise((r) => child.once("exit", (code, signal) => r(code ?? signal)));
   const steps = [];
+  const logs = [];
+  const readLogs = logReader(sideLogs(s));
   let id = 0;
   for (const step of s.steps) {
     const start = lines.length;
+    step.act?.();
     let wantId;
     if (step.raw) child.stdin.write(`${step.raw}\n`);
-    else if (step.notify) child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: step.notify })}\n`);
-    else {
-      wantId = ++id;
-      const m = { jsonrpc: "2.0", id: wantId, method: step.method };
+    else if (step.notify) child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: step.notify, ...("params" in step && { params: step.params }) })}\n`);
+    else if ("cancel" in step) {
+      const params = { requestId: step.cancel, ...step.params };
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params })}\n`);
+    } else if (step.method) {
+      const rid = "id" in step ? step.id : ++id;
+      if (!step.nowait) wantId = rid;
+      const m = { jsonrpc: "2.0", id: rid, method: step.method };
       if ("params" in step) m.params = step.params;
       child.stdin.write(`${JSON.stringify(m)}\n`);
+    } else if (step.signal) child.kill(step.signal);
+    else if ("stream" in step) {
+      // The wait starts once the server has read it all or stopped reading.
+      await Promise.race([new Promise((r) => child.stdin.write("x".repeat(step.stream), r)), new Promise((r) => setTimeout(r, 10_000))]);
     }
-    const deadline = Date.now() + (wantId ? 60_000 : 500);
+    // A request waits for its reply; anything else (a notification, a cancel,
+    // a request sent with nowait, a wait step) records what arrives meanwhile.
+    const deadline = Date.now() + (wantId !== undefined ? 60_000 : (step.wait ?? 500));
     while (Date.now() < deadline) {
-      if (wantId && lines.slice(start).some((l) => l.includes(`"id":${wantId}`))) break;
-      if (child.exitCode !== null) break;
+      const answered = (l) => l.includes(`"id":${JSON.stringify(wantId)}`) || l.includes(`/subscriptionId":${JSON.stringify(wantId)}`);
+      if (wantId !== undefined && lines.slice(start).some(answered)) break;
+      if (step.signal || "stream" in step ? closed : child.exitCode !== null) break;
       await new Promise((r) => setTimeout(r, 20));
     }
     steps.push(lines.slice(start).map(normalize));
+    logs.push(readLogs());
   }
+  const end = lines.length;
   child.stdin.end();
   const code = await Promise.race([exited, new Promise((r) => setTimeout(() => (child.kill("SIGTERM"), r("killed")), 5000))]);
-  return { steps, stderr: normalize(stderr), code };
+  logs.push(readLogs());
+  return { steps, logs, stderr: normalize(stderr), code, tail: lines.slice(end).map(normalize) };
 }
 
 function ping(socket) {
@@ -389,24 +869,28 @@ let daemon = null;
 try {
   for (const s of sessions) {
     if (s.state === "up" && !daemon) daemon = await startDaemon();
+    const fakeDaemon = s.fake ? await startFakeDaemon(s.fake) : null;
     const node = await runSession("node", s);
     const rust = await runSession("rust", s);
+    await fakeDaemon?.close();
     s.steps.forEach((step, i) => {
       const a = JSON.stringify(node.steps[i]);
       const b = JSON.stringify(rust.steps[i]);
       messages++;
       if (a === b) same++;
       else {
-        const what = step.raw ?? step.notify ?? `${step.method} ${JSON.stringify(step.params?.name ?? "")}`;
+        const what = step.raw ?? step.notify ?? step.signal ?? ("stream" in step ? `stream ${step.stream}` : null) ?? ("cancel" in step ? `cancel ${JSON.stringify(step.cancel)}` : step.wait ? `wait ${step.wait}` : `${step.method} ${JSON.stringify(step.params?.name ?? "")}`);
         console.log(`DIFF  ${s.label} step ${i} ${what}`);
         results.push({ label: s.label, step: i, sent: step, node: node.steps[i], rust: rust.steps[i] });
       }
     });
+    compareLogs(s, node, rust);
     const stderrSame = node.stderr === rust.stderr;
     const codeSame = node.code === rust.code;
-    if (!stderrSame || !codeSame) {
-      console.log(`DIFF  ${s.label} ${stderrSame ? "" : "stderr "}${codeSame ? "" : `exit node=${node.code} rust=${rust.code}`}`);
-      results.push({ label: s.label, stderr: { node: node.stderr, rust: rust.stderr }, code: { node: node.code, rust: rust.code } });
+    const tailSame = JSON.stringify(node.tail) === JSON.stringify(rust.tail);
+    if (!stderrSame || !codeSame || !tailSame) {
+      console.log(`DIFF  ${s.label} ${stderrSame ? "" : "stderr "}${tailSame ? "" : "after-eof "}${codeSame ? "" : `exit node=${node.code} rust=${rust.code}`}`);
+      results.push({ label: s.label, stderr: { node: node.stderr, rust: rust.stderr }, code: { node: node.code, rust: rust.code }, tail: { node: node.tail, rust: rust.tail } });
     }
   }
 } finally {

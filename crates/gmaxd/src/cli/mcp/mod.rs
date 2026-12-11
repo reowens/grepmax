@@ -3,21 +3,24 @@
 //! `gmax mcp` through the full parser (root options given); `run_direct` is
 //! `bin.ts`'s fast path, `mcp` parsed alone, and `mcp --existing-index-only`.
 //!
-//! Partial: the legacy (2025) era's handshake, `ping`, `tools/list` for both
-//! profiles, tool input validation, `repo_status` and the tools in
-//! `tools::PORTED` run here; every other tool answers an explicit not-ported
-//! error, and the modern (2026-07-28) era
-//! and the document-search bridge run Node's. So `COMMANDS` does not list
-//! `mcp`: `GMAX_RUST_MCP=1` selects this server for testing.
+//! Partial: both protocol eras (2025 and 2026-07-28, `rpc.rs`), `tools/list`
+//! for both profiles, tool input validation, cancellation, `repo_status`,
+//! the tools in `tools::PORTED` and the document-search bridge
+//! (`documents.rs`) run here; every other tool answers an explicit
+//! not-ported error. So `COMMANDS` does not list `mcp`: `GMAX_RUST_MCP=1`
+//! selects this server for testing.
 
 mod audit;
 mod context;
+mod documents;
+mod era;
 mod exec;
 mod files;
 mod history;
 mod status;
 mod graph;
 mod impact;
+mod message;
 mod peek;
 mod reads;
 mod rpc;
@@ -47,7 +50,7 @@ pub fn run(_inv: &Invocation) -> i32 {
 
 pub fn run_direct(argv: &[String]) -> i32 {
     if argv.join(" ") == "mcp --existing-index-only" {
-        return super::node_fallback(argv);
+        return documents::serve();
     }
     match parse_alone(&argv[1..]) {
         Ok(()) => action(),

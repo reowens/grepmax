@@ -6,7 +6,6 @@ use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
 use super::tools::{ok, tool_error};
 use crate::cli::footer::{format_index_state_footer, format_watch_queue, truthy};
 use crate::cli::home::global_root;
-use crate::cli::ipc;
 use crate::cli::out::js_number;
 use crate::cli::repo_status::{format_repo_context, read_repo_status};
 use crate::cli::store_access::{Failure, js_string};
@@ -23,13 +22,15 @@ pub fn index_status(exec: &Exec, ctx: &StoreCtx, _args: &Map<String, Value>) -> 
 fn status(exec: &Exec, ctx: &StoreCtx) -> Result<Value, Failure> {
     let current = resolve_mcp_project(None, &ctx.root, &ctx.projects);
     let identity = crate::generation::project_embedding_status(current.map(|p| &p.entry), &ctx.config).map_err(|e| Failure::Error(e.to_string()))?;
-    let (chunks, files) = index_totals(exec, ctx);
+    let (chunks, files) = index_totals(exec, ctx)?;
 
     let daemon = if ctx.secondary {
         json!({"ok": true, "projects": []})
     } else {
+        exec::check_cancellation()?;
         exec.stage("Daemon: status");
-        ipc::send(&json!({"cmd": "status"}), None)
+        exec::check_cancellation()?;
+        exec::send(&json!({"cmd": "status"}), None)
     };
     let daemon_ok = truthy(daemon.get("ok"));
     let daemon_project = daemon
@@ -138,10 +139,11 @@ fn js_round(x: f64) -> f64 {
 // ---------- indexTotals ----------
 
 /// `indexTotals(projects)`: `project-stats` per project, summed; a failed
-/// project adds nothing.
-fn index_totals(exec: &Exec, ctx: &StoreCtx) -> (f64, f64) {
+/// project adds nothing, and a cancel stops the loop at the next project.
+fn index_totals(exec: &Exec, ctx: &StoreCtx) -> Result<(f64, f64), Failure> {
     let (mut chunks, mut files) = (0.0, 0.0);
     for p in &ctx.projects {
+        exec::check_cancellation()?;
         let root = p.root().to_string();
         let cmd = json!({"cmd": "project-stats", "root": root});
         let number = |resp: &Value, k: &str| resp.get(k).and_then(Value::as_f64).unwrap_or(0.0);
@@ -150,7 +152,7 @@ fn index_totals(exec: &Exec, ctx: &StoreCtx) -> (f64, f64) {
             "project-stats",
             &mut || exec::send_mcp_command(exec, &cmd, 30_000),
             &mut || {
-                exec.stage("Reading selected local store");
+                exec::local_stage(exec)?;
                 local_totals(&ctx.lancedb_dir, &root).map_err(Failure::from)
             },
             &mut |resp| Ok((number(&resp, "chunks"), number(&resp, "files"))),
@@ -160,7 +162,7 @@ fn index_totals(exec: &Exec, ctx: &StoreCtx) -> (f64, f64) {
         chunks += totals.0;
         files += totals.1;
     }
-    (chunks, files)
+    Ok((chunks, files))
 }
 
 /// `countRowsForPath(prefix)` and `countDistinctFilesForPath(prefix)` over

@@ -49,6 +49,17 @@ fn timed_out(e: &std::io::Error) -> bool {
 
 /// `sendDaemonCommand`: the response, or `{ok: false, error}`.
 pub fn send(cmd: &Value, timeout_ms: Option<u64>) -> Value {
+    send_until(cmd, timeout_ms, None)
+}
+
+/// `sendDaemonCommand(cmd, {timeoutMs, signal})`: `aborted` is the signal,
+/// read before connecting and every 20 ms while the reply is awaited; once
+/// it holds, the socket is closed and the answer is `aborted`.
+pub fn send_until(cmd: &Value, timeout_ms: Option<u64>, aborted: Option<&dyn Fn() -> bool>) -> Value {
+    let stop = || aborted.is_some_and(|a| a());
+    if stop() {
+        return fail("aborted");
+    }
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
     let deadline = Instant::now() + timeout;
     let mut socket = match UnixStream::connect(socket_path()) {
@@ -61,11 +72,15 @@ pub fn send(cmd: &Value, timeout_ms: Option<u64>) -> Value {
     let mut buf: Vec<u8> = vec![];
     let mut chunk = [0u8; 65536];
     loop {
+        if stop() {
+            return fail("aborted");
+        }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return fail("timeout");
         }
-        let _ = socket.set_read_timeout(Some(left));
+        let wait = if aborted.is_some() { left.min(Duration::from_millis(20)) } else { left };
+        let _ = socket.set_read_timeout(Some(wait));
         match std::io::Read::read(&mut socket, &mut chunk) {
             Ok(0) => return fail("connection closed"),
             Ok(n) => {
@@ -74,6 +89,7 @@ pub fn send(cmd: &Value, timeout_ms: Option<u64>) -> Value {
                     return serde_json::from_slice(&buf[..nl]).unwrap_or_else(|_| fail("invalid response"));
                 }
             }
+            Err(e) if timed_out(&e) && wait < left => {}
             Err(e) if timed_out(&e) => return fail("timeout"),
             Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return fail(&errno_name(&e)),
