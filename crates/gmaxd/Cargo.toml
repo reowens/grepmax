@@ -45,6 +45,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha1_smol = "1"
 tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }
+# Already in the lock through proc-macro2: the identifier characters a
+# JavaScript regex's group name may hold (cli/js_regex.rs).
+unicode-ident = "1"
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 

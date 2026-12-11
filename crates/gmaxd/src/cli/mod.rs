@@ -15,6 +15,7 @@ pub mod home;
 #[allow(dead_code)]
 pub mod ipc;
 pub(crate) mod js_json;
+pub(crate) mod js_regex;
 #[allow(dead_code)]
 pub mod out;
 pub mod parse;

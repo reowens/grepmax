@@ -91,7 +91,7 @@ impl<'a> Render<'a> {
         inv: &'a Invocation,
         resp: &'a Value,
         min_score: f64,
-        name: Option<&fancy_regex::Regex>,
+        name: Option<&crate::cli::js_regex::JsRegex>,
         pattern: &'a str,
         effective_root: &'a str,
         project_root: &'a str,
@@ -104,7 +104,7 @@ impl<'a> Render<'a> {
             .unwrap_or_default();
         if let Some(re) = name {
             data.retain(|r| match r.get("defined_symbols") {
-                Some(Value::Array(defs)) => defs.iter().any(|d| re.is_match(&s(Some(d))).unwrap_or(false)),
+                Some(Value::Array(defs)) => defs.iter().any(|d| re.is_match(&s(Some(d)))),
                 _ => false,
             });
         }

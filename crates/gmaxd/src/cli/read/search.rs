@@ -3,7 +3,8 @@
 //! searches in this process (`cli::embed_local`). Node's CLI runs with the
 //! original arguments, decided before anything is printed, for `--sync`,
 //! `--dry-run`, a per-project `gmax serve`, the colored TTY view, a
-//! skeleton the daemon did not send, a `--name` pattern Rust cannot compile,
+//! skeleton the daemon did not send, a `--name` pattern fancy-regex cannot
+//! say as JavaScript reads it (`cli::js_regex`),
 //! and, with no daemon: a model tier, mode or setup `embed_local` cannot
 //! embed for, a `-m` below 1, `--skeleton` without `--agent`, and a project
 //! with no rows (first-run indexing). With autostart on, the in-process path
@@ -133,41 +134,6 @@ fn needs_tty_formatter(inv: &Invocation, cross: bool) -> bool {
         return false;
     }
     cross || !(flag(inv, "skeleton") || flag(inv, "contextForLlm"))
-}
-
-/// Whether a `--name` pattern means the same to fancy-regex as to
-/// JavaScript's `RegExp(name, "i")`: ASCII only, no inline groups or flags
-/// beyond `(?:`, lookaround and named groups, no possessive quantifiers, no
-/// POSIX classes, and only escapes both read alike. Anything else goes to
-/// Node, which may also reject it and skip the filter.
-pub fn js_compatible_pattern(p: &str) -> bool {
-    if !p.is_ascii() || p.contains("[:") || ["++", "*+", "?+", "}+"].iter().any(|q| p.contains(q)) {
-        return false;
-    }
-    let b = p.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => {
-                let Some(&c) = b.get(i + 1) else { return false };
-                if c.is_ascii_alphabetic() && !b"dDwWsSbBnrtfv".contains(&c) {
-                    return false;
-                }
-                i += 2;
-                continue;
-            }
-            b'(' if b.get(i + 1) == Some(&b'?') => {
-                let rest = &p[i + 2..];
-                let named = rest.starts_with('<') && !rest.starts_with("<=") && !rest.starts_with("<!");
-                if !(rest.starts_with(':') || rest.starts_with('=') || rest.starts_with('!') || rest.starts_with("<=") || rest.starts_with("<!") || named) {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    true
 }
 
 /// The search's lines held back until the hand-off is decided, then printed
@@ -320,13 +286,11 @@ pub fn run(inv: &Invocation) -> i32 {
     if needs_tty_formatter(inv, cross.active) {
         return hand_off();
     }
-    let name_regex = match opt_str(inv, "name").filter(|n| !n.is_empty()) {
-        None => None,
-        Some(n) if !js_compatible_pattern(n) => return hand_off(),
-        Some(n) => match fancy_regex::Regex::new(&format!("(?i){n}")) {
-            Ok(r) => Some(r),
-            Err(_) => return hand_off(),
-        },
+    // `new RegExp(name, "i")`, the filter skipped where it throws.
+    let name_regex = match opt_str(inv, "name").filter(|n| !n.is_empty()).map(crate::cli::js_regex::new_regexp_i) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(re))) => Some(re),
+        Some(Err(_)) => return hand_off(),
     };
 
     // assertEmbeddingSearchCompatible over the searched projects.
@@ -569,19 +533,4 @@ fn fail(pre: &mut Preamble, f: &Failure, pattern: &str, project: &str, started: 
     let code = super::common::report_failure("Search failed:", f);
     log_query(pattern, project, 0, started, Some(f.message()));
     code
-}
-
-#[cfg(test)]
-mod tests {
-    use super::js_compatible_pattern;
-
-    #[test]
-    fn name_patterns_outside_the_shared_subset_go_to_node() {
-        for ok in ["^add$", "handle.*", "(?<=a)dd", "(?:get|set)\\w+", "(?<n>x)", "a{2,3}"] {
-            assert!(js_compatible_pattern(ok), "{ok}");
-        }
-        for bad in ["(?P<n>x)", "(?>a)", "a++", "\\Afoo", "foo\\z", "(?i)x", "[[:alpha:]]", "caf\u{e9}", "é"] {
-            assert!(!js_compatible_pattern(bad), "{bad}");
-        }
-    }
 }

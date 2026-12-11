@@ -2,8 +2,9 @@
 //! (or `search-v2` across projects), else searched in this process
 //! (`exec::local_search`), then MCP's pointer or detail text with the
 //! `structuredContent` matches. Node's worker stands in only where
-//! `embed_local` cannot embed with no daemon, and a `name_pattern` outside
-//! what Rust's regex reads as JavaScript does is not ported either.
+//! `embed_local` cannot embed with no daemon, and a `name_pattern`
+//! fancy-regex cannot say as JavaScript reads it (`cli::js_regex`) is not
+//! ported either.
 
 use super::context::{end_line, result_path, search_error, start_line};
 use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
@@ -13,7 +14,8 @@ use crate::cli::footer::{format_index_state_footer, truthy};
 use crate::cli::out::js_number;
 use crate::cli::read::common::{contained_file, read_utf8, resolve_scope};
 use crate::cli::read::peek::js_slice;
-use crate::cli::read::search::{cross_project_scope, js_compatible_pattern};
+use crate::cli::js_regex::{JsRegex, new_regexp_i};
+use crate::cli::read::search::cross_project_scope;
 use crate::cli::read::search_format::{doc_status_tag, format_agent_search_results, js_prefix};
 use crate::cli::read::search_libs::extract_imports;
 use crate::cli::store_access::{Failure, js_string};
@@ -71,48 +73,8 @@ fn chunk_symbols(r: &Value) -> Vec<String> {
     string_array(r, "definedSymbols", "defined_symbols")
 }
 
-/// `new RegExp(namePattern, "i")`, `None` where JavaScript throws and the
-/// filter is skipped; `Err` for a pattern Rust may read otherwise.
-fn name_regex(pattern: &str) -> Result<Option<fancy_regex::Regex>, ()> {
-    if pattern.is_empty() {
-        return Ok(None);
-    }
-    if !js_compatible_pattern(pattern) {
-        return Err(());
-    }
-    match fancy_regex::Regex::new(&format!("(?i){pattern}")) {
-        Ok(re) => Ok(Some(re)),
-        Err(_) if js_rejects(pattern) => Ok(None),
-        Err(_) => Err(()),
-    }
-}
-
-/// Whether JavaScript's `RegExp` throws for a pattern Rust also refused:
-/// a group left open or closed twice, an open class, a trailing backslash
-/// or a quantifier with nothing to repeat at the start.
-fn js_rejects(pattern: &str) -> bool {
-    let (mut depth, mut class, mut escaped) = (0i32, false, false);
-    for c in pattern.chars() {
-        match c {
-            _ if escaped => escaped = false,
-            '\\' => escaped = true,
-            '[' if !class => class = true,
-            ']' if class => class = false,
-            '(' if !class => depth += 1,
-            ')' if !class => {
-                depth -= 1;
-                if depth < 0 {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    depth != 0 || class || escaped || pattern.starts_with(['*', '+', '?'])
-}
-
-fn name_matches(regex: Option<&fancy_regex::Regex>, symbols: &[String]) -> bool {
-    regex.is_none_or(|re| symbols.iter().any(|s| re.is_match(s).unwrap_or(false)))
+fn name_matches(regex: Option<&JsRegex>, symbols: &[String]) -> bool {
+    regex.is_none_or(|re| symbols.iter().any(|s| re.is_match(s)))
 }
 
 /// `resolveMcpSourceFile(roots, candidate)`.
@@ -309,8 +271,11 @@ fn search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, query: &str, a
     let detail = str_opt(args, "detail").unwrap_or("pointer");
     let include_imports = truthy(args.get("include_imports"));
     let mode = str_opt(args, "mode").unwrap_or("default");
-    let Ok(regex) = name_regex(str_opt(args, "name_pattern").unwrap_or("")) else {
-        return Ok(not_ported("with a name_pattern outside the patterns Rust reads as JavaScript does"));
+    // `new RegExp(namePattern, "i")`, the filter skipped where it throws.
+    let regex = match str_opt(args, "name_pattern").filter(|p| !p.is_empty()).map(new_regexp_i) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(re))) => Some(re),
+        Some(Err(why)) => return Ok(not_ported(&format!("with a name_pattern holding {why}"))),
     };
     let mut imports: HashMap<String, String> = HashMap::new();
     let mut imports_for = |abs: &str| -> String {
