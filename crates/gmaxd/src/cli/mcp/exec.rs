@@ -396,7 +396,10 @@ pub fn local_search(
     }
     let config = if ctx.secondary { ctx.config.clone() } else { crate::generation::config::read_global_config(&global_root()) };
     let Some(limit) = crate::search::carried_limit(limit) else { return Ok(None) };
-    if !embed_local::can_embed(&config) || !embed_local::table_exists(&ctx.lancedb_dir) {
+    // A missing table is created at the first lookup, at the vector size of
+    // the global config, which a secondary store's own config may not share.
+    let new_table = !embed_local::table_exists(&ctx.lancedb_dir);
+    if !embed_local::can_embed(&config) || (new_table && ctx.secondary) {
         return Ok(None);
     }
     // `Searcher.search` embeds the query before its first lookup takes the
@@ -404,7 +407,7 @@ pub fn local_search(
     let embedded = embed_query(exec, query, ctx.secondary)?;
     // `localStore` checks the cancel once the store is open, and the
     // `Searcher` stops on `mcpSignal()`.
-    let searched: Result<Option<crate::search::SearchResponse>, Failure> = crate::cli::project::with_local_store(&ctx.lancedb_dir, async |store| {
+    let search = async |store: &crate::store::Store| {
         if let Err(f) = check_cancellation() {
             return Ok(Err(f));
         }
@@ -413,8 +416,20 @@ pub fn local_search(
             Err(f) => Ok(Err(f)),
             Ok(response) => Ok(Ok(Some(response?))),
         }
-    })?;
+    };
+    let searched: Result<Option<crate::search::SearchResponse>, Failure> =
+        if new_table { with_new_table(&ctx.lancedb_dir, search)? } else { crate::cli::project::with_local_store(&ctx.lancedb_dir, search)? };
     searched
+}
+
+/// `with_local_store` on a store with no table: its first lookup's
+/// `ensureTable` creates it, then the work runs on the empty store.
+fn with_new_table<T>(lancedb_dir: &str, f: impl AsyncFnOnce(&crate::store::Store) -> anyhow::Result<T>) -> Result<T, Failure> {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(anyhow::Error::from)?;
+    let (store, mut lease) = rt.block_on(crate::cli::admin::review::open_on_first_lookup(lancedb_dir, 1))?;
+    let result = rt.block_on(f(&store));
+    let _ = lease.release();
+    Ok(result?)
 }
 
 /// `pool.encodeQuery(query, mcpSignal())`: a cancel rejects the wait at

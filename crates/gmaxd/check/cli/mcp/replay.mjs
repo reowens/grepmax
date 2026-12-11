@@ -1045,9 +1045,24 @@ const semanticScopes = [
   ss({ exclude_projects: "scratch", mode: "symbol" }), ss({ projects: "nosuch" }), ss({ scope: "all", root: "repo" }), ss({ root: "scratch" }),
   ss({ root: "nosuch" }), ss({ scope: "all" }, progress),
 ];
-const semanticHeld = [
-  ...opened, hold, run("t", ss({}, progress)), { cancel: "t" }, release, sentinel,
-  hold, run("u", ss({ scope: "all" }, progress)), { cancel: "u", params: { reason: "r" } }, release, sentinel, ss({ limit: 1 }),
+// The cancel lands `wait` ms after the call: 100 ms is inside the first
+// call's cold embed on both sides (the model loads), 2000 ms is at the lease.
+const semanticHeld = (wait) => [
+  ...opened, hold, run("t", ss({}, progress), wait), { cancel: "t" }, release, sentinel,
+  hold, run("u", ss({ scope: "all" }, progress), wait), { cancel: "u", params: { reason: "r" } }, release, sentinel, ss({ limit: 1 }),
+];
+// A store with no table, no daemon: the search embeds the query, its first
+// lookup creates the table, and it searches the new, empty one, for
+// semantic_search, build_context and diff_changes. The first step moves the
+// table aside, each later drop removes the one just created, and the last
+// step puts the original back.
+const TABLE = path.join(fakeHome, "lancedb", "chunks.lance");
+const ASIDE = path.join(fakeHome, "chunks.lance.aside");
+const dropTable = { act: () => (fs.existsSync(ASIDE) ? fs.rmSync(TABLE, { recursive: true, force: true }) : fs.renameSync(TABLE, ASIDE)), wait: 0 };
+const restoreTable = { act: () => (fs.rmSync(TABLE, { recursive: true, force: true }), fs.renameSync(ASIDE, TABLE)), wait: 0 };
+const semanticNoTable = [
+  dropTable, ...opened, ss({}, progress), ss({ scope: "all", limit: 2 }), dropTable, call("build_context", { topic: query }, progress),
+  dropTable, call("diff_changes", { query: "add two numbers" }, progress), restoreTable,
 ];
 const semantic26 = [
   discover, call26("semantic_search", { query, limit: 2 }), call26("semantic_search", { query, scope: "all" }, { progressToken: "p" }),
@@ -1080,8 +1095,12 @@ if (!LIVE) {
       steps: [init(), ss({ limit: 2 }), ss({ scope: "all", detail: "full", limit: 1 }), ss({ root: "scratch" })],
     }))),
     { label: "[up] (repo) profile=full semantic secondary", state: "up", cwd: repo, env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_SECONDARY_STORE: "1" }, steps: semanticScopes },
-    { label: "[fake] (repo) profile=full semantic no-daemon local read cancelled", state: "down", cwd: repo, fake: true,
-      env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, GMAX_NO_DAEMON: "1" }, steps: semanticHeld },
+    ...[[100, "during the embed"], [2000, "at the lease"]].map(([wait, when]) => ({
+      label: `[fake] (repo) profile=full semantic no-daemon local read cancelled ${when}`, state: "down", cwd: repo, fake: true,
+      env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, GMAX_NO_DAEMON: "1" }, steps: semanticHeld(wait),
+    })),
+    { label: "[fake] (repo) profile=full semantic no-daemon missing table", state: "down", cwd: repo, fake: true,
+      env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, GMAX_NO_DAEMON: "1", ...gitEnv }, steps: semanticNoTable },
   );
   mine.push({
     label: "[fake] (repo) profile=full semantic cancels and fallback", state: "down", cwd: repo, fake: true,

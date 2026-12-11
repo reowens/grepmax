@@ -91,19 +91,30 @@ static ENCODER: Mutex<Option<Arc<Encoder>>> = Mutex::new(None);
 /// Whether `getWorkerPool()`'s pool has spawned its worker in this process.
 static SPAWNED: AtomicBool = AtomicBool::new(false);
 
-/// The encoder at the pool's ONNX thread count, as `gmaxd serve` builds it,
-/// and how long loading it took this call.
-fn encoder() -> anyhow::Result<(Arc<Encoder>, u128)> {
+/// The encoder at the pool's ONNX thread count, as `gmaxd serve` builds it.
+struct Loaded {
+    encoder: Arc<Encoder>,
+    /// How long this call waited for another call's use of the encoder, the
+    /// pool's time in its queue.
+    waited: u128,
+    /// How long loading it took this call, which Node's worker spends inside
+    /// its first task and so counts as encoding.
+    load_ms: u128,
+}
+
+fn encoder() -> anyhow::Result<Loaded> {
+    let asked = Instant::now();
     let mut slot = ENCODER.lock().unwrap_or_else(|e| e.into_inner());
+    let waited = asked.elapsed().as_millis();
     if let Some(e) = slot.as_ref() {
-        return Ok((e.clone(), 0));
+        return Ok(Loaded { encoder: e.clone(), waited, load_ms: 0 });
     }
     let started = Instant::now();
     let threads = crate::daemon::commands::projects::host::pool_onnx_threads(&global_root());
     let embedder = crate::embed::Embedder::with_threads(&models_home().join("models"), Path::new(&onnx_runtime_library()), threads)?;
     let e = Arc::new(Encoder::on(Arc::new(embedder)));
     *slot = Some(e.clone());
-    Ok((e, started.elapsed().as_millis()))
+    Ok(Loaded { encoder: e, waited, load_ms: started.elapsed().as_millis() })
 }
 
 /// `Searcher.search`'s options as the CLI and MCP pass them: `projectRoot`
@@ -171,14 +182,14 @@ pub fn encode_only(query: &str) -> Searched<()> {
     if !SPAWNED.swap(true, Ordering::SeqCst) {
         log.push(spawn_line());
     }
-    let (encoder, waited) = match encoder() {
+    let Loaded { encoder, waited, load_ms } = match encoder() {
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
     let started = Instant::now();
     let response = encoder.encode_query(query).map(drop).map_err(|e| anyhow::anyhow!("query embedding failed: {e}"));
     if response.is_ok() {
-        log.push(format!("[pool] encodeQuery waited {waited}ms, encoded {}ms", started.elapsed().as_millis()));
+        log.push(format!("[pool] encodeQuery waited {waited}ms, encoded {}ms", load_ms + started.elapsed().as_millis()));
     }
     Searched { response, log }
 }
@@ -190,9 +201,9 @@ pub fn embed_query(query: &str, own_pool: bool) -> anyhow::Result<crate::search:
     if own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
         crate::cli::out::stderr(&format!("{}\n", spawn_line()));
     }
-    let (encoder, waited) = encoder()?;
+    let Loaded { encoder, waited, load_ms } = encoder()?;
     let embedded = crate::search::embed(&encoder, query)?;
-    crate::cli::out::stderr(&format!("[pool] encodeQuery waited {waited}ms, encoded {}ms\n", embedded.encode_ms));
+    crate::cli::out::stderr(&format!("[pool] encodeQuery waited {waited}ms, encoded {}ms\n", load_ms + embedded.encode_ms));
     Ok(embedded)
 }
 
@@ -203,15 +214,15 @@ pub async fn search(store: &crate::store::Store, req: Request<'_>) -> Searched {
     if req.own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
         log.push(spawn_line());
     }
-    let (encoder, waited) = match encoder() {
+    let Loaded { encoder, waited, load_ms } = match encoder() {
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
     let response = crate::search::search(store, &encoder, req.query, Some(req.top_k), &req.opts, req.filters, req.path_prefix).await;
     let encoded = match &response {
-        Ok(r) => Some(r.timings.encode_ms),
+        Ok(r) => Some(load_ms + r.timings.encode_ms),
         Err(e) if e.to_string().starts_with("query embedding failed") => None,
-        Err(_) => Some(0),
+        Err(_) => Some(load_ms),
     };
     if let Some(encoded) = encoded {
         log.push(format!("[pool] encodeQuery waited {waited}ms, encoded {encoded}ms"));
@@ -243,8 +254,9 @@ pub fn search_project(project_root: &str, query: &str, limit: f64, rerank: bool)
     })
 }
 
-/// Whether the store at `lancedb_dir` has its table; Node's `ensureTable`
-/// would create a missing one, which only Node does.
+/// Whether the store at `lancedb_dir` has its table. Node's `ensureTable`
+/// creates a missing one at the search's first lookup: MCP's local search
+/// does so too (`mcp::exec::local_search`), the CLI's searches hand off.
 pub fn table_exists(lancedb_dir: &str) -> bool {
     Path::new(lancedb_dir).join(format!("{}.lance", crate::store::TABLE_NAME)).is_dir()
 }
