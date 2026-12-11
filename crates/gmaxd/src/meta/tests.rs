@@ -93,6 +93,72 @@ fn prefixes_and_generations() {
 }
 
 #[test]
+fn long_paths_with_control_characters_round_trip() {
+    let c = open("control");
+    let long = format!("/c/{}", "a".repeat(70));
+    let e = MetaEntry::indexed("h", 1.5, 1.0, 1.0, true, None);
+    let paths = [format!("{long}\x00b.ts"), format!("{long}\x01b.ts"), format!("{long}\x04b.ts"), format!("{long}/z.ts")];
+    for p in &paths {
+        c.put(p, &e, false).unwrap();
+        assert_eq!(c.get(p).unwrap(), Some(e.clone()), "{p:?}");
+    }
+    assert_eq!(c.all_keys().unwrap(), paths);
+    assert_eq!(c.keys_with_prefix("/c/").unwrap(), paths);
+    assert_eq!(c.count_generation("/c/", "g", &HashSet::new()).unwrap(), GenerationCount { done: 0, left: 4, failed: 0 });
+    assert_eq!(c.delete_prefix("/c/").unwrap(), 4);
+    assert_eq!(c.entry_count().unwrap(), 0);
+    // The refresh marker of a long root with a control character is found again.
+    let root = format!("/m/{}\x01", "a".repeat(70));
+    c.commit_doc_status_refresh(&root, &[]).unwrap();
+    assert!(c.has_doc_status_refresh(&root).unwrap());
+}
+
+/// Keys an older gmax wrote for long paths, unescaped as lmdb-js writes a
+/// long string: one holding a byte 1 reads as an array, one holding a byte
+/// 4 reads back without it.
+#[test]
+fn a_legacy_long_key_is_a_miss_and_goes_when_its_path_is_written_or_deleted() {
+    let c = open("legacy");
+    let long = format!("/l/{}", "a".repeat(70));
+    let e = MetaEntry::indexed("h", 1.5, 1.0, 1.0, true, None);
+    let one = format!("{long}\x01b.ts");
+    let four = format!("{long}\x04b.ts");
+    let after = format!("{long}/z.ts");
+    let value = encode_entry(&e).unwrap();
+    let legacy = |p: &str| {
+        let mut k = p.as_bytes().to_vec();
+        if p.encode_utf16().next().is_none_or(|u| u < 28) {
+            k.insert(0, 27);
+        }
+        k
+    };
+    c.env
+        .write(|t| {
+            for p in [&one, &four, &after] {
+                t.put(&legacy(p), &value)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    // The array key no longer stops the scan; the byte 4 one lists without it.
+    assert_eq!(c.keys_with_prefix("/l/").unwrap(), [format!("{long}b.ts"), after.clone()]);
+    assert_eq!(c.get(&one).unwrap(), None);
+    assert_eq!(c.get(&four).unwrap(), None);
+    assert_eq!(c.get(&after).unwrap(), Some(e.clone()));
+    c.put(&one, &e, false).unwrap();
+    c.delete(&four).unwrap();
+    assert_eq!(c.all_keys().unwrap(), [one.clone(), after.clone()]);
+    assert_eq!(c.entry_count().unwrap(), 2);
+    // A path holding a byte 4 before a byte 0 to 4 could be another path's
+    // new key, so its unescaped form is left alone.
+    let other = format!("{long}\x01c.ts");
+    let twin = format!("{long}\x04\x01c.ts");
+    c.put(&other, &e, false).unwrap();
+    c.delete(&twin).unwrap();
+    assert_eq!(c.get(&other).unwrap(), Some(e.clone()));
+}
+
+#[test]
 fn many_entries_grow_the_map() {
     let c = open("grow");
     let puts: Vec<_> = (0..20_000)

@@ -171,6 +171,28 @@ const SHUTDOWN_DRAIN_TIMEOUT_MS = Number(
   process.env.GMAX_SHUTDOWN_DRAIN_TIMEOUT_MS ?? 30_000,
 );
 
+/** Waits for `work` up to the shutdown drain limit; false when it did not settle. */
+async function settlesWithinDrainLimit(
+  work: Promise<unknown>,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), SHUTDOWN_DRAIN_TIMEOUT_MS);
+    timer.unref();
+  });
+  try {
+    return await Promise.race([
+      work.then(
+        () => true,
+        () => true,
+      ),
+      timeout,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const DEFAULT_IDLE_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 const IDLE_TIMEOUT_MS = (() => {
   const raw = process.env.GMAX_DAEMON_IDLE_TIMEOUT_MS;
@@ -3794,7 +3816,15 @@ export class Daemon {
     for (const root of this.processors.keys()) {
       unregisterWatcherByRoot(root);
     }
-    if (this.ownsControlState) unregisterDaemon();
+    if (this.ownsControlState) {
+      // lmdb commits the removals in a later batch; exiting first loses them.
+      mark("watcher store unregister");
+      if (!(await settlesWithinDrainLimit(unregisterDaemon()))) {
+        console.error(
+          `[daemon] watcher store removal did not commit within ${SHUTDOWN_DRAIN_TIMEOUT_MS / 1000}s — continuing shutdown`,
+        );
+      }
+    }
     this.processors.clear();
 
     // Close shared resources

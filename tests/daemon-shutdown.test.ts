@@ -14,11 +14,12 @@ vi.mock("../src/lib/utils/daemon-client", async (importOriginal) => ({
 
 vi.mock("../src/lib/utils/watcher-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/utils/watcher-store")>()),
-  unregisterDaemon: vi.fn(),
+  unregisterDaemon: vi.fn(async () => {}),
   unregisterWatcherByRoot: vi.fn(),
 }));
 
 import { Daemon } from "../src/lib/daemon/daemon";
+import { unregisterDaemon } from "../src/lib/utils/watcher-store";
 import { destroyWorkerPool } from "../src/lib/workers/pool";
 
 describe("Daemon coordinated shutdown", () => {
@@ -178,6 +179,79 @@ describe("Daemon shutdown never waits forever on a wedged operation", () => {
       expect(message).toMatch(/shutdown drain timed out/);
       expect(message).toContain("remove-project");
       expect(message).toContain("/tmp/wedged-root");
+    } finally {
+      errors.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Daemon shutdown commits its watcher store removal", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function ownedDaemon(events: string[]) {
+    const daemon: any = new Daemon();
+    daemon.ready = true;
+    daemon.ownsControlState = true;
+    daemon.server = { listening: false };
+    daemon.releaseLock = vi.fn(async () => {});
+    vi.spyOn(daemon.watcherManager, "quiesceAll").mockResolvedValue([]);
+    vi.spyOn(daemon.operations, "close").mockResolvedValue(undefined);
+    vi.spyOn(daemon.projectMutex, "close").mockResolvedValue(undefined);
+    daemon.mlxServerManager.stopMlxServer = vi.fn();
+    daemon.metaCache = { close: vi.fn(async () => events.push("meta")) };
+    daemon.vectorDb = {
+      abortLeaseWaits: vi.fn(),
+      close: vi.fn(async () => events.push("vector")),
+    };
+    return daemon;
+  }
+
+  it("waits for the __daemon__ removal to commit before it completes", async () => {
+    const events: string[] = [];
+    const daemon = ownedDaemon(events);
+    let commit!: () => void;
+    vi.mocked(unregisterDaemon).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          commit = () => {
+            events.push("unregistered");
+            resolve();
+          };
+        }),
+    );
+    let settled = false;
+    const done = daemon.shutdown().then(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(unregisterDaemon).toHaveBeenCalledOnce());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(settled).toBe(false);
+    commit();
+    await done;
+    expect(events.indexOf("unregistered")).toBeLessThan(events.indexOf("meta"));
+  });
+
+  it("gives up on a removal that never commits at the drain limit", async () => {
+    vi.useFakeTimers();
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const events: string[] = [];
+      const daemon = ownedDaemon(events);
+      vi.mocked(unregisterDaemon).mockImplementation(
+        () => new Promise<void>(() => {}),
+      );
+      let settled = false;
+      const done = daemon.shutdown().then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await done;
+      expect(events).toContain("meta");
+      const message = errors.mock.calls.map((c) => String(c[0])).join("\n");
+      expect(message).toMatch(/watcher store removal did not commit/);
     } finally {
       errors.mockRestore();
       vi.useRealTimers();

@@ -120,13 +120,13 @@ async function apply(lmdbPath: string, opsFile: string) {
 }
 
 async function live(lmdbPath: string, pathsFile: string, ready: string, go: string, out: string) {
-  const { MetaCache } = await import(`${src}/store/meta-cache`);
+  const { MetaCache, metaKey } = await import(`${src}/store/meta-cache`);
   const paths: string[] = JSON.parse(fs.readFileSync(pathsFile, "utf8"));
   const cache = new MetaCache(lmdbPath);
   const db = (cache as unknown as { db: { getBinary(k: string): Uint8Array | undefined } }).db;
   const read = () =>
     paths.map((p) => {
-      const rawValue = db.getBinary(p);
+      const rawValue = db.getBinary(metaKey(p));
       const entry = cache.get(p);
       return { path: p, raw: rawValue ? hex(rawValue) : null, entry: entry ? canonFields(entry) : null };
     });

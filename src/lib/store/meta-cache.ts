@@ -22,8 +22,46 @@ export type MetaEntry = {
 
 const docStatusRefreshKey = (root: string) => [
   "markdown-status-refresh-v1",
-  root,
+  metaKey(root),
 ];
+
+const isKeyControl = (unit: number) => unit <= 4;
+
+/**
+ * The lmdb key for a path. ordered-binary writes a string of 64 or more
+ * UTF-16 units as plain UTF-8, so a character 0 to 4 in it does not read
+ * back (1 to 3 read as an array, 4 is dropped). Each such character gets
+ * the 4 escape shorter keys get, so the stored bytes are the escaped form
+ * and `readKey` returns the path itself.
+ */
+export function metaKey(filePath: string): string {
+  if (filePath.length < 64) return filePath;
+  let out = "";
+  for (let i = 0; i < filePath.length; i++) {
+    const unit = filePath.charCodeAt(i);
+    out += isKeyControl(unit) ? `\x04${filePath[i]}` : filePath[i];
+  }
+  return out;
+}
+
+/**
+ * The key an older gmax wrote for a long path holding a character 0 to 4,
+ * which reads back as another key and is a miss now. Not returned when the
+ * path holds a 4 before a 0 to 4, since those bytes can be another path's
+ * escaped key.
+ */
+function legacyKey(filePath: string): string | undefined {
+  if (filePath.length < 64) return undefined;
+  let control = false;
+  for (let i = 0; i < filePath.length; i++) {
+    const unit = filePath.charCodeAt(i);
+    if (!isKeyControl(unit)) continue;
+    control = true;
+    if (unit === 4 && isKeyControl(filePath.charCodeAt(i + 1)))
+      return undefined;
+  }
+  return control ? filePath : undefined;
+}
 
 export class MetaCache {
   private db: RootDatabase<MetaEntry | true>;
@@ -70,7 +108,7 @@ export class MetaCache {
   }
 
   get(filePath: string): MetaEntry | undefined {
-    const value = this.db.get(filePath);
+    const value = this.db.get(metaKey(filePath));
     return value === true ? undefined : value;
   }
 
@@ -84,8 +122,10 @@ export class MetaCache {
 
   async getKeysWithPrefix(prefix: string): Promise<Set<string>> {
     const keys = new Set<string>();
-    for await (const key of this.db.getKeys({ start: prefix })) {
-      if (typeof key !== "string" || !key.startsWith(prefix)) break;
+    for await (const key of this.db.getKeys({ start: metaKey(prefix) })) {
+      // An older gmax's long key with a byte 1 to 3 reads as an array.
+      if (typeof key !== "string") continue;
+      if (!key.startsWith(prefix)) break;
       keys.add(key);
     }
     return keys;
@@ -105,7 +145,9 @@ export class MetaCache {
     let done = 0;
     let left = 0;
     let failedOld = 0;
-    for await (const { key, value } of this.db.getRange({ start: prefix })) {
+    for await (const { key, value } of this.db.getRange({
+      start: metaKey(prefix),
+    })) {
       if (typeof key !== "string") continue;
       if (!key.startsWith(prefix)) break;
       if (!value || value === true) continue;
@@ -125,9 +167,10 @@ export class MetaCache {
         : this.get(filePath)?.docStatusRefresh
       : undefined;
     this.db.put(
-      filePath,
+      metaKey(filePath),
       docStatusRefresh ? { ...entry, docStatusRefresh } : entry,
     );
+    this.removeLegacy(filePath);
   }
 
   hasDocStatusRefresh(root: string): boolean {
@@ -147,7 +190,10 @@ export class MetaCache {
           current?.hash === observedHash &&
           current.docStatusRefresh !== "indexed"
         ) {
-          this.db.putSync(file, { ...current, docStatusRefresh: "pending" });
+          this.db.putSync(metaKey(file), {
+            ...current,
+            docStatusRefresh: "pending",
+          });
         }
       }
       this.db.putSync(docStatusRefreshKey(root), true);
@@ -157,7 +203,13 @@ export class MetaCache {
 
   delete(filePath: string): void {
     this.assertWritable();
-    this.db.remove(filePath);
+    this.db.remove(metaKey(filePath));
+    this.removeLegacy(filePath);
+  }
+
+  private removeLegacy(filePath: string): void {
+    const legacy = legacyKey(filePath);
+    if (legacy !== undefined) this.db.remove(legacy);
   }
 
   /** Resolves once queued puts and deletes are committed. */

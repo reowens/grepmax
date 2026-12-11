@@ -203,7 +203,7 @@ impl MetaCache {
     }
 
     pub fn get(&self, file_path: &str) -> Result<Option<MetaEntry>> {
-        let key = codec::encode_key(file_path)?;
+        let key = codec::meta_key(file_path)?;
         self.env.read(|t| match t.get(&key)? {
             Some(stored) => entry_of(stored),
             None => Ok(None),
@@ -226,14 +226,15 @@ impl MetaCache {
     /// next batched transaction. Each put keeps a Markdown file's
     /// `docStatusRefresh` as `put` does: `"indexed"` when its rows were
     /// rewritten, otherwise the value already stored, read in the same
-    /// transaction.
+    /// transaction. Each put and delete also removes the key an older gmax
+    /// wrote for the path (`codec::legacy_meta_key`), as Node's does.
     pub fn write(&self, puts: &[(String, MetaEntry, bool)], deletes: &[String]) -> Result<()> {
         self.assert_writable()?;
         let mut prepared = Vec::with_capacity(puts.len());
         for (p, _, _) in puts {
-            prepared.push(codec::encode_key(p)?);
+            prepared.push(codec::meta_key(p)?);
         }
-        let delete_keys = deletes.iter().map(|p| codec::encode_key(p)).collect::<Result<Vec<_>>>()?;
+        let delete_keys = deletes.iter().map(|p| codec::meta_key(p)).collect::<Result<Vec<_>>>()?;
         self.env.write(|t| {
             for ((p, entry, rows_updated), key) in puts.iter().zip(&prepared) {
                 let refresh = if !crate::index::meta_port::is_markdown_file(p) {
@@ -251,34 +252,37 @@ impl MetaCache {
                     None => encode_entry(entry)?,
                 };
                 t.put(key, &value)?;
+                if let Some(legacy) = codec::legacy_meta_key(p) {
+                    t.del(&legacy)?;
+                }
             }
-            for key in &delete_keys {
+            for (p, key) in deletes.iter().zip(&delete_keys) {
                 t.del(key)?;
+                if let Some(legacy) = codec::legacy_meta_key(p) {
+                    t.del(&legacy)?;
+                }
             }
             Ok(())
         })
     }
 
     /// Deletes, in one transaction, each key `getKeysWithPrefix` lists, as
-    /// `remove.ts` and the daemon's project removal do: the listed string is
-    /// encoded again, so a long key Node reads back changed (a byte 4
-    /// dropped) is missed as Node misses it. Returns how many went.
+    /// `remove.ts` and the daemon's project removal do with `delete`: the
+    /// listed path's key, and the key an older gmax wrote for it. An older
+    /// long key that reads back as another path (a byte 4 dropped) is
+    /// missed, as Node misses it. Returns how many listed keys went.
     pub fn delete_prefix(&self, prefix: &str) -> Result<usize> {
         self.assert_writable()?;
-        let start = codec::encode_key(prefix)?;
+        let start = codec::meta_key(prefix)?;
         self.env.write(|t| {
-            let mut keys = Vec::new();
-            t.range(Some(&start), |k, _| match codec::decode_key(k) {
-                Key::Str(s) if s.starts_with(prefix) => {
-                    keys.push(s);
-                    Ok(true)
-                }
-                _ => Ok(false),
-            })?;
+            let keys = Self::prefix_keys(t, &start, prefix)?;
             let mut gone = 0;
             for s in &keys {
-                if t.del(&codec::encode_key(s)?)? {
+                if t.del(&codec::meta_key(s)?)? {
                     gone += 1;
+                }
+                if let Some(legacy) = codec::legacy_meta_key(s) {
+                    t.del(&legacy)?;
                 }
             }
             Ok(gone)
@@ -286,21 +290,25 @@ impl MetaCache {
     }
 
     /// `getKeysWithPrefix`: string keys from `prefix` on, in key order,
-    /// stopping at the first key that is not a string or does not start
-    /// with it.
+    /// stopping at the first string that does not start with it. Other keys
+    /// are passed over: an older gmax's long key holding a byte 1 to 3
+    /// reads as an array.
     pub fn keys_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
-        let start = codec::encode_key(prefix)?;
-        self.env.read(|t| {
-            let mut keys = Vec::new();
-            t.range(Some(&start), |k, _| match codec::decode_key(k) {
-                Key::Str(s) if s.starts_with(prefix) => {
-                    keys.push(s);
-                    Ok(true)
-                }
-                _ => Ok(false),
-            })?;
-            Ok(keys)
-        })
+        let start = codec::meta_key(prefix)?;
+        self.env.read(|t| Self::prefix_keys(t, &start, prefix))
+    }
+
+    fn prefix_keys(t: &env::Txn, start: &[u8], prefix: &str) -> Result<Vec<String>> {
+        let mut keys = Vec::new();
+        t.range(Some(start), |k, _| match codec::decode_key(k) {
+            Key::Str(s) if s.starts_with(prefix) => {
+                keys.push(s);
+                Ok(true)
+            }
+            Key::Str(_) => Ok(false),
+            _ => Ok(true),
+        })?;
+        Ok(keys)
     }
 
     /// `getAllKeys`: every string key, in key order.
@@ -333,7 +341,7 @@ impl MetaCache {
 
     /// `countGeneration(prefix, mark, failed)`.
     pub fn count_generation(&self, prefix: &str, mark: &str, failed: &HashSet<String>) -> Result<GenerationCount> {
-        let start = codec::encode_key(prefix)?;
+        let start = codec::meta_key(prefix)?;
         self.env.read(|t| {
             let mut count = GenerationCount::default();
             t.range(Some(&start), |k, v| {
@@ -357,7 +365,7 @@ impl MetaCache {
 
     /// `hasDocStatusRefresh(root)`: the marker key holds `true`.
     pub fn has_doc_status_refresh(&self, root: &str) -> Result<bool> {
-        let key = codec::encode_key_parts(&[DOC_STATUS_REFRESH_KEY, root])?;
+        let key = codec::meta_key_parts(&[DOC_STATUS_REFRESH_KEY, root])?;
         self.env.read(|t| Self::marker_set(t, &key))
     }
 
@@ -374,13 +382,13 @@ impl MetaCache {
     /// marker is set.
     pub fn commit_doc_status_refresh(&self, root: &str, files: &[(String, String)]) -> Result<()> {
         self.assert_writable()?;
-        let marker = codec::encode_key_parts(&[DOC_STATUS_REFRESH_KEY, root])?;
+        let marker = codec::meta_key_parts(&[DOC_STATUS_REFRESH_KEY, root])?;
         self.env.write(|t| {
             if Self::marker_set(t, &marker)? {
                 return Ok(());
             }
             for (file, observed_hash) in files {
-                let key = codec::encode_key(file)?;
+                let key = codec::meta_key(file)?;
                 let current = match t.get(&key)? {
                     Some(stored) => entry_of(stored)?,
                     None => None,
@@ -399,7 +407,7 @@ impl MetaCache {
 
     /// The stored bytes under a path's key, for byte comparisons.
     pub fn raw(&self, file_path: &str) -> Result<Option<Vec<u8>>> {
-        let key = codec::encode_key(file_path)?;
+        let key = codec::meta_key(file_path)?;
         self.env.read(|t| Ok(t.get(&key)?.map(<[u8]>::to_vec)))
     }
 

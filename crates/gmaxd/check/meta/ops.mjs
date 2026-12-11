@@ -102,12 +102,21 @@ ops.push({
   ],
   deletes: ["/check/sizes/f0.ts", "/check/batch/1.ts"],
 });
-// Prefix deletes over keys Node reads back as something else: the long key
-// with a byte 1 reads as an array, where getKeysWithPrefix stops; the long
-// key with a byte 4 reads back without it, so its delete misses.
+// Prefix deletes over long keys holding a byte 0 to 4, which MetaCache
+// escapes so they read back as written.
 ops.push({ op: "deletePrefix", prefix: "/check/keys/" });
 ops.push({ op: "put", path: "/check/k4/" + "z".repeat(70) + "\x04b.ts", entry: fresh(H(64, "4"), 1.5, 4, true, gen) });
 ops.push({ op: "put", path: "/check/k4/plain.ts", entry: fresh(H(64, "4"), 1.5, 4, true, gen) });
 ops.push({ op: "deletePrefix", prefix: "/check/k4/" });
+// Keys an older gmax wrote unescaped for long paths, when the starting
+// cache holds them: a put or delete of the path drops the old key, a
+// prefix delete passes over the one that reads as an array, and a path
+// with a 4 before a 0 to 4 leaves another path's key alone.
+const legacy = "/check/legacy/" + "l".repeat(70);
+ops.push({ op: "deletePrefix", prefix: "/check/legacy/" });
+ops.push({ op: "put", path: legacy + "\x01put.ts", entry: fresh(H(64, "5"), 1.5, 5, true, gen) });
+ops.push({ op: "delete", path: legacy + "\x04delete.ts" });
+ops.push({ op: "delete", path: legacy + "\x04\x01kept.ts" });
+ops.push({ op: "commitDocStatusRefresh", root: legacy + "\x02", files: [[legacy + "\x01put.ts", H(64, "5")]] });
 writeFileSync(out, ops.map((o) => JSON.stringify(o)).join("\n") + "\n");
 console.log(JSON.stringify({ ops: ops.length, stored: stored.length }));

@@ -122,7 +122,7 @@ fn dump(lmdb: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Every key decoded and written again as ordered-binary, every value decoded
+/// Every key decoded and written again as MetaCache keys it, every value decoded
 /// and packed again as msgpackr would; each must equal the stored bytes.
 fn reencode(lmdb: &Path, out: &Path) -> Result<()> {
     let cache = MetaCache::open(lmdb, true)?;
@@ -135,8 +135,8 @@ fn reencode(lmdb: &Path, out: &Path) -> Result<()> {
     cache.for_each_raw(|k, v| {
         entries += 1;
         let rekey = match codec::decode_key(k) {
-            Key::Str(s) => codec::encode_key(&s).ok(),
-            Key::Parts(p) => codec::encode_key_parts(&p.iter().map(String::as_str).collect::<Vec<_>>()).ok(),
+            Key::Str(s) => codec::meta_key(&s).ok(),
+            Key::Parts(p) => codec::meta_key_parts(&p.iter().map(String::as_str).collect::<Vec<_>>()).ok(),
             Key::Other(_) => None,
         };
         if rekey.as_deref() == Some(k) {

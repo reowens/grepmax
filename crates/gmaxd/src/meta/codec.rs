@@ -61,20 +61,67 @@ pub fn write_key_string(s: &str, out: &mut Vec<u8>) {
     }
 }
 
-/// The key bytes for a file path, refused as lmdb-js refuses one longer
-/// than `MAX_KEY_SIZE`. The empty path is the 27 prefix alone, as in Node.
+/// A MetaCache key string: `write_key_string` with each character 0..=4
+/// escaped at any length. ordered-binary writes 64 or more UTF-16 units
+/// unescaped, which reads back as another key, so Node's MetaCache escapes
+/// those itself (`metaKey` in meta-cache.ts) and stores the short form.
+pub fn write_meta_key_string(s: &str, out: &mut Vec<u8>) {
+    match s.encode_utf16().next() {
+        Some(c) if c >= 28 => {}
+        _ => out.push(27),
+    }
+    for b in s.bytes() {
+        if b <= 4 {
+            out.push(4);
+        }
+        out.push(b);
+    }
+}
+
+/// The key bytes lmdb-js writes for a string, refused as lmdb-js refuses one
+/// longer than `MAX_KEY_SIZE`. The empty string is the 27 prefix alone. The
+/// watcher store's keys; MetaCache's are `meta_key`.
 pub fn encode_key(path: &str) -> Result<Vec<u8>> {
     encode_key_parts(&[path])
 }
 
 /// An array key: each part written in turn, separated by a 0 byte.
 pub fn encode_key_parts(parts: &[&str]) -> Result<Vec<u8>> {
+    join_key_parts(parts, write_key_string)
+}
+
+/// The MetaCache key for a file path.
+pub fn meta_key(path: &str) -> Result<Vec<u8>> {
+    meta_key_parts(&[path])
+}
+
+/// A MetaCache array key, such as the refresh marker's.
+pub fn meta_key_parts(parts: &[&str]) -> Result<Vec<u8>> {
+    join_key_parts(parts, write_meta_key_string)
+}
+
+/// The key an older gmax wrote for a long path holding a character 0 to 4,
+/// which reads back as another key. `None` for any other path, and for one
+/// holding a 4 before a 0 to 4, whose bytes can be another path's
+/// `meta_key` (Node's `legacyKey`).
+pub fn legacy_meta_key(path: &str) -> Option<Vec<u8>> {
+    let b = path.as_bytes();
+    if path.encode_utf16().count() < 0x40 || !b.iter().any(|&c| c <= 4) {
+        return None;
+    }
+    if b.windows(2).any(|w| w[0] == 4 && w[1] <= 4) {
+        return None;
+    }
+    encode_key(path).ok()
+}
+
+fn join_key_parts(parts: &[&str], write: fn(&str, &mut Vec<u8>)) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     for (i, p) in parts.iter().enumerate() {
         if i > 0 {
             out.push(0);
         }
-        write_key_string(p, &mut out);
+        write(p, &mut out);
     }
     if out.is_empty() {
         bail!("Invalid key or zero length key is not allowed in LMDB");
@@ -530,12 +577,24 @@ mod tests {
         // lmdb-js stores the empty string as the 27 prefix alone.
         assert_eq!(encode_key("").unwrap(), b"\x1b");
         assert_eq!(decode_key(b"\x1b"), Key::Str(String::new()));
-        // At 64 units the key is unescaped: 1 to 3 make it an array, 4 is dropped.
+        // At 64 units lmdb-js writes the key unescaped: 1 to 3 read as an
+        // array, 4 is dropped. That is what an older MetaCache stored.
         let long = format!("/{}", "a".repeat(70));
         assert!(matches!(decode_key(&encode_key(&format!("{long}\x01b")).unwrap()), Key::Other(_)));
         assert_eq!(decode_key(&encode_key(&format!("{long}\x04b")).unwrap()), Key::Str(format!("{long}b")));
         assert_eq!(decode_key(&encode_key(&format!("{long}\x00b")).unwrap()), Key::Parts(vec![long.clone(), "b".into()]));
         assert_eq!(decode_key(&encode_key("/x/\x01b").unwrap()), Key::Str("/x/\x01b".into()));
+        // MetaCache keys escape at any length, so every path reads back.
+        for p in [format!("{long}\x01b"), format!("{long}\x04b"), format!("{long}\x00b"), format!("\x01{long}"), long.clone()] {
+            assert_eq!(decode_key(&meta_key(&p).unwrap()), Key::Str(p.clone()), "{p:?}");
+            assert_eq!(meta_key(&p[..10]).unwrap(), encode_key(&p[..10]).unwrap());
+        }
+        assert_eq!(meta_key(&long).unwrap(), encode_key(&long).unwrap());
+        assert_eq!(meta_key(&format!("\x01{long}")).unwrap()[..3], [27, 4, 1]);
+        assert_eq!(legacy_meta_key(&format!("{long}\x01b")), Some(encode_key(&format!("{long}\x01b")).unwrap()));
+        assert_eq!(legacy_meta_key(&format!("{long}\x04\x01b")), None);
+        assert_eq!(legacy_meta_key(&long), None);
+        assert_eq!(legacy_meta_key("/x/\x01b"), None);
         assert!(encode_key(&"a".repeat(MAX_KEY_SIZE + 1)).is_err());
         assert_eq!(decode_key(b"/a/b.ts"), Key::Str("/a/b.ts".into()));
         assert_eq!(decode_key(b"marker-v1\0/repo"), Key::Parts(vec!["marker-v1".into(), "/repo".into()]));

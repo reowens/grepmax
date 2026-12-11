@@ -185,9 +185,10 @@ export function registerDaemon(pid: number): void {
   });
 }
 
-export function unregisterDaemon(): void {
+/** Resolves once the removal is committed; a process exiting before then loses it. */
+export async function unregisterDaemon(): Promise<void> {
   try {
-    getDb().remove(DAEMON_KEY);
+    await getDb().remove(DAEMON_KEY);
   } catch {}
 }
 

@@ -14,7 +14,7 @@ const h = vi.hoisted(() => ({
   markerError: null as string | null,
   draining: false,
   drainWait: vi.fn(async () => false),
-  unregisterDaemon: vi.fn(),
+  unregisterDaemon: vi.fn(async () => {}),
   writeDrain: vi.fn(),
   clearDrain: vi.fn(),
   socketArrival: null as (() => void) | null,
