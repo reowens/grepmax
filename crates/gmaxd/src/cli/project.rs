@@ -184,9 +184,40 @@ fn strip_daemon_prefix(message: &str) -> &str {
     message
 }
 
+/// Node's LanceDB starts `env_logger` from `LANCEDB_LOG`, warn by default, so
+/// what Lance warns about in-process reaches stderr in its default format.
+struct LanceLog;
+
+impl log::Log for LanceLog {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Warn
+    }
+
+    fn log(&self, r: &log::Record) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let ts = chrono::DateTime::from_timestamp(secs, 0).map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default();
+        crate::cli::out::stderr(&format!("[{ts} {:<5} {}] {}\n", r.level(), r.module_path().unwrap_or(r.target()), r.args()));
+    }
+
+    fn flush(&self) {}
+}
+
+fn install_lance_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if log::set_logger(&LanceLog).is_ok() {
+            log::set_max_level(log::LevelFilter::Warn);
+        }
+    });
+}
+
 /// `withLocalStore(lancedbDir, fn)`: a shared lease and the store opened
 /// in-process, released after `f`.
 pub fn with_local_store<T>(lancedb_dir: &str, f: impl AsyncFnOnce(&crate::store::Store) -> anyhow::Result<T>) -> Result<T, Failure> {
+    install_lance_log();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(anyhow::Error::from)?;
     let mut lease = StoreLease::acquire_shared(Options::new(lancedb_dir).role("gmax"))?;
     let result = rt.block_on(async {

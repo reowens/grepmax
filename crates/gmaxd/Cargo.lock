@@ -2093,6 +2093,7 @@ dependencies = [
  "lancedb",
  "libc",
  "lmdb-js-sys",
+ "log",
  "lz4_flex",
  "notify",
  "ort",

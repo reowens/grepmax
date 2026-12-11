@@ -2,9 +2,7 @@
 //! path, by symbol or by a search query. Rust answers what needs no embedder
 //! in this process; `--sync`, a first run that `ensureSetup` would download
 //! for, and query mode with no daemon to search run Node's CLI with the
-//! original arguments, decided before anything is printed. So does symbol
-//! mode with no daemon: Node's local full-text search logs LanceDB's
-//! `_score` deprecation warning to stderr, and this binary has no logger.
+//! original arguments, decided before anything is printed.
 
 use crate::cli::hand_off;
 use super::common::*;
@@ -234,8 +232,7 @@ struct Lookup {
 }
 
 /// `lookupSkeleton(projectRoot, lancedbDir, {path, symbol})`: `rows.skeleton`.
-/// `None` for a symbol lookup no daemon answers; the command goes to Node.
-fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Result<Option<Lookup>, Failure> {
+fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Result<Lookup, Failure> {
     let mut payload = Map::new();
     payload.insert("projectRoot".into(), json!(root));
     if let Some(p) = path {
@@ -252,26 +249,18 @@ fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Resu
         let text = |k: &str| resp.get(k).filter(|v| !v.is_null()).map(|v| s(Some(v)));
         Ok(Lookup { path: text("path"), skeleton: text("skeleton") })
     }
-    let mut needs_node = false;
-    let found = with_store_read(
+    with_store_read(
         "skeleton",
         StoreRead {
             daemon: &mut || ipc::send(&cmd, Some(30_000)),
-            in_process: &mut || {
-                if symbol.is_some() {
-                    needs_node = true;
-                    return Ok(Lookup { path: None, skeleton: None });
-                }
-                verb_in_process(root, "rows.skeleton", &payload).and_then(lookup_of)
-            },
+            in_process: &mut || verb_in_process(root, "rows.skeleton", &payload).and_then(lookup_of),
             render: &mut |resp| lookup_of(resp),
             fallback_on_oversize: false,
             extra_fallback: None,
             daemon_error_message: None,
             skip_daemon: false,
         },
-    )?;
-    Ok(if needs_node { None } else { Some(found) })
+    )
 }
 
 /// `searchFiles(projectRoot, lancedbDir, query, limit)` on the daemon.
@@ -350,7 +339,7 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
             crate::cli::out::error(&format!("File not found: {file}"));
             return Ok(1);
         }
-        if let Some(cached) = lookup_skeleton(root, Some(&file), None)?.and_then(|l| l.skeleton).filter(|s| !s.is_empty()) {
+        if let Some(cached) = lookup_skeleton(root, Some(&file), None)?.skeleton.filter(|s| !s.is_empty()) {
             output_result(&cached_result(cached), json_out, agent);
             return Ok(0);
         }
@@ -360,7 +349,7 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
     }
 
     if is_symbol_like(&target) {
-        let Some(found) = lookup_skeleton(root, None, Some(&target))? else { return Ok(hand_off()) };
+        let found = lookup_skeleton(root, None, Some(&target))?;
         let Some(found_path) = found.path.filter(|p| !p.is_empty()) else {
             crate::cli::out::error(&format!("Symbol not found in index: {target}"));
             crate::cli::out::error("Try running 'gmax index' first or use a search query.");
@@ -413,7 +402,7 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
             results.push((file, SkelResult { success: false, skeleton, tokens: 0, error: Some("File not found".into()) }));
             continue;
         }
-        if let Some(cached) = lookup_skeleton(root, Some(&abs), None)?.and_then(|l| l.skeleton).filter(|s| !s.is_empty()) {
+        if let Some(cached) = lookup_skeleton(root, Some(&abs), None)?.skeleton.filter(|s| !s.is_empty()) {
             results.push((file, cached_result(cached)));
             continue;
         }

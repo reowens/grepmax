@@ -28,6 +28,9 @@ lance-io = { version = "=15.0.0", default-features = false }
 # Store maintenance (src/maint): the inverted index parameters and index files.
 lance-index = { version = "=15.0.0", default-features = false }
 libc = "0.2"
+# Already in the lock through lance: what Lance warns about while the CLI
+# reads a store in-process goes to stderr, as Node's LanceDB logger prints it.
+log = "0.4"
 # R6-2d2b MetaCache: the LMDB C library lmdb-js 3.5.12 vendors (lmdb-js/ explains
 # why), and LZ4 to read a value lmdb-js compressed (already in the lock through lance).
 lmdb-js-sys = { path = "lmdb-js" }
