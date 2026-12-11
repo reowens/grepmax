@@ -507,6 +507,19 @@ command, option or help text changes) and prints Node's help and errors.
   `onnxruntime-node`), printing Node's `[pool]` lines; another tier, `embedMode`, or missing
   models hand off.
 - **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
+- **Name filters** (`search --name`, MCP `name_pattern`) read the pattern as Node's
+  `new RegExp(source, "i")` does (`cli/js_regex.rs`: no `u` flag, so Annex B grammar, UTF-16 code
+  units and JavaScript's case folding); where JavaScript throws, the filter is skipped, as Node
+  skips it, and a pattern fancy-regex cannot express hands off (CLI) or answers not ported (MCP).
+- **`gmax serve`** stops after 30 idle minutes unless `--no-idle-timeout`
+  (`GMAX_SERVE_IDLE_TIMEOUT_MS` sets it for tests); its `--background` child gets
+  `GMAX_SERVE_CHILD=1` and never backgrounds again, however `-b` was written (`-bp 5000`).
+- **Switching a host to the Rust client:** link `gmax` on PATH to the binary (it is the CLI when
+  called as `gmax`); the Claude Code plugin's MCP entry runs `gmax mcp` from PATH, so it follows.
+  The plugin's hooks run `node hooks/<name>.js` from its `hooks.json`; pointing each at
+  `<binary> hook <name>` moves them, as a local edit that a plugin update replaces. Roll back by
+  pointing the link at `dist/bin.js` and restoring `hooks.json`. The daemon moves separately,
+  through `config.json` `gmaxd`.
 - **Starting the daemon from `search`:** with no daemon and autostart on, `search` starts the
   watcher itself (`cli::admin::add::launch_watcher`) and answers in Rust.
 - **MCP** (`cli/mcp/`) answers `gmax mcp` and `gmax mcp --existing-index-only` (`documents.rs`)
@@ -533,6 +546,11 @@ the Rust binary on a scratch home and compares them byte for byte:
 | `check/cli/admin/differ.mjs --rust <gmaxd> --out <dir>` | admin commands: output and every file left in the tree; keep `<dir>` short, as the daemon's socket path has a length limit |
 | `check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir>` | fixed JSON-RPC sessions, every stdout line, and in the `[fake]` sessions each step's query log lines and fake-daemon commands; its `--live` mode takes a watch lease under the real home |
 | `check/cli/serve/serve.mjs --rust <gmaxd> --out <dir>` | `gmax serve`, `serve status` and `serve stop` in the phases cli, down, fake and real: output, exit, every raw HTTP response (only `Date` masked), servers.json, the background log, a shutdown-time bucket and the fake daemon's lines; `<dir>` under /tmp and at most 40 characters |
+
+`check/watch/watchers.mjs --rust-test <gmaxd test binary> --out <dir>` writes the watcher store
+with each side and reads it with the other, legacy keys included. `serve.mjs`'s background cases
+recreate an endless respawn against a build from before the `GMAX_SERVE_CHILD` marker; run them
+only against a binary and `dist` built from the same tree.
 
 All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
 from run to run (pids, timings, timestamps, disk-free figures), plus, in `replay.mjs`, the
