@@ -146,7 +146,7 @@ fn create_missing_table(lancedb_dir: &str, lookups: usize) {
 }
 
 /// `readReport(projectRoot)`: `None` when the file cannot be read or parsed.
-fn read_report(root: &str) -> Option<Value> {
+pub(crate) fn read_report(root: &str) -> Option<Value> {
     let bytes = std::fs::read(report::report_path(&global_root(), root)).ok()?;
     js_parse(&String::from_utf8_lossy(&bytes))
 }
@@ -167,7 +167,7 @@ fn report_cmd(inv: &Invocation) -> i32 {
 
 /// The report command's output: `Err` is the TypeError Node throws on a
 /// report of the wrong shape.
-fn report_text(report: Option<Value>, as_json: bool) -> Result<String, String> {
+pub(crate) fn report_text(report: Option<Value>, as_json: bool) -> Result<String, String> {
     let report = match report {
         Some(r) if js::truthy(Some(&r)) => r,
         _ => return Ok("No review findings yet.".into()),

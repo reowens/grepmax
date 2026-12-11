@@ -14,6 +14,8 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
+import { createHash } from "node:crypto";
+import { STUB_MODEL, startLlmStub } from "./llm-stub.mjs";
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => {
@@ -527,7 +529,8 @@ if (!LIVE) {
 // order (the watch lease is sent from the background). `together` writes its
 // messages in one chunk, so a cancel lands before its call's handler starts.
 const FAKE_DAEMON_LOG = path.join(OUT, "fake-daemon.log");
-const sideLogs = (s) => (s.fake ? [path.join(fakeHome, "logs", "queries.jsonl"), FAKE_DAEMON_LOG] : []);
+const LLM_STUB_LOG = path.join(OUT, "llm-stub.log");
+const sideLogs = (s) => (s.fake ? [path.join(fakeHome, "logs", "queries.jsonl"), FAKE_DAEMON_LOG, ...(s.fake === "llm" ? [LLM_STUB_LOG] : [])] : []);
 const LOG_MASK = [[/"ts":"[^"]*"/g, '"ts":"<ts>"'], [/"pid":\d+/g, '"pid":<n>'], [/mcp:\d+/g, "mcp:<n>"]];
 function logReader(files) {
   const size = (f) => (fs.existsSync(f) ? fs.statSync(f).size : 0);
@@ -683,6 +686,7 @@ function startFakeDaemon(mode) {
         } catch {}
         if (msg.cmd === "ping") s.write(`${JSON.stringify(mode === "bridge" ? BRIDGE_PING : { ok: true, ready: true, capabilities: { watchLeases: true } })}\n`);
         else if (msg.cmd === "watch") s.write(`${JSON.stringify({ ok: true })}\n`);
+        else if (msg.cmd === "llm-start" && mode === "llm") s.write(`${JSON.stringify({ ok: true, running: false, pid: null })}\n`);
         else setTimeout(() => !s.destroyed && s.write(`${JSON.stringify({ ok: false, error: "daemon not ready" })}\n`), FAKE_HOLD_MS);
       }
     });
@@ -761,6 +765,77 @@ if (!LIVE) {
     env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome }, steps,
   })));
   sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine);
+}
+// The review tools: investigate, review_commit, review_report and
+// review_risk. The model is llm-stub.mjs (nothing runs a model; the binary
+// and model named are paths that do not exist): with no daemon and with the
+// real one (the LLM off) the model tools refuse, and with the fake daemon
+// answering llm-start the stub's scripted turns are compared as the
+// requests each side sent it. Each side starts from the same review report.
+const llmStub = LIVE ? null : await startLlmStub({ log: LLM_STUB_LOG });
+if (llmStub) Object.assign(env, { GMAX_LLM_PORT: String(llmStub.port), GMAX_LLM_MODEL: `/nonexistent/${STUB_MODEL}`, GMAX_LLM_BINARY: "/nonexistent/llama-server" });
+const reportFile = (home) => path.join(home, "cache", `review-${createHash("sha256").update(path.join(FIXTURE, "repo")).digest("hex").slice(0, 16)}.json`);
+const finding = (severity, message, evidence, suggestion) => ({ file: "src/math.ts", line: 2, severity, category: "logic_error", symbol: "add", message, evidence, suggestion });
+const REPORT = {
+  session_start: "2020-01-01T00:00:00.000Z",
+  reviews: [
+    { commit: "abc1234", message: "Add math", timestamp: "2020-01-01T00:00:01.000Z", duration_seconds: 3, findings: [finding("error", "add ignores b", ["return a;"], "Return a + b"), finding("warning", "No type check", [], "")], summary: "2 findings", clean: false },
+    { commit: "def5678", message: "Tidy | up", timestamp: "2020-01-01T00:00:02.000Z", duration_seconds: 0, findings: [], summary: "", clean: true },
+  ],
+  summary: { commits_reviewed: 2, total_findings: 2, errors: 1, warnings: 1 },
+};
+const setReport = (home, report) => ({
+  act: () => {
+    fs.rmSync(reportFile(home), { force: true });
+    if (report !== undefined) fs.mkdirSync(path.dirname(reportFile(home)), { recursive: true }), fs.writeFileSync(reportFile(home), typeof report === "string" ? report : JSON.stringify(report, null, 2));
+  },
+  wait: 0,
+});
+const stubMode = (review) => ({ act: () => (llmStub.review = review), wait: 0 });
+const refusals = (home) => [
+  init(), { notify: "notifications/initialized" }, setReport(home),
+  call("review_report", {}), call("investigate", { question: "where is the total computed" }), call("investigate", {}),
+  call("investigate", { question: "" }), call("review_commit", {}), call("review_commit", { commit: "HEAD~1" }),
+  call("review_risk", {}), call("review_risk", { commit: "HEAD~1" }), call("review_risk", { commit: "nosuchref" }),
+  call("review_risk", {}, progress), call("review_report", {}, progress), call("investigate", { question: "x" }, progress),
+  setReport(home, REPORT), call("review_report", {}), call("review_report", { json: true }), call("review_report", { json: 1, root: "repo" }),
+  setReport(home, { reviews: [] }), call("review_report", {}), setReport(home, { reviews: [{}] }), call("review_report", {}),
+  setReport(home, "not json"), call("review_report", {}), setReport(home, { summary: {} }), call("review_report", {}),
+  call("review_report", { root: "scratch" }), call("review_risk", { root: "nosuch" }),
+];
+const fakeLlm = [
+  init(), { notify: "notifications/initialized" }, setReport(fakeHome), stubMode("findings"),
+  call("investigate", { question: "where is the total computed" }, progress), call("investigate", { question: "leak the markup" }),
+  call("investigate", { question: "empty choices" }), call("investigate", { question: "blank answer" }),
+  call("investigate", { question: "loop on search", max_rounds: 5 }), call("investigate", { question: "loop again", max_rounds: 1.5 }),
+  call("investigate", { question: "fail please" }), call("review_commit", {}, progress), call("review_commit", { commit: "HEAD" }),
+  call("review_commit", { commit: "HEAD~1" }), call("review_commit", { commit: "nosuchref" }), call("review_report", {}),
+  stubMode("clean"), call("review_commit", {}), stubMode("prose"), call("review_commit", {}), stubMode("fail"), call("review_commit", {}),
+  stubMode("findings"), call("review_risk", {}, progress), call("review_risk", { commit: "HEAD~1" }),
+  held(call("review_commit", {}, progress)), { cancel: "t", params: { reason: "stopped" } }, sentinel, { wait: 4000 }, sentinel,
+  held(call("investigate", { question: "hold on" }, progress)), { cancel: "t" }, sentinel, { wait: 4000 }, sentinel, call("review_report", {}),
+];
+const fakeLlm26 = [
+  discover, setReport(fakeHome, REPORT), call26("review_report", {}), call26("review_risk", {}, { progressToken: "p" }),
+  call26("investigate", { question: "where is the total computed" }), stubMode("clean"), call26("review_commit", {}),
+];
+if (!LIVE) {
+  const label = (state, where, what) => `[${state}] (${where}) profile=full review tools${what}`;
+  const mine = edges.flatMap(([state, extra]) => [repo, neutral].map((cwd) => ({
+    label: label(state, cwd === repo ? "repo" : "neutral", ""), state, cwd,
+    env: { ...extra, GMAX_MCP_TOOL_PROFILE: "full", ...gitEnv }, steps: refusals(data),
+  })));
+  // No GMAX_NO_AUTOSTART here, so the host is not quarantined and both sides
+  // embed `search` in-process (the fake daemon answers ping, so none starts).
+  const fakeEnv = { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, ...gitEnv };
+  mine.push(
+    { label: label("fake", "repo", " model"), state: "down", cwd: repo, fake: "llm", env: fakeEnv, steps: fakeLlm },
+    { label: label("fake", "repo", " model modern"), state: "down", cwd: repo, fake: "llm", env: fakeEnv, steps: fakeLlm26 },
+    { label: "[down] (repo) profile=core review tools", state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "core" },
+      steps: [init(), call("review_report", {}), call("investigate", { question: "x" }), call("review_risk", {})] },
+  );
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
 }
 // --only <text>: replay just the sessions whose label contains it.
 if (args.only) sessions.splice(0, sessions.length, ...sessions.filter((s) => s.label.includes(String(args.only))));
@@ -894,6 +969,7 @@ try {
     }
   }
 } finally {
+  await llmStub?.close();
   if (daemon) {
     const exited = new Promise((r) => daemon.once("exit", r));
     daemon.kill("SIGTERM");

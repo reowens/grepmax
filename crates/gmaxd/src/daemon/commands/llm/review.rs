@@ -264,29 +264,34 @@ pub async fn chat(config: &LlmConfig, system: &str, user: &str) -> Result<String
     body.insert("messages".into(), json!([{"role": "system", "content": system}, {"role": "user", "content": user}]));
     body.insert("max_tokens".into(), js::json_number(config.max_tokens));
     body.insert("temperature".into(), json!(0));
-    let payload = serde_json::to_vec(&Value::Object(body))?;
-    let headers = [
-        ("Accept", "application/json"),
-        ("Content-Type", "application/json"),
-        ("Authorization", "Bearer local"),
-    ];
+    let v = api(config, "POST", "/v1/chat/completions", Some(&Value::Object(body))).await?;
+    let content = v.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")).and_then(|m| m.get("content"));
+    match content {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err(anyhow!("text.replace is not a function")),
+    }
+}
+
+/// One `openai` client call to the local server (`client.models.list()`,
+/// `client.chat.completions.create(body)`): `body` sent as JSON, retried as
+/// the client retries, the parsed answer of a 2xx.
+pub async fn api(config: &LlmConfig, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+    let payload = body.map(serde_json::to_vec).transpose()?;
+    let mut headers = vec![("Accept", "application/json")];
+    if payload.is_some() {
+        headers.push(("Content-Type", "application/json"));
+    }
+    headers.push(("Authorization", "Bearer local"));
     let mut retries_left = MAX_RETRIES;
     loop {
-        let res = http::request(&config.address(), "POST", "/v1/chat/completions", &headers, Some(&payload), CHAT_TIMEOUT).await;
+        let res = http::request(&config.address(), method, path, &headers, payload.as_deref(), CHAT_TIMEOUT).await;
         let (retry, err, after) = match res {
             Err(e) => {
                 let msg = if e.to_string() == "Request timed out." { e.to_string() } else { "Connection error.".to_string() };
                 (true, anyhow!(msg), None)
             }
-            Ok(r) if (200..300).contains(&r.status) => {
-                let v: Value = serde_json::from_slice(&r.body)?;
-                let content = v.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")).and_then(|m| m.get("content"));
-                return match content {
-                    None | Some(Value::Null) => Ok(String::new()),
-                    Some(Value::String(s)) => Ok(s.clone()),
-                    Some(_) => Err(anyhow!("text.replace is not a function")),
-                };
-            }
+            Ok(r) if (200..300).contains(&r.status) => return Ok(serde_json::from_slice(&r.body)?),
             Ok(r) => {
                 let should = match r.header("x-should-retry") {
                     Some("true") => true,

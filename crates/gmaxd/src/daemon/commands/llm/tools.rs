@@ -1,6 +1,7 @@
 //! The `peek`, `impact` and `related` tools of `src/lib/llm/tools.ts`, the 3
 //! a review gathers context with. `search` and `trace` serve only
-//! `investigate`, which runs in the CLI and MCP processes, not the daemon.
+//! `investigate`, which runs in the CLI and MCP processes, not the daemon
+//! (`cli::mcp::investigate`).
 
 use super::js;
 use crate::store::Store;
@@ -13,12 +14,12 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 /// `rel(absPath, root)`.
-fn rel(abs: &str, root: &str) -> String {
+pub fn rel(abs: &str, root: &str) -> String {
     if abs.starts_with(root) { abs.get(root.len() + 1..).unwrap_or("").to_string() } else { abs.to_string() }
 }
 
 /// `Math.min(Math.max(Number(d) || 1, 1), 3)`.
-fn clamp_depth(d: Option<&Value>) -> i64 {
+pub fn clamp_depth(d: Option<&Value>) -> i64 {
     let n = js::number(d);
     let n = if n == 0.0 || n.is_nan() { 1.0 } else { n };
     n.clamp(1.0, 3.0) as i64

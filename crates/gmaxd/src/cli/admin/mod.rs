@@ -18,7 +18,7 @@ mod install_opencode;
 mod install_plugin;
 mod install_util;
 mod investigate;
-mod jsobj;
+pub(crate) mod jsobj;
 mod llm;
 // Shared by the admin commands; add, index and watch use what remove does not.
 #[allow(dead_code)]
@@ -26,7 +26,7 @@ mod procs;
 mod recover;
 mod remove;
 mod repair;
-mod review;
+pub(crate) mod review;
 mod setup;
 mod setup_clack;
 mod summarize;

@@ -1,11 +1,12 @@
-//! The ported index-reading tools behind `tool()`'s wrapper in
-//! `src/commands/mcp.ts`, and `list_projects` (`handleListProjects`).
+//! The ported tools behind `tool()`'s wrapper in `src/commands/mcp.ts`,
+//! and `list_projects` (`handleListProjects`).
 
 use super::exec::{self, Exec, Project, StoreCtx, resolve_mcp_project};
 use super::{audit, graph, impact, peek, reads, symbols, trace};
 use super::{context, summary};
 use super::files;
 use super::history;
+use super::{investigate, review};
 use super::status;
 use crate::cli::home::global_root;
 use crate::cli::store_access::{Failure, js_string};
@@ -36,6 +37,10 @@ pub const PORTED: &[&str] = &[
     "recent_changes",
     "diff_changes",
     "index_status",
+    "investigate",
+    "review_commit",
+    "review_report",
+    "review_risk",
 ];
 
 /// `ok(text, structuredContent)`.
@@ -137,6 +142,10 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
         "recent_changes" => history::recent_changes(exec, &ctx, &args),
         "diff_changes" => history::diff_changes(exec, &ctx, &args),
         "index_status" => status::index_status(exec, &ctx, &args),
+        "investigate" => investigate::investigate(exec, &ctx, &args),
+        "review_commit" => review::review_commit(exec, &ctx, &args),
+        "review_report" => review::review_report(&ctx, &args),
+        "review_risk" => review::review_risk(exec, &ctx, &args),
         other => unreachable!("{other} is not a ported tool"),
     };
     if let Err(e) = exec.check() {

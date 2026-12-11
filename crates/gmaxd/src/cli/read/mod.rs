@@ -15,7 +15,7 @@ mod skeleton;
 mod symbols;
 pub(crate) mod peek;
 mod search;
-mod search_format;
+pub(crate) mod search_format;
 pub(crate) mod search_libs;
 mod search_render;
 pub(crate) mod impact;

@@ -5,10 +5,12 @@
 //!
 //! Partial: both protocol eras (2025 and 2026-07-28, `rpc.rs`), `tools/list`
 //! for both profiles, tool input validation, cancellation, `repo_status`,
-//! the tools in `tools::PORTED` and the document-search bridge
-//! (`documents.rs`) run here; every other tool answers an explicit
-//! not-ported error. So `COMMANDS` does not list `mcp`: `GMAX_RUST_MCP=1`
-//! selects this server for testing.
+//! the tools in `tools::PORTED` (the model tools `investigate` and
+//! `review_commit` among them, calling the local LLM server from this
+//! process as Node's do) and the document-search bridge (`documents.rs`)
+//! run here; every other tool answers an explicit not-ported error. So
+//! `COMMANDS` does not list `mcp`: `GMAX_RUST_MCP=1` selects this server
+//! for testing.
 
 mod audit;
 mod context;
@@ -20,9 +22,11 @@ mod history;
 mod status;
 mod graph;
 mod impact;
+mod investigate;
 mod message;
 mod peek;
 mod reads;
+mod review;
 mod rpc;
 mod schema;
 mod summary;

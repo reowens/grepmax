@@ -335,6 +335,25 @@ pub fn send_mcp_command(exec: &Exec, cmd: &Value, timeout_ms: u64) -> Value {
     send(cmd, Some(timeout_ms))
 }
 
+/// `work` until it ends or this call is cancelled, whichever comes first:
+/// the model tools hand `mcpSignal()` to the `openai` client, whose abort
+/// drops the request in flight. `Err` carries the cancel's reason.
+pub async fn cancellable<F: std::future::Future>(exec: &Exec, work: F) -> Result<F::Output, Failure> {
+    let cancelled = async {
+        loop {
+            if let Err(reason) = exec.check() {
+                return reason;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        reason = cancelled => Err(Failure::Error(reason)),
+        out = work => Ok(out),
+    }
+}
+
 /// `searchStore`'s `inProcess` branch up to the embedder: the `Searcher`
 /// embeds in a worker, which a quarantined host refuses before anything
 /// loads, the refusal logged by each call's pool. `None` when nothing
