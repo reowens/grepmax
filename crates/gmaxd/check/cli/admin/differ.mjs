@@ -134,6 +134,7 @@ const NORMALIZE = [
   [/\.\d+\.tmp\b/g, ".<pid>.tmp"],
   [/\(PID: \d+/g, "(PID: <pid>"],
   [/PID:\d+/g, "PID:<pid>"],
+  [/"timingsMs":\{[^}]*\}/g, '"timingsMs":<ms>'],
   // blocked-add.log records the process's own command line: node and
   // dist/bin.js for Node, the gmax binary for Rust.
   [/"argv":\[[^\]]*\]/g, '"argv":<argv>'],

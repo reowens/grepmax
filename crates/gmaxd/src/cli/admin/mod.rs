@@ -3,9 +3,11 @@
 //! here; any other runs Node's CLI.
 
 mod add;
+mod compact;
 mod config;
 mod decline;
 mod doctor;
+mod fts_refresh;
 mod globalcfg;
 mod index;
 mod index_local;
@@ -15,11 +17,14 @@ mod install_droid;
 mod install_opencode;
 mod install_plugin;
 mod install_util;
+mod investigate;
 mod jsobj;
 // Shared by the admin commands; add, index and watch use what remove does not.
 #[allow(dead_code)]
 mod procs;
+mod recover;
 mod remove;
+mod summarize;
 mod watch;
 mod torn_store;
 
@@ -27,18 +32,23 @@ use super::parse::Invocation;
 use crate::cli::store_access::js_string;
 use serde_json::Value;
 
-pub const COMMANDS: &[&str] = &["add", "config", "decline", "doctor", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "plugin", "remove", "uninstall-droid", "uninstall-opencode", "watch"];
+pub const COMMANDS: &[&str] = &["add", "compact", "config", "decline", "doctor", "fts-refresh", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "investigate", "plugin", "recover", "remove", "summarize", "uninstall-droid", "uninstall-opencode", "watch"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
         // `plugin add` and `plugin remove` share leaf names with top-level commands.
         _ if inv.path.first() == Some(&"plugin") => install_plugin::run(inv),
         "add" => add::run(inv),
+        "compact" => compact::run(inv),
         "config" => config::run(inv),
         "decline" => decline::run(inv),
         "doctor" => doctor::run(inv),
+        "fts-refresh" => fts_refresh::run(inv),
         "index" => index::run(inv),
+        "investigate" => investigate::run(inv),
+        "recover" => recover::run(inv),
         "remove" => remove::run(inv),
+        "summarize" => summarize::run(inv),
         "watch" => watch::run(inv),
         "install-claude-code" => install_claude::run(),
         "install-codex" => install_codex::run(),

@@ -2,6 +2,7 @@
 // scratch tree), a cwd relative to the tree (default `neutral`), a setup
 // that seeds the tree, env overrides (undefined removes a variable), and the
 // Node hand-offs the Rust side is expected to make.
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -508,6 +509,103 @@ function tornStoreCases(ctx) {
   return out;
 }
 
+// compact, fts-refresh, recover, summarize and investigate (R6-4d). The store
+// copies sit under a `lancedb` directory, which the snapshot skips, so their
+// receipts and data are not compared; refusals leave them untouched.
+function storeMaintenanceCases(ctx) {
+  const store = (home = ctx.data) => () => {
+    for (const d of ["lancedb", "cache"]) fs.cpSync(path.join(ctx.FIXTURE, "data", d), path.join(home, d), { recursive: true });
+    if (home === ctx.data) fs.copyFileSync(path.join(ctx.FIXTURE, "data", "projects.json"), path.join(ctx.data, "projects.json"));
+  };
+  const both = (...fns) => () => fns.forEach((f) => f());
+  const lancedb = path.join(ctx.data, "lancedb");
+  const T = "<W>/data/lancedb/chunks.lance";
+  const receipt = (name, body) => () => write(path.join(lancedb, name), typeof body === "string" ? body : `${JSON.stringify(body)}\n`);
+  const fts = (body) => receipt(".gmax-fts-refresh.json", body);
+  const prune = (body) => receipt(".gmax-prune-state.json", body);
+  const marker = (home = ctx.data) => () => write(path.join(home, "autostart-disabled"), "");
+  const attempt = "0f8e4a52-1c3d-4b6e-9a7f-2d5c8b1e3f60";
+  const ftsRunning = { schemaVersion: 1, storeIdentity: lancedb, attemptId: attempt, expectedVersion: 8, startedAt: 1, outcome: "running" };
+  const pruneRunning = { schemaVersion: 1, storeIdentity: lancedb, attemptId: "a1", version: 8, cutoffMs: 1, startedAt: 1, outcome: "running" };
+  const noAutostart = { env: { GMAX_NO_AUTOSTART: "1" } };
+  // A shared store lease held by `gmaxd lease` for 15 s, as a reader would.
+  const holdShared = () => {
+    const env = { PATH: "/usr/bin:/bin", HOME: ctx.home, GMAX_HOME: ctx.data };
+    spawn(ctx.RUST, ["lease", "--store", lancedb, "--mode", "shared", "--hold-ms", "15000"], { detached: true, stdio: "ignore", env }).unref();
+    const readers = path.join(`${lancedb}.lease`, "readers");
+    for (let i = 0; i < 100 && !(fs.existsSync(readers) && fs.readdirSync(readers).length > 0); i++) spawnSync("sleep", ["0.1"]);
+  };
+  const alt = path.join(ctx.W, "alt");
+  const list = [
+    ["compact help", ["compact", "--help"]],
+    ["compact no store argument", ["compact"]],
+    ["compact without --once", ["compact", "<W>/data/lancedb"], store()],
+    ["compact missing store", ["compact", "<W>/nowhere", "--once"]],
+    ["compact store without table", ["compact", "<W>/neutral", "--once"]],
+    ["compact relative store", ["compact", "../data/lancedb", "--once", "--target-mib", "0"], store()],
+    ["compact target too big", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "64"], store()],
+    ["compact target not a number", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "abc"], store()],
+    ["compact target fraction", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "0.0000001"], store()],
+    ["compact quarantined", ["compact", "<W>/data/lancedb", "--once"], store(), noAutostart],
+    ["compact runs", ["compact", "<W>/data/lancedb", "--once"], store(), { handoffs: ["compact"] }],
+
+    ["fts-refresh help", ["fts-refresh", "--help"]],
+    ["fts-refresh no table", ["fts-refresh"]],
+    ["fts-refresh status", ["fts-refresh", "--table", T], store()],
+    ["fts-refresh status relative", ["fts-refresh", "--table", "../data/lancedb/chunks.lance"], store()],
+    ["fts-refresh missing table", ["fts-refresh", "--table", "<W>/nowhere/chunks.lance"]],
+    ["fts-refresh not chunks.lance", ["fts-refresh", "--table", "<W>/data/lancedb"], store()],
+    ["fts-refresh receipt bad json", ["fts-refresh", "--table", T], both(store(), fts("{nope"))],
+    ["fts-refresh receipt oversized", ["fts-refresh", "--table", T], both(store(), fts("x".repeat(20000)))],
+    ["fts-refresh receipt invalid", ["fts-refresh", "--table", T], both(store(), fts({ schemaVersion: 2 }))],
+    ["fts-refresh receipt running", ["fts-refresh", "--table", T], both(store(), fts(ftsRunning))],
+    ["fts-refresh receipt moved", ["fts-refresh", "--table", T], both(store(), fts({ ...ftsRunning, storeIdentity: "/elsewhere", outcome: "uncertain" }))],
+    ["fts-refresh check without version", ["fts-refresh", "--table", T, "--check"], store()],
+    ["fts-refresh check fractional version", ["fts-refresh", "--table", T, "--check", "--expected-version", "1.5"], store()],
+    ["fts-refresh check and run", ["fts-refresh", "--table", T, "--check", "--run", "--expected-version", "8"], store()],
+    ["fts-refresh check quarantined", ["fts-refresh", "--table", T, "--check", "--expected-version", "8"], store(), noAutostart],
+    ["fts-refresh check store home quarantined", ["fts-refresh", "--table", "<W>/alt/lancedb/chunks.lance", "--check", "--expected-version", "8"], both(store(alt), () => write(path.join(alt, "safety-stop.json"), "{}"))],
+    ["fts-refresh check lease held", ["fts-refresh", "--table", T, "--check", "--expected-version", "8"], both(store(), holdShared)],
+    ["fts-refresh check", ["fts-refresh", "--table", T, "--check", "--expected-version", "8"], store()],
+    ["fts-refresh run stale version", ["fts-refresh", "--table", T, "--run", "--expected-version", "3"], store()],
+
+    ["recover help", ["recover", "--help"]],
+    ["recover status", ["recover", "--table", T], store()],
+    ["recover status json", ["recover", "--table", T, "--json"], store()],
+    ["recover status version before table", ["recover", "--version", "3", "--table", T], store()],
+    ["recover status receipt running", ["recover", "--table", T], both(store(), prune(pruneRunning))],
+    ["recover receipt bad json", ["recover", "--table", T], both(store(), prune("{nope"))],
+    ["recover receipt oversized", ["recover", "--table", T], both(store(), prune("x".repeat(20000)))],
+    ["recover receipt invalid", ["recover", "--table", T], both(store(), prune({ schemaVersion: 1 }))],
+    ["recover cutoff shape", ["recover", "--table", T, "--cutoff", "yesterday"], store()],
+    ["recover cutoff calendar", ["recover", "--table", T, "--cutoff", "2026-02-30T00:00:00Z"], store()],
+    ["recover cutoff missing table", ["recover", "--table", "<W>/nowhere.lance", "--cutoff", "nope"]],
+    ["recover missing table", ["recover", "--table", "<W>/nowhere.lance"]],
+    ["recover not a lance table", ["recover", "--table", "<W>/data"], store()],
+    ["recover prune without version", ["recover", "--table", T, "--prune", "--cutoff", "2026-01-01T00:00:00Z"], store()],
+    ["recover prune future cutoff", ["recover", "--table", T, "--prune", "--version", "8", "--cutoff", "2999-01-01T00:00:00Z"], store()],
+    ["recover prune uncertain", ["recover", "--table", T, "--prune", "--version", "8", "--cutoff", "2026-01-01T00:00:00Z"], both(store(), prune(pruneRunning))],
+    ["recover check without marker", ["recover", "--table", T, "--check"], store()],
+    ["recover check", ["recover", "--table", T, "--check"], both(store(), marker())],
+    ["recover prune acknowledged", ["recover", "--table", T, "--prune", "--version", "8", "--cutoff", "2026-01-01T00:00:00Z", "--acknowledge-uncertain", "a1"], both(store(), prune(pruneRunning), marker())],
+
+    ["summarize help", ["summarize", "--help"]],
+    ["summarize no daemon", ["summarize"], () => gitRepo(ctx), { cwd: "repo" }],
+    ["summarize no daemon path", ["summarize", "-p", "src"], () => gitRepo(ctx), { cwd: "repo" }],
+    ["summarize daemon up", ["summarize"], both(store(), () => gitRepo(ctx)), { cwd: "repo", daemon: true }],
+    ["summarize daemon up path", ["summarize", "--path", "src"], both(store(), () => gitRepo(ctx)), { cwd: "repo", daemon: true }],
+
+    ["investigate help", ["investigate", "--help"]],
+    ["investigate no question", ["investigate"]],
+    ["investigate root not added", ["investigate", "what is this?", "--root", "nope"]],
+    ["investigate bypassed", ["investigate", "what is this?"], undefined, { env: { GMAX_NO_DAEMON: "1" } }],
+    ["investigate quarantined", ["investigate", "what is this?"], undefined, noAutostart],
+    ["investigate llm off", ["investigate", "what is this?", "-v"], store(), { daemon: true }],
+    ["investigate llm binary missing", ["investigate", "what is this?"], both(store(), () => write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", llmEnabled: true }))), { daemon: true }],
+  ];
+  return list.map(([name, argv, setup, extra]) => ({ name, argv, setup, ...(extra ?? {}) }));
+}
+
 export function cases(ctx) {
-  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx)];
+  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx)];
 }
