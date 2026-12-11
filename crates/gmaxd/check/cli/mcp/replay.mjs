@@ -269,6 +269,25 @@ if (!LIVE) {
   sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
   sessions.push(...mine.filter((s) => s.state === "up"));
 }
+// build_context and diff_changes's query search in-process: GMAX_NO_DAEMON
+// with the daemon up, so the host is not quarantined, the query is embedded
+// in the server's process, and the running daemon holds the home.
+const inProcess = [
+  init(), { notify: "notifications/initialized" },
+  call("build_context", { topic: query }), call("build_context", { topic: "multiply two numbers", budget: 600 }),
+  call("build_context", { topic: query, budget: 0, limit: 1 }), call("build_context", { topic: query, limit: 2.5, budget: 700.5 }),
+  call("build_context", { topic: "Calculator", root: "scratch" }), call("build_context", { topic: query }, progress),
+  call("diff_changes", { query: "add two numbers" }), call("diff_changes", { query: "add two numbers", role: "definition", limit: 1 }),
+  call("diff_changes", { query: "add two numbers", ref: "v1", limit: 2.5 }), call("diff_changes", { query: "add two numbers" }, progress),
+];
+if (!LIVE) {
+  for (const cwd of [repo, neutral]) {
+    sessions.push({
+      label: `[bypass] (${cwd === repo ? "repo" : "neutral"}) profile=full in-process search`, state: "up", cwd,
+      env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_NO_DAEMON: "1", ...gitEnv }, steps: inProcess,
+    });
+  }
+}
 // index_status, text and structuredContent, per selected root.
 const status = [
   init(), { notify: "notifications/initialized" },

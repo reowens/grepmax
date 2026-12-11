@@ -1,5 +1,9 @@
 //! `src/commands/context.ts`: a token-budgeted summary of a topic (search,
-//! bodies, skeletons, related files) or of a path named outright.
+//! bodies, skeletons, related files) or of a path named outright. With no
+//! daemon the topic is searched in this process (`cli::embed_local`); it
+//! goes to Node, before anything prints, where `embed_local` cannot embed as
+//! Node's worker would (another model tier or mode, no ONNX Runtime or
+//! models, a `--max-results` below 1, no table).
 
 use super::common::*;
 use super::skeleton::{SkelResult, models_home, read_contained_text, skeletonize_file};
@@ -235,8 +239,8 @@ pub fn run(inv: &Invocation) -> i32 {
     }
 }
 
-/// The search round trip; `None` when it has to run in-process, which
-/// needs the embedder Node holds.
+/// The search round trip, else `Searcher.search` in this process; `None`
+/// when that has to run in Node (see `embed_local`).
 fn search(project_root: &str, topic: &str, max_results: f64) -> Result<Option<Vec<Value>>, Failure> {
     let cmd = json!({
         "cmd": "search",
@@ -250,7 +254,7 @@ fn search(project_root: &str, topic: &str, max_results: f64) -> Result<Option<Ve
         "context",
         StoreRead {
             daemon: &mut || ipc::send(&cmd, Some(60_000)),
-            in_process: &mut || Ok(None),
+            in_process: &mut || crate::cli::embed_local::search_project(project_root, topic, max_results, true),
             render: &mut |resp| Ok(Some(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default())),
             fallback_on_oversize: false,
             extra_fallback: None,

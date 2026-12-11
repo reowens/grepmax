@@ -1,9 +1,13 @@
 //! `gmax search` (`src/commands/search.ts`), the root's default command.
-//! Rust answers when the daemon does; every path that needs an embedder or
-//! highlighter in this process (no daemon, `--sync`, `--dry-run`, first-run
-//! indexing, a per-project `gmax serve`, the colored TTY view, a skeleton the
-//! daemon did not send, a `--name` pattern Rust cannot compile) runs Node's
-//! CLI with the original arguments, decided before anything is printed.
+//! Rust answers through the daemon, and with no daemon (or `GMAX_NO_DAEMON`)
+//! searches in this process (`cli::embed_local`). Node's CLI runs with the
+//! original arguments, decided before anything is printed, for `--sync`,
+//! `--dry-run`, a per-project `gmax serve`, the colored TTY view, a
+//! skeleton the daemon did not send, a `--name` pattern Rust cannot compile,
+//! and, with no daemon: a model tier, mode or setup `embed_local` cannot
+//! embed for, a `-m` below 1, `--skeleton` without `--agent`, a project with
+//! no rows (first-run indexing), and autostart left on (`launchWatcher`
+//! would start a daemon).
 
 use crate::cli::hand_off;
 use super::common::{flag, get_project, opt_list, opt_str, parse_int, resolve_scope, warn_cross_project_dim, warn_stale_chunker, warn_stale_embedding};
@@ -195,7 +199,7 @@ pub fn run(inv: &Invocation) -> i32 {
             return 1;
         }
     };
-    if flag(inv, "sync") || flag(inv, "dryRun") || daemon_bypassed() {
+    if flag(inv, "sync") || flag(inv, "dryRun") {
         return hand_off();
     }
     let min_score = {
@@ -389,14 +393,24 @@ pub fn run(inv: &Invocation) -> i32 {
     cmd.insert("includeSkeletons".into(), json!(flag(inv, "skeleton")));
     cmd.insert("includeGraph".into(), json!(flag(inv, "symbol")));
 
-    let resp = send_search(&Value::Object(cmd), per_file.is_some());
-    if resp.get("ok") != Some(&Value::Bool(true)) {
-        return match classify(resp.get("error")) {
-            DaemonError::NoDaemon => hand_off(),
-            DaemonError::Sandboxed => fail(&mut pre, &Failure::socket(), &pattern, &log_project, started),
-            _ => fail(&mut pre, &Failure::Error(default_daemon_error("search", &resp)), &pattern, &log_project, started),
-        };
-    }
+    let daemon = if daemon_bypassed() { None } else { Some(send_search(&Value::Object(cmd.clone()), per_file.is_some())) };
+    let resp = match daemon {
+        Some(resp) if resp.get("ok") == Some(&Value::Bool(true)) => resp,
+        Some(resp) if classify(resp.get("error")) == DaemonError::Sandboxed => {
+            return fail(&mut pre, &Failure::socket(), &pattern, &log_project, started);
+        }
+        Some(resp) if classify(resp.get("error")) != DaemonError::NoDaemon => {
+            return fail(&mut pre, &Failure::Error(default_daemon_error("search", &resp)), &pattern, &log_project, started);
+        }
+        _ => {
+            let local = Local { inv, cmd: &cmd, project_root: &project_root, check_root: &check_root, cross: cross.active, pending: project.status.as_deref() == Some("pending") };
+            match in_process(&local, &mut pre) {
+                Step::HandOff => return hand_off(),
+                Step::Failed(f) => return fail(&mut pre, &f, &pattern, &log_project, started),
+                Step::Answer(resp) => resp,
+            }
+        }
+    };
 
     let r = Render::new(inv, &resp, min_score, name_regex.as_ref(), &pattern, &check_root, &project_root, cross.active.then_some(&cross.roots));
     if r.skeleton_needs_node() {
@@ -411,6 +425,126 @@ pub fn run(inv: &Invocation) -> i32 {
     let (code, count) = render(&r);
     log_query(&pattern, &log_project, count, started, None);
     code
+}
+
+/// What `runSearch`'s in-process branch reads.
+struct Local<'a> {
+    inv: &'a Invocation,
+    cmd: &'a Map<String, Value>,
+    project_root: &'a str,
+    /// `effectiveRoot`.
+    check_root: &'a str,
+    cross: bool,
+    pending: bool,
+}
+
+enum Step {
+    HandOff,
+    Failed(Failure),
+    Answer(Value),
+}
+
+/// `isLocked(paths.dataDir)`: a `LOCK` whose pid is alive.
+fn is_locked() -> bool {
+    let Ok(text) = std::fs::read_to_string(global_root().join("LOCK")) else { return false };
+    let first = text.trim().split('\n').next().unwrap_or("").trim_start();
+    let digits: String = first.chars().take_while(char::is_ascii_digit).collect();
+    let Ok(pid) = digits.parse::<i64>() else { return false };
+    if pid <= 0 {
+        return false;
+    }
+    if pid > i32::MAX as i64 {
+        return true;
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid as i32, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) }
+}
+
+/// `runSearch`'s in-process branch (`search-run.ts`): the store, the lock
+/// warning, `launchWatcher`, then `Searcher.search`, with the graph
+/// `renderSearchOutput` builds from the store. The response has the
+/// daemon's shape. Node runs it, decided before anything prints, where
+/// `embed_local` cannot embed as its worker would, for `--skeleton` (Node's
+/// in-process skeletonizer), a project with no rows (first-run indexing),
+/// and when `launchWatcher` could start a daemon.
+fn in_process(l: &Local, pre: &mut Preamble) -> Step {
+    use crate::cli::embed_local;
+    let config = crate::generation::config::read_global_config(&global_root());
+    let Some(top_k) = l.cmd.get("limit").and_then(Value::as_f64).and_then(embed_local::top_k) else { return Step::HandOff };
+    let Ok(seeds) = crate::seed::build_seed_context(l.cmd.get("seeds")) else { return Step::HandOff };
+    let agent = flag(l.inv, "agent");
+    let launches = !daemon_bypassed()
+        && std::env::var_os("VITEST").is_none()
+        && !std::env::var("NODE_ENV").is_ok_and(|v| v.contains("test"));
+    let lancedb_dir = ensure_project_paths(l.project_root).lancedb_dir;
+    if !embed_local::can_embed(&config)
+        || (flag(l.inv, "skeleton") && !agent && !l.cross)
+        || (launches && ipc::autostart_disabled_reason().is_none())
+        || !embed_local::table_exists(&lancedb_dir)
+    {
+        return Step::HandOff;
+    }
+    let bool_of = |k: &str| l.cmd.get(k) == Some(&Value::Bool(true));
+    let opts = crate::search::SearchOptions {
+        rerank: bool_of("rerank"),
+        explain: bool_of("explain"),
+        diagnostics: false,
+        max_per_file: l.cmd.get("maxPerFile").and_then(Value::as_u64).map(|n| n as usize),
+        history: bool_of("history"),
+        project_root: Some(l.check_root.to_string()),
+        seeds,
+        debug_stages: false,
+    };
+    let filters = l.cmd.get("filters");
+    let path_prefix = l.cmd.get("pathPrefix").and_then(Value::as_str);
+    let query = l.cmd.get("query").and_then(Value::as_str).unwrap_or_default();
+    let outcome = crate::cli::project::with_local_store(&lancedb_dir, async |store| {
+        let has_rows = if l.cross {
+            store.rows > 0
+        } else {
+            let prefix = crate::verbs::with_slash(l.check_root);
+            store.table.count_rows(Some(crate::verbs::path_starts_with(&prefix))).await? > 0
+        };
+        if !has_rows {
+            return Ok(Step::HandOff);
+        }
+        if let Err(f) = pre.emit() {
+            return Ok(Step::Failed(f));
+        }
+        let locked = is_locked();
+        if !agent && locked {
+            out::warn("⚠️  Warning: Indexing in progress... search results may be incomplete.");
+        }
+        if let Some(denied) = embed_local::spawn_denied() {
+            return Ok(Step::Failed(Failure::Error(denied)));
+        }
+        let request = embed_local::Request { query, top_k, opts, filters, path_prefix, own_pool: false };
+        let searched = embed_local::search(store, request).await;
+        searched.print_log();
+        let result = match searched.response {
+            Ok(r) => r,
+            Err(e) => return Ok(Step::Failed(Failure::Error(format!("{e:#}")))),
+        };
+        let mut resp = Map::new();
+        resp.insert("ok".into(), json!(true));
+        resp.insert("data".into(), Value::Array(result.data));
+        if !result.warnings.is_empty() {
+            resp.insert("warnings".into(), json!(result.warnings));
+        }
+        if locked || l.pending {
+            resp.insert("indexState".into(), json!({"indexing": true, "pendingFiles": 0}));
+        }
+        // `new GraphBuilder(vectorDb, effectiveRoot).buildGraphMultiHop(pattern, 1)`,
+        // best effort as Node's render makes it.
+        let graph = if bool_of("includeGraph") {
+            crate::verbs::graph::builder::Builder::new(store, Some(l.check_root), &[]).build_graph_multi_hop(query, 1, None).await.ok()
+        } else {
+            None
+        };
+        crate::answer::attach(&mut resp, None, graph);
+        Ok(Step::Answer(Value::Object(resp)))
+    });
+    outcome.unwrap_or_else(Step::Failed)
 }
 
 /// `sendSearchCommand`: a ping first when `--per-file` is set, refusing a

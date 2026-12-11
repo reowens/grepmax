@@ -209,19 +209,18 @@ fn result_start_line(r: &Value) -> f64 {
     v.map_or(0.0, |v| v.as_f64().unwrap_or(f64::NAN))
 }
 
-/// `searchStore`'s `inProcess` branch: the `Searcher` embeds the query in a
-/// worker. A quarantined host refuses the worker before anything loads, as
-/// Node's pool does on every such call; otherwise the embedder is the part
-/// not ported.
-fn in_process_search(exec: &Exec) -> Result<Vec<Value>, Failure> {
-    Err(exec::in_process_search_denied(exec).unwrap_or_else(|| {
-        Failure::Error("gmax: diff_changes's query search without a daemon is not ported to the Rust MCP server yet; unset GMAX_RUST_MCP to use Node's".into())
-    }))
+/// `searchStore`'s `inProcess` branch, embedded in this process; Node's
+/// worker stands in only where `embed_local` cannot.
+fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64, rerank: bool) -> Result<Vec<Value>, Failure> {
+    exec::in_process_search(exec, ctx, root, query, limit, rerank)?.ok_or_else(|| {
+        Failure::Error("gmax: diff_changes's query search without a daemon is not ported to the Rust MCP server for this embedding setup; unset GMAX_RUST_MCP to use Node's".into())
+    })
 }
 
 /// `searchStore({projectRoot, query, limit, filters: {}, pathPrefix: root,
 /// rerank})`'s data.
 fn search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64) -> Result<Vec<Value>, Failure> {
+    let rerank = std::env::var("GMAX_RERANK").as_deref() == Ok("1");
     let cmd = json!({
         "cmd": "search",
         "projectRoot": root,
@@ -229,7 +228,7 @@ fn search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64) -> R
         "limit": crate::daemon::commands::documents::contract::js_number(limit),
         "filters": {},
         "pathPrefix": root,
-        "rerank": std::env::var("GMAX_RERANK").as_deref() == Ok("1"),
+        "rerank": rerank,
     });
     let daemon_error = |resp: &Value| {
         let parts: Vec<String> = ["error", "hint"].iter().filter_map(|k| resp.get(*k).and_then(Value::as_str)).filter(|s| !s.is_empty()).map(String::from).collect();
@@ -239,7 +238,7 @@ fn search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64) -> R
         ctx,
         "search",
         &mut || exec::send_mcp_command(exec, &cmd, 60_000),
-        &mut || in_process_search(exec),
+        &mut || in_process_search(exec, ctx, root, query, limit, rerank),
         &mut |resp| Ok(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default()),
         Some(&daemon_error),
     )

@@ -496,10 +496,15 @@ command, option or help text changes) and prints Node's help and errors.
 - **Which side runs a command:** a name listed in its group's `COMMANDS` (`cli/commands/`,
   `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
   (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
-- **Hand-offs:** a ported command whose path has no Rust equivalent yet (an embedder in the CLI
-  process, Node's first-run setup, the compaction rewrite) calls `cli::hand_off()` before printing
-  anything, which runs Node with the command line as typed (`cli::original_argv()`). Each port's
-  hand-off paths are listed in its doc comment.
+- **Hand-offs:** a ported command whose path has no Rust equivalent yet (Node's first-run setup
+  and indexing, starting a daemon from `search`, the compaction rewrite) calls `cli::hand_off()`
+  before printing anything, which runs Node with the command line as typed
+  (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
+- **Searching with no daemon:** `search`, `context` and `skeleton` topics and MCP
+  `build_context` and `diff_changes` embed the query in-process through `cli/embed_local.rs`
+  (the CPU tier `crate::embed` runs, ONNX Runtime from the installed package's
+  `onnxruntime-node`), printing Node's `[pool]` lines; another tier, `embedMode`, or missing
+  models hand off.
 - **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
 - **MCP** (`cli/mcp/`) answers only with `GMAX_RUST_MCP=1` until every tool is ported; an
   unported tool returns a tool error naming it. The tool catalog is dumped from Node's server by

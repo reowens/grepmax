@@ -9,6 +9,7 @@
 #[allow(dead_code)]
 pub mod footer;
 pub mod help;
+pub(crate) mod embed_local;
 #[allow(dead_code)]
 pub mod home;
 #[allow(dead_code)]

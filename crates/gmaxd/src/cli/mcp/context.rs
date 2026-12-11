@@ -1,5 +1,6 @@
 //! `handleBuildContext` in `src/commands/mcp.ts`: a token-budgeted topic
-//! summary over the daemon's `search` verb.
+//! summary over the daemon's `search` verb, else searched in this process
+//! (`exec::in_process_search`).
 
 use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
 use super::tools::{err, ok, tool_error};
@@ -11,9 +12,11 @@ use crate::cli::read::search_libs::pack_by_budget;
 use crate::cli::store_access::{Failure, js_string};
 use serde_json::{Map, Value, json};
 
-/// The in-process `Searcher` embeds the topic, which only Node can do.
+/// With no daemon the topic is embedded in this process; Node's worker
+/// stands in only where `embed_local` cannot (another model tier or mode, no
+/// ONNX Runtime or models, a limit it cannot carry).
 const NO_DAEMON: &str =
-    "gmax: build_context without the daemon is not ported to the Rust MCP server yet; unset GMAX_RUST_MCP to use Node's";
+    "gmax: build_context without the daemon is not ported to the Rust MCP server for this embedding setup; unset GMAX_RUST_MCP to use Node's";
 
 /// `Number(v) || fallback`.
 fn number_or(v: Option<&Value>, fallback: f64) -> f64 {
@@ -82,6 +85,7 @@ fn context(exec: &Exec, ctx: &StoreCtx, topic: &str, budget: f64, limit: f64) ->
             project.name()
         )));
     }
+    let rerank = std::env::var("GMAX_RERANK").as_deref() == Ok("1");
     let cmd = json!({
         "cmd": "search",
         "projectRoot": root,
@@ -89,13 +93,13 @@ fn context(exec: &Exec, ctx: &StoreCtx, topic: &str, budget: f64, limit: f64) ->
         "limit": wire_number(limit),
         "filters": {},
         "pathPrefix": root,
-        "rerank": std::env::var("GMAX_RERANK").as_deref() == Ok("1"),
+        "rerank": rerank,
     });
     let data = exec::read_store(
         ctx,
         "search",
         &mut || exec::send_mcp_command(exec, &cmd, 60_000),
-        &mut || in_process(exec),
+        &mut || exec::in_process_search(exec, ctx, &root, topic, limit, rerank),
         &mut |resp| Ok(Some(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default())),
         Some(&search_error),
     )?;
@@ -140,13 +144,6 @@ fn context(exec: &Exec, ctx: &StoreCtx, topic: &str, budget: f64, limit: f64) ->
     }
     sections.push(format!("\n(~{}/{b} tokens)", js_number(tokens_used)));
     Ok(ok(&sections.join("\n"), None))
-}
-
-/// `searchStore`'s `inProcess` branch: the `Searcher` embeds the topic in a
-/// worker, which a quarantined host refuses before anything loads, logging
-/// the refusal from each call's pool.
-fn in_process(exec: &Exec) -> Result<Option<Vec<Value>>, Failure> {
-    exec::in_process_search_denied(exec).map_or(Ok(None), Err)
 }
 
 /// `searchStore`'s `daemonErrorMessage`: the error and hint that are

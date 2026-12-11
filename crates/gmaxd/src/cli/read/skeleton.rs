@@ -1,16 +1,19 @@
 //! `src/commands/skeleton.ts`: a file's signatures without bodies, found by
-//! path, by symbol or by a search query. Rust answers what needs no embedder
-//! in this process; `--sync`, a first run that `ensureSetup` would download
-//! for, and query mode with no daemon to search run Node's CLI with the
-//! original arguments, decided before anything is printed.
+//! path, by symbol or by a search query. Query mode with no daemon searches
+//! in this process (`cli::embed_local`). Hand-offs to Node, decided before
+//! anything is printed: `--sync`; a first run that `ensureSetup` would
+//! download for; and query mode with no daemon where `embed_local` cannot
+//! embed as Node's worker would (another model tier or mode, no ONNX
+//! Runtime, a limit below 1, no table).
 
 use crate::cli::hand_off;
 use super::common::*;
 use crate::chunk::{js, skeleton::file_skeleton};
-use crate::cli::home::{cwd, global_root, shared_root};
+use crate::cli::home::cwd;
 use crate::cli::ipc;
 use crate::cli::out::log;
 use crate::cli::parse::Invocation;
+use crate::cli::embed_local;
 use crate::cli::project::{ensure_project_paths, find_project_root};
 use crate::cli::store_access::{Failure, StoreRead, with_store_read};
 use crate::paths::{ContainOptions, resolve, resolve_contained_path};
@@ -20,20 +23,6 @@ use std::path::{Path, PathBuf};
 /// `os.homedir()/.gmax`, where Node keeps models and grammars.
 pub(super) fn models_home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax")
-}
-
-/// Whether `ensureSetup()` would do nothing: its directories exist and both
-/// models are downloaded.
-fn setup_ready() -> bool {
-    let shared = shared_root();
-    if ![global_root(), shared.join("models"), shared.join("grammars")].iter().all(|d| d.exists()) {
-        return false;
-    }
-    let models = models_home().join("models");
-    let Some(tier) = crate::generation::model_tier(crate::generation::DEFAULT_MODEL_TIER) else { return false };
-    let dense = tier.onnx_model.split('/').fold(models.clone(), |p, s| p.join(s)).join("onnx").join("model_quantized.onnx");
-    let colbert = crate::embed::COLBERT_MODEL.split('/').fold(models, |p, s| p.join(s));
-    dense.exists() && colbert.exists()
 }
 
 /// `isFilePath(target)`.
@@ -263,9 +252,9 @@ fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Resu
     )
 }
 
-/// `searchFiles(projectRoot, lancedbDir, query, limit)` on the daemon.
-/// `None` when no daemon answers: Node would search in-process, which needs
-/// the embedder, so the command goes to Node.
+/// `searchFiles(projectRoot, lancedbDir, query, limit)`: the daemon's
+/// `search`, else `Searcher.search` in this process. `None` when the
+/// in-process search has to run in Node (see `embed_local`).
 fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>>, Failure> {
     let cmd = json!({"cmd": "search", "projectRoot": root, "query": query, "limit": limit, "pathPrefix": root});
     let mut needs_node = false;
@@ -273,9 +262,13 @@ fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>
         "skeleton search",
         StoreRead {
             daemon: &mut || ipc::send(&cmd, Some(60_000)),
-            in_process: &mut || {
-                needs_node = true;
-                Ok(vec![])
+            in_process: &mut || match embed_local::search_project(root, query, limit as f64, false) {
+                Ok(Some(data)) => Ok(data),
+                Ok(None) => {
+                    needs_node = true;
+                    Ok(vec![])
+                }
+                Err(f) => Err(f),
             },
             render: &mut |resp| Ok(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default()),
             fallback_on_oversize: false,
@@ -288,7 +281,7 @@ fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>
 }
 
 pub fn run(inv: &Invocation) -> i32 {
-    if flag(inv, "sync") || !setup_ready() {
+    if flag(inv, "sync") || !embed_local::setup_ready() {
         return hand_off();
     }
     match skeleton(inv) {

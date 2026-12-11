@@ -248,13 +248,39 @@ pub fn send_mcp_command(exec: &Exec, cmd: &Value, timeout_ms: u64) -> Value {
 /// `searchStore`'s `inProcess` branch up to the embedder: the `Searcher`
 /// embeds in a worker, which a quarantined host refuses before anything
 /// loads, the refusal logged by each call's pool. `None` when nothing
-/// refuses and the embedder, not ported, would run.
+/// refuses.
 pub fn in_process_search_denied(exec: &Exec) -> Option<Failure> {
     exec.stage("Reading selected local store");
     let reason = crate::cli::ipc::daemon_start_denied_reason()?;
     let denied = format!("Worker spawn denied: {reason}");
     crate::cli::out::stderr(&format!("[pool] {denied}\n"));
     Some(Failure::Error(denied))
+}
+
+/// `searchStore`'s `inProcess` branch: `localStore` and `new Searcher(
+/// vectorDb, pool).search(query, limit, {rerank, projectRoot}, {}, root)`,
+/// embedded in this process (`cli::embed_local`). A secondary store's pool
+/// is its own (`new WorkerPool(storeConfig)`), spawned on each call; else
+/// the process's shared pool. `None` when this process cannot embed as that
+/// pool's worker would, which the caller reports as not ported.
+pub fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64, rerank: bool) -> Result<Option<Vec<Value>>, Failure> {
+    use crate::cli::embed_local;
+    if let Some(denied) = in_process_search_denied(exec) {
+        return Err(denied);
+    }
+    let config = if ctx.secondary { ctx.config.clone() } else { crate::generation::config::read_global_config(&global_root()) };
+    let Some(top_k) = embed_local::top_k(limit) else { return Ok(None) };
+    if !embed_local::can_embed(&config) || !embed_local::table_exists(&ctx.lancedb_dir) {
+        return Ok(None);
+    }
+    let filters = json!({});
+    crate::cli::project::with_local_store(&ctx.lancedb_dir, async |store| {
+        let opts = embed_local::options(root, rerank);
+        let request = embed_local::Request { query, top_k, opts, filters: Some(&filters), path_prefix: Some(root), own_pool: ctx.secondary };
+        let searched = embed_local::search(store, request).await;
+        searched.print_log();
+        Ok(Some(searched.response?.data))
+    })
 }
 
 /// `localStore(fn)`: the verb over the selected store, opened for this call.
