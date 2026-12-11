@@ -210,6 +210,13 @@ pub fn embed_query(query: &str, own_pool: bool) -> anyhow::Result<crate::search:
 /// `new Searcher(vectorDb).search(...)` over `store`, the query embedded
 /// in this process.
 pub async fn search(store: &crate::store::Store, req: Request<'_>) -> Searched {
+    let top_k = req.top_k as f64;
+    search_at(store, req, top_k).await
+}
+
+/// [`search`] with `topK` as the JavaScript number it is, a fraction or a
+/// limit below 1 included ([`crate::search::carried_limit`]).
+pub async fn search_at(store: &crate::store::Store, req: Request<'_>, top_k: f64) -> Searched {
     let mut log = vec![];
     if req.own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
         log.push(spawn_line());
@@ -218,7 +225,10 @@ pub async fn search(store: &crate::store::Store, req: Request<'_>) -> Searched {
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
-    let response = crate::search::search(store, &encoder, req.query, Some(req.top_k), &req.opts, req.filters, req.path_prefix).await;
+    let response = match crate::search::embed(&encoder, req.query) {
+        Ok(embedded) => crate::search::search_embedded(store, embedded, req.query, Some(top_k), &req.opts, req.filters, req.path_prefix).await,
+        Err(e) => Err(e),
+    };
     let encoded = match &response {
         Ok(r) => Some(load_ms + r.timings.encode_ms),
         Err(e) if e.to_string().starts_with("query embedding failed") => None,
@@ -232,26 +242,51 @@ pub async fn search(store: &crate::store::Store, req: Request<'_>) -> Searched {
 
 /// `withLocalStore(lancedbDir, (deps) => new Searcher(deps.vectorDb).search(
 /// query, limit, {rerank, projectRoot}, {}, `${projectRoot}/`))`, as
-/// `context` and `skeleton` run it with no daemon. `None` when it has to
-/// run in Node; nothing is printed then.
+/// `context` and `skeleton` run it with no daemon. A store with no table
+/// gets one at the search's first lookup, after the query is embedded, as
+/// MCP's local search makes it (`mcp::exec::local_search`). `None` when
+/// this process cannot embed as the pool's worker would ([`can_embed`]), or
+/// for a fraction whose candidates `Searcher.search` would count past 500;
+/// nothing is printed then.
 pub fn search_project(project_root: &str, query: &str, limit: f64, rerank: bool) -> Result<Option<Vec<Value>>, Failure> {
     let lancedb_dir = crate::cli::project::ensure_project_paths(project_root).lancedb_dir;
     let config = crate::generation::config::read_global_config(&global_root());
-    let Some(top_k) = top_k(limit) else { return Ok(None) };
-    if !can_embed(&config) || !table_exists(&lancedb_dir) {
+    let Some(limit) = crate::search::carried_limit(limit) else { return Ok(None) };
+    if !can_embed(&config) {
         return Ok(None);
     }
     let prefix = format!("{project_root}/");
     let filters = json!({});
+    let opts = options(project_root, rerank);
+    if !table_exists(&lancedb_dir) {
+        if let Some(denied) = spawn_denied() {
+            return Err(Failure::Error(denied));
+        }
+        let embedded = embed_query(query, false)?;
+        return with_new_table(&lancedb_dir, async |store| {
+            let response = crate::search::search_embedded(store, embedded, query, Some(limit), &opts, Some(&filters), Some(&prefix)).await?;
+            Ok(Some(response.data))
+        });
+    }
     crate::cli::project::with_local_store(&lancedb_dir, async |store| {
         if let Some(denied) = spawn_denied() {
             anyhow::bail!(denied);
         }
-        let request = Request { query, top_k, opts: options(project_root, rerank), filters: Some(&filters), path_prefix: Some(&prefix), own_pool: false };
-        let searched = search(store, request).await;
+        let request = Request { query, top_k: 0, opts, filters: Some(&filters), path_prefix: Some(&prefix), own_pool: false };
+        let searched = search_at(store, request, limit).await;
         searched.print_log();
         Ok(Some(searched.response?.data))
     })
+}
+
+/// `with_local_store` on a store with no table: its first lookup's
+/// `ensureTable` creates it, then the work runs on the empty store.
+fn with_new_table<T>(lancedb_dir: &str, f: impl AsyncFnOnce(&crate::store::Store) -> anyhow::Result<T>) -> Result<T, Failure> {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(anyhow::Error::from)?;
+    let (store, mut lease) = rt.block_on(crate::cli::admin::review::open_on_first_lookup(lancedb_dir, 1))?;
+    let result = rt.block_on(f(&store));
+    let _ = lease.release();
+    Ok(result?)
 }
 
 /// Whether the store at `lancedb_dir` has its table. Node's `ensureTable`

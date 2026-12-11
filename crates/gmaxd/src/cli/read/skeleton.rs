@@ -4,7 +4,7 @@
 //! anything is printed: `--sync`; a first run that `ensureSetup` would
 //! download for; and query mode with no daemon where `embed_local` cannot
 //! embed as Node's worker would (another model tier or mode, no ONNX
-//! Runtime, a limit below 1, no table).
+//! Runtime). A store with no table gets one, as Node's first lookup makes it.
 
 use crate::cli::hand_off;
 use super::common::*;

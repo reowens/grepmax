@@ -56,6 +56,15 @@ for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(
 for (const d of ["models", "grammars"]) fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", d), path.join(home, ".gmax", d));
 fs.symlinkSync(RUST, path.join(bin, "gmax"));
 const repo = path.join(FIXTURE, "repo");
+// The Rust side's hand-offs run Node through this wrapper, which logs each
+// call: a case whose Rust run called Node is marked, and fails when the case
+// says `noNode`.
+const nodeCalls = path.join(OUT, "node-calls.log");
+fs.writeFileSync(
+  path.join(bin, "node-logged"),
+  `#!/bin/sh\nprintf '%s\\n' "$*" >> '${nodeCalls}'\nexec '${process.execPath}' "$@"\n`,
+  { mode: 0o755 },
+);
 
 const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GMAX_|VITEST|NODE_ENV|COLUMNS|NO_COLOR|FORCE_COLOR)/.test(k)));
 const env = {
@@ -453,8 +462,11 @@ function run(binary, c, runEnv) {
   const command = binary === "node" ? process.execPath : path.join(bin, "gmax");
   const argv = binary === "node" ? [NODE_ENTRY, ...c.argv] : c.argv;
   const cwd = c.cwd === "repo" ? repo : c.cwd === "neutral" ? neutral : c.cwd;
-  const r = spawnSync(command, argv, { cwd, env: c.env ? { ...runEnv, ...c.env } : runEnv, encoding: "utf8", timeout: 120_000 });
-  return { stdout: r.stdout ?? "", stderr: maskStderr(r.stderr ?? ""), code: r.status, signal: r.signal };
+  const caseEnv = { ...runEnv, ...(c.env ?? {}), ...(binary === "rust" ? { GMAX_NODE: path.join(bin, "node-logged") } : {}) };
+  fs.rmSync(nodeCalls, { force: true });
+  const r = spawnSync(command, argv, { cwd, env: caseEnv, encoding: "utf8", timeout: 120_000 });
+  const ranNode = fs.existsSync(nodeCalls);
+  return { stdout: r.stdout ?? "", stderr: maskStderr(r.stderr ?? ""), code: r.status, signal: r.signal, ranNode };
 }
 
 /// Worker pids, timings and log timestamps, which change on every run.
@@ -532,9 +544,10 @@ function compare(phase, c, runEnv, opts = {}) {
   }
   const rust = run("rust", c, runEnv);
   opts.after?.();
-  const same = node.stdout === rust.stdout && node.stderr === rust.stderr && node.code === rust.code;
+  const same = node.stdout === rust.stdout && node.stderr === rust.stderr && node.code === rust.code && !(c.noNode && rust.ranNode);
   results.push({ label: name, same, node, rust });
-  console.log(`${same ? "same" : "DIFF"}  ${name}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
+  const tag = rust.ranNode ? " (rust ran node)" : "";
+  console.log(`${same ? "same" : "DIFF"}${tag}  ${name}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
 }
 
 // Stops every daemon or watcher a run started on the scratch home (found by
@@ -598,5 +611,6 @@ if (args.live && liveCases.length) {
 fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
 const unstable = results.filter((r) => r.same === null).length;
 const diff = results.filter((r) => r.same === false).length;
-console.log(`\n${results.length - diff - unstable} of ${results.length} cases byte-equal, ${diff} differ, ${unstable} unstable; results in ${path.join(OUT, "results.json")}`);
+const handedOff = results.filter((r) => r.rust?.ranNode).length;
+console.log(`\n${results.length - diff - unstable} of ${results.length} cases byte-equal, ${diff} differ, ${unstable} unstable; Rust ran Node in ${handedOff}; results in ${path.join(OUT, "results.json")}`);
 process.exit(diff ? 1 : 0);

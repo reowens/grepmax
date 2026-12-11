@@ -1,6 +1,6 @@
 //! `renderSearchOutput` (`src/commands/search-output.ts`) for a daemon
-//! answer, with `outputSkeletons` (`search-skeletons.ts`) for the skeletons
-//! the daemon sent.
+//! answer, with `outputSkeletons` (`search-skeletons.ts`): the skeleton the
+//! answer carries, else one drawn here from the file.
 
 use super::common::{flag, graph_work_note, num, opt_str, parse_int, read_utf8, resolve_contained_file, s};
 use super::search_format::{
@@ -151,17 +151,6 @@ impl<'a> Render<'a> {
     fn precomputed(&self, abs: &str, file: &str) -> Option<String> {
         let get = |k: &str| self.skeletons.and_then(|m| m.get(k)).filter(|v| truthy(Some(v))).map(|v| s(Some(v)));
         get(abs).or_else(|| get(file))
-    }
-
-    /// Whether `--skeleton` needs a skeleton the daemon did not send, which
-    /// only Node's in-process skeletonizer can draw.
-    pub fn skeleton_needs_node(&self) -> bool {
-        if !self.skeleton || self.agent || self.cross_roots.is_some() {
-            return false;
-        }
-        self.skeleton_files()
-            .iter()
-            .any(|f| resolve_contained_file(self.project_root, f).is_some_and(|abs| self.precomputed(&abs, f).is_none()))
     }
 }
 
@@ -377,17 +366,28 @@ fn human_graph(r: &Render) {
     log(&graph_work_note(graph.get("work")));
 }
 
-/// `outputSkeletons` with the daemon's skeletons (`skeleton_needs_node`
-/// already sent any other case to Node).
+/// `outputSkeletons`: for each file, the skeleton the answer carries (the
+/// daemon's, or the store's for an in-process search), else
+/// `Skeletonizer.skeletonizeFile` on the file as `readFileSync` reads it.
 fn output_skeletons(r: &Render) -> i32 {
-    let files = r.skeleton_files();
+    output_skeleton_files(&r.skeleton_files(), r.project_root, |abs, f| r.precomputed(abs, f))
+}
+
+/// `outputSkeletons(files, projectRoot, ...)` over the files it picked.
+pub(super) fn output_skeleton_files(files: &[String], project_root: &str, precomputed: impl Fn(&str, &str) -> Option<String>) -> i32 {
     if files.is_empty() {
         log("No skeleton matches found.");
         log("\nTry: broaden your query, or use `gmax skeleton <path>` to view a specific file's structure.");
         return 1;
     }
-    for f in &files {
-        let skeleton = resolve_contained_file(r.project_root, f).and_then(|abs| r.precomputed(&abs, f)).unwrap_or_else(|| format!("// File not readable: {f}"));
+    for f in files {
+        let unreadable = || format!("// File not readable: {f}");
+        let skeleton = match resolve_contained_file(project_root, f) {
+            None => unreadable(),
+            Some(abs) => precomputed(&abs, f)
+                .or_else(|| read_utf8(&abs).map(|content| super::skeleton::skeletonize_file(&abs, &content).skeleton))
+                .unwrap_or_else(unreadable),
+        };
         log(&skeleton);
         log("");
     }

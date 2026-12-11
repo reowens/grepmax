@@ -2,13 +2,15 @@
 //! Rust answers through the daemon, and with no daemon (or `GMAX_NO_DAEMON`)
 //! searches in this process (`cli::embed_local`). Node's CLI runs with the
 //! original arguments, decided before anything is printed, for `--sync`,
-//! `--dry-run`, a per-project `gmax serve`, the colored TTY view, a
-//! skeleton the daemon did not send, a `--name` pattern fancy-regex cannot
-//! say as JavaScript reads it (`cli::js_regex`),
-//! and, with no daemon: a model tier, mode or setup `embed_local` cannot
-//! embed for, a `-m` below 1, `--skeleton` without `--agent`, and a project
-//! with no rows (first-run indexing). With autostart on, the in-process path
-//! starts the watcher as Node's does (`admin::add::launch_watcher`).
+//! `--dry-run`, a per-project `gmax serve`, a `--name` pattern fancy-regex
+//! cannot say as JavaScript reads it (`cli::js_regex`), and, with no
+//! daemon: a model tier, mode or setup `embed_local` cannot embed for, a
+//! `-m` that is not a number, and a project with no rows (first-run
+//! indexing). On a terminal the human view is the plain one, as `--plain`
+//! prints it. A skeleton neither the daemon nor the store holds is drawn
+//! here (`search_render::output_skeletons`). With autostart on, the
+//! in-process path starts the watcher as Node's does
+//! (`admin::add::launch_watcher`).
 
 use crate::cli::hand_off;
 use super::common::{flag, get_project, opt_list, opt_str, parse_int, resolve_scope, warn_cross_project_dim, warn_stale_chunker, warn_stale_embedding};
@@ -125,15 +127,6 @@ fn log_query(query: &str, project: &str, results: usize, started: Instant, error
 fn split_seeds(values: Vec<String>) -> Option<Vec<String>> {
     let items: Vec<String> = values.iter().flat_map(|v| v.split(',')).map(|s| super::common::trim(s).to_string()).filter(|s| !s.is_empty()).collect();
     if items.is_empty() { None } else { Some(items) }
-}
-
-/// Whether the human view would go through `formatResults`, the colored TTY
-/// formatter (cli-highlight), which only Node's CLI draws.
-fn needs_tty_formatter(inv: &Invocation, cross: bool) -> bool {
-    if flag(inv, "agent") || flag(inv, "compact") || flag(inv, "plain") || !out::is_tty(1) {
-        return false;
-    }
-    cross || !(flag(inv, "skeleton") || flag(inv, "contextForLlm"))
 }
 
 /// The search's lines held back until the hand-off is decided, then printed
@@ -283,9 +276,6 @@ pub fn run(inv: &Invocation) -> i32 {
     if cross.active {
         pre.cross_roots = cross.roots.clone();
     }
-    if needs_tty_formatter(inv, cross.active) {
-        return hand_off();
-    }
     // `new RegExp(name, "i")`, the filter skipped where it throws.
     let name_regex = match opt_str(inv, "name").filter(|n| !n.is_empty()).map(crate::cli::js_regex::new_regexp_i) {
         None | Some(Ok(None)) => None,
@@ -383,9 +373,6 @@ pub fn run(inv: &Invocation) -> i32 {
     };
 
     let r = Render::new(inv, &resp, min_score, name_regex.as_ref(), &pattern, &check_root, &project_root, cross.active.then_some(&cross.roots));
-    if r.skeleton_needs_node() {
-        return hand_off();
-    }
     if let Err(f) = pre.emit() {
         return fail(&mut pre, &f, &pattern, &log_project, started);
     }
@@ -418,26 +405,26 @@ enum Step {
 /// warning, `launchWatcher`, then `Searcher.search`, with the graph
 /// `renderSearchOutput` builds from the store. The response has the
 /// daemon's shape. Node runs it, decided before anything prints, where
-/// `embed_local` cannot embed as its worker would, for `--skeleton` (Node's
-/// in-process skeletonizer) and a project with no rows (first-run indexing).
+/// `embed_local` cannot embed as its worker would, for a limit
+/// `Searcher.search` would not carry, and a project with no rows (first-run
+/// indexing). `--skeleton` gets the store's skeletons (`getStoredSkeleton`).
 /// Before searching it calls `launchWatcher(projectRoot)`, which may start a
 /// daemon, unless the daemon is bypassed or a test runner is set.
 fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     use crate::cli::embed_local;
     let config = crate::generation::config::read_global_config(&global_root());
-    let Some(top_k) = l.cmd.get("limit").and_then(Value::as_f64).and_then(embed_local::top_k) else { return Step::HandOff };
+    let Some(top_k) = l.cmd.get("limit").and_then(Value::as_f64).and_then(crate::search::carried_limit) else { return Step::HandOff };
     let Ok(seeds) = crate::seed::build_seed_context(l.cmd.get("seeds")) else { return Step::HandOff };
     let agent = flag(l.inv, "agent");
     let launches = !daemon_bypassed()
         && std::env::var_os("VITEST").is_none()
         && !std::env::var("NODE_ENV").is_ok_and(|v| v.contains("test"));
     let lancedb_dir = ensure_project_paths(l.project_root).lancedb_dir;
-    if !embed_local::can_embed(&config)
-        || (flag(l.inv, "skeleton") && !agent && !l.cross)
-        || !embed_local::table_exists(&lancedb_dir)
-    {
+    if !embed_local::can_embed(&config) || !embed_local::table_exists(&lancedb_dir) {
         return Step::HandOff;
     }
+    // `outputSkeletons` with the store open: `getStoredSkeleton` for each file.
+    let stored_skeletons = flag(l.inv, "skeleton") && !agent && !l.cross;
     let bool_of = |k: &str| l.cmd.get(k) == Some(&Value::Bool(true));
     let opts = crate::search::SearchOptions {
         rerank: bool_of("rerank"),
@@ -475,8 +462,8 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         if let Some(denied) = embed_local::spawn_denied() {
             return Ok(Step::Failed(Failure::Error(denied)));
         }
-        let request = embed_local::Request { query, top_k, opts, filters, path_prefix, own_pool: false };
-        let searched = embed_local::search(store, request).await;
+        let request = embed_local::Request { query, top_k: 0, opts, filters, path_prefix, own_pool: false };
+        let searched = embed_local::search_at(store, request, top_k).await;
         searched.print_log();
         let result = match searched.response {
             Ok(r) => r,
@@ -498,10 +485,29 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         } else {
             None
         };
-        crate::answer::attach(&mut resp, None, graph);
+        let skeletons = if stored_skeletons { Some(stored_skeletons_for(store, l.project_root, &resp).await) } else { None };
+        crate::answer::attach(&mut resp, skeletons, graph);
         Ok(Step::Answer(Value::Object(resp)))
     });
     outcome.unwrap_or_else(Step::Failed)
+}
+
+/// `getStoredSkeleton(db, resolveContainedFile(projectRoot, path))` for each
+/// distinct `metadata.path` of the answer, keyed by the resolved path, for
+/// `outputSkeletons` to find as it finds the daemon's.
+async fn stored_skeletons_for(store: &crate::store::Store, project_root: &str, resp: &Map<String, Value>) -> Map<String, Value> {
+    let mut found = Map::new();
+    let paths = resp.get("data").and_then(Value::as_array).into_iter().flatten().filter_map(|r| r.get("metadata")?.get("path")?.as_str());
+    for p in paths {
+        let Some(abs) = super::common::resolve_contained_file(project_root, p) else { continue };
+        if found.contains_key(&abs) {
+            continue;
+        }
+        if let Some(sk) = crate::verbs::rows::stored_skeleton(store, &abs).await {
+            found.insert(abs, Value::String(sk));
+        }
+    }
+    found
 }
 
 /// `sendSearchCommand`: a ping first when `--per-file` is set, refusing a
