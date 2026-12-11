@@ -17,6 +17,9 @@ const MAX_HELPER_MS = 120_000;
 // Pruning deletes at 32 files/second. Thousands of retained manifests and
 // transactions cannot fit a two-minute window even with an idle host.
 const MAX_PRUNE_MS = 600_000;
+// fts.py's fixed failure categories, the only stderr text repeated.
+const FTS_FAILURE =
+  /(?:^|\n)GMAX_FTS_FAILURE:(ownership(?:-or-version)?|inventory|segments|index|fragments|rows|content-bytes|coverage|table|engine|version|disk|admission|automatic-cleanup|growth|verification(?:-(?:head|fragments|schema|config|tags|rows|files|other-index|old-index|new-index|owner))?|native(?:-memory|-files)?)\s*(?:\n|$)/;
 export interface CleanupRuntime {
   python: string;
   script: string;
@@ -191,19 +194,19 @@ export function runCleanupProcess(
           "Prune ownership/resource close failed; completion is uncertain",
         );
       }
+      // A helper that failed with its own category before admission wrote
+      // nothing: report the category, as the Rust refresh does.
+      const ftsFailure = code !== 0 ? FTS_FAILURE.exec(diagnostics) : null;
       if (options.admission && !approved)
         failure ??= new Error(
-          "Prune deletion was not admitted; completion is uncertain",
+          ftsFailure?.[1] ??
+            "Prune deletion was not admitted; completion is uncertain",
         );
       options.signal?.removeEventListener("abort", abort);
       if (failure) reject(failure);
       else if (code !== 0) {
         // Whitelist categories, never repeat registry credentials, file paths,
         // full traceback text or arbitrary diagnostics from a subprocess.
-        const ftsFailure =
-          /(?:^|\n)GMAX_FTS_FAILURE:(verification-(?:head|fragments|schema|config|tags|rows|files|other-index|old-index|new-index|owner)|native(?:-memory|-files)?|automatic-cleanup|growth)\s*(?:\n|$)/.exec(
-            diagnostics,
-          );
         const detail = ftsFailure
           ? `FTS ${ftsFailure[1]}`
           : /lockfile.*(?:needs|updated|out.of.date)|locked.*(?:changed|update)/i.test(

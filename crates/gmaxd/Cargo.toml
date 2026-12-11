@@ -14,10 +14,15 @@ arrow-array = "59.2"
 # R6-2d1 writes: list offsets and null masks for the insert and patch batches.
 arrow-buffer = "59.2"
 arrow-schema = "59.2"
+# Already in the lock through lance: `gmax fts-refresh` fingerprints the schema
+# as the Arrow IPC message pyarrow's `Schema.serialize()` writes, built in
+# Arrow C++'s order with arrow-ipc's generated tables.
+arrow-ipc = { version = "59.2", default-features = false }
 # chrono and sha1_smol are already in the lock through lance: PageRank reads
 # Node's cache, named by a SHA-1 prefix and stamped with `computedAt`.
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 fancy-regex = "0.14"
+flatbuffers = "25"
 futures = "0.3"
 indexmap = "2"
 # The Node package is @lancedb/lancedb 0.42.1; this crate is the same release

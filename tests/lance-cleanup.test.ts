@@ -220,6 +220,119 @@ describe("prune helper subprocess bounds", () => {
     await check;
   });
 
+  describe("a helper that exits before deletion admission", () => {
+    const admission = () => ({
+      nonce: "fixture",
+      start: vi.fn(),
+      approve: vi.fn(),
+      check: vi.fn(),
+      close: vi.fn(),
+    });
+    async function failBeforeAdmission(stderr: string) {
+      const gate = admission();
+      const pending = runCleanupProcess("fixture", [], { admission: gate });
+      const settled = pending.then(
+        () => "resolved",
+        (error: Error) => error.message,
+      );
+      child.stdout.write('{"admission":"launch"}\n');
+      child.stderr.write(stderr);
+      child.emit("close", 1, null);
+      const message = await settled;
+      expect(gate.approve).not.toHaveBeenCalled();
+      return message;
+    }
+
+    it.each([
+      "version",
+      "ownership",
+      "table",
+      "engine",
+      "inventory",
+      "index",
+      "segments",
+      "fragments",
+      "coverage",
+      "rows",
+      "content-bytes",
+      "disk",
+      "automatic-cleanup",
+      "admission",
+      "native-memory",
+    ])(
+      "reports fts.py's %s category, not an uncertain deletion",
+      async (category) => {
+        await expect(
+          failBeforeAdmission(
+            `Traceback (most recent call last):\n  File "/x/fts.py"\nValueError: ${category}\nGMAX_FTS_FAILURE:${category}\n`,
+          ),
+        ).resolves.toBe(category);
+      },
+    );
+
+    it("keeps prune's not-admitted failure, which carries no category", async () => {
+      await expect(
+        failBeforeAdmission(
+          "Traceback (most recent call last):\nValueError: Table changed before cleanup\n",
+        ),
+      ).resolves.toBe(
+        "Prune deletion was not admitted; completion is uncertain",
+      );
+    });
+
+    it("never repeats a category outside fts.py's list", async () => {
+      await expect(
+        failBeforeAdmission("GMAX_FTS_FAILURE:/home/user/secret-token\n"),
+      ).resolves.toBe(
+        "Prune deletion was not admitted; completion is uncertain",
+      );
+    });
+
+    it("keeps the parent's own refusal ahead of a category", async () => {
+      const gate = {
+        ...admission(),
+        approve: () => {
+          throw Error("unknown resources");
+        },
+      };
+      const pending = runCleanupProcess("fixture", [], { admission: gate });
+      const check = expect(pending).rejects.toThrow(
+        "Prune deletion admission refused; cleanup completion is uncertain",
+      );
+      child.stdout.write('{"admission":"launch"}\n{"admission":"ready"}\n');
+      child.stderr.write("GMAX_FTS_FAILURE:version\n");
+      child.emit("close", 1, null);
+      await check;
+    });
+  });
+
+  it.each([
+    "ownership-or-version",
+    "verification",
+    "verification-head",
+    "growth",
+  ])(
+    "names fts.py's %s category after admission as uncertain",
+    async (category) => {
+      const pending = runCleanupProcess("fixture", [], {
+        admission: {
+          nonce: "fixture",
+          start: vi.fn(),
+          approve: vi.fn(),
+          check: vi.fn(),
+          close: vi.fn(),
+        },
+      });
+      const check = expect(pending).rejects.toThrow(
+        `Cleanup process exited (1): FTS ${category}; cleanup completion is uncertain`,
+      );
+      child.stdout.write('{"admission":"launch"}\n{"admission":"ready"}\n');
+      child.stderr.write(`GMAX_FTS_FAILURE:${category}\n`);
+      child.emit("close", 1, null);
+      await check;
+    },
+  );
+
   it("waits for child close after cancellation and escalates termination", async () => {
     const controller = new AbortController();
     const pending = runCleanupProcess("fixture", [], {

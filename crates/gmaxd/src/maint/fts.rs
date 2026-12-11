@@ -18,7 +18,6 @@ use lance_index::scalar::ScalarIndexParams;
 use lance_index::scalar::lance_format::LanceIndexStore;
 use lance_index::scalar::IndexStore;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -380,13 +379,6 @@ async fn append_batch(
     Ok(())
 }
 
-fn fingerprint(fragments: &Value, indices: &[IndexMetadata], schema: &str, tags: &BTreeMap<String, Value>) -> String {
-    let mut idx: Vec<String> = indices.iter().map(index_text).collect();
-    idx.sort();
-    let text = json!([fragments, idx, schema, tags]).to_string();
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// `fts.py` run, with the parent's admission step in `admit`.
 async fn run_native(
     root: &Path,
@@ -412,7 +404,7 @@ async fn run_native(
     let plan = prepare(&ds, &before_indices, &selected).await?;
     let schema = format!("{:?}", ds.schema());
     let tags = tag_versions(&ds).await?;
-    let fp = fingerprint(&plan.fragments, &before_indices, &schema, &tags);
+    let fp = super::fingerprint::before(&ds).await?;
     ensure!(host::available_disk_bytes(root).is_some_and(|f| f >= MAX_GROWTH + DISK_MARGIN), "disk");
     admit()?;
     ensure!(owner.verify(store).is_ok() && ds.latest_version_id().await? == expected, "ownership-or-version");
