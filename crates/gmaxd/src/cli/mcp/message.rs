@@ -8,8 +8,8 @@
 //! `JSON.stringify(issues, null, 2)`, goes to `onerror`.
 
 use super::rpc::type_issue;
+use crate::cli::js_json;
 use serde_json::{Map, Value, json};
-use std::sync::OnceLock;
 
 const MAX_SAFE: f64 = 9007199254740991.0;
 const RELATED_TASK: &str = "io.modelcontextprotocol/related-task";
@@ -40,100 +40,11 @@ impl Issue {
 
 type Check = fn(Option<&Value>) -> Vec<Issue>;
 
-/// `JSON.parse(line)`: serde's parse, except that a number past f64's range,
-/// which `JSON.parse` reads as `Infinity`, stands as an infinity marker
-/// (`infinity`) where serde refuses the whole line.
-pub fn parse(text: &str) -> Option<Value> {
-    match serde_json::from_str(text) {
-        Ok(v) => Some(v),
-        Err(e) if e.to_string().starts_with("number out of range") => serde_json::from_str(&mark_infinities(text)?).ok(),
-        Err(_) => None,
-    }
-}
-
-/// The text with every infinite number token, in JSON's number grammar, as
-/// a marker string; `None` when there is none.
-fn mark_infinities(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let (mut i, mut from, mut found) = (0, 0, false);
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'"' {
-                    i += if bytes[i] == b'\\' { 2 } else { 1 };
-                }
-                i += 1;
-            }
-            b'-' | b'0'..=b'9' => {
-                let start = i;
-                while i < bytes.len() && matches!(bytes[i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') {
-                    i += 1;
-                }
-                let token = &text[start..i];
-                if let Some(f) = json_number(token).filter(|f| f.is_infinite()) {
-                    out.push_str(&text[from..start]);
-                    out.push_str(&Value::String(infinity(f > 0.0)).to_string());
-                    from = i;
-                    found = true;
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    found.then(|| out + &text[from..])
-}
-
-/// A token's value when it is a JSON number: `-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`.
-fn json_number(token: &str) -> Option<f64> {
-    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
-    let rest = token.strip_prefix('-').unwrap_or(token);
-    let int = digits(rest);
-    if int == 0 || (int > 1 && rest.starts_with('0')) {
-        return None;
-    }
-    let mut rest = &rest[int..];
-    if let Some(frac) = rest.strip_prefix('.') {
-        let n = digits(frac);
-        if n == 0 {
-            return None;
-        }
-        rest = &frac[n..];
-    }
-    if let Some(exp) = rest.strip_prefix(['e', 'E']) {
-        let exp = exp.strip_prefix(['+', '-']).unwrap_or(exp);
-        let n = digits(exp);
-        if n == 0 {
-            return None;
-        }
-        rest = &exp[n..];
-    }
-    if rest.is_empty() { token.parse().ok() } else { None }
-}
-
-/// The marker for `Infinity` or `-Infinity`: a string no client can name,
-/// as it carries a key drawn at startup.
-fn infinity(positive: bool) -> String {
-    format!("{}{}", marker(), if positive { "+" } else { "-" })
-}
-
-fn marker() -> &'static str {
-    use std::hash::{BuildHasher, Hasher};
-    static MARKER: OnceLock<String> = OnceLock::new();
-    MARKER.get_or_init(|| format!("\u{fdd0}{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()))
-}
-
 /// The number a value holds as `JSON.parse` gives it.
 fn number(v: Option<&Value>) -> Option<f64> {
     match v? {
         Value::Number(n) => n.as_f64(),
-        Value::String(s) => match s.strip_prefix(marker())? {
-            "+" => Some(f64::INFINITY),
-            "-" => Some(f64::NEG_INFINITY),
-            _ => None,
-        },
-        _ => None,
+        v => js_json::infinity_of(v),
     }
 }
 
@@ -300,7 +211,7 @@ pub fn issues(v: &Value) -> Option<String> {
         return None;
     }
     let all: Vec<Value> = issues.iter().map(Issue::finalize).collect();
-    Some(serde_json::to_string_pretty(&all).unwrap_or_default())
+    Some(js_json::finish(serde_json::to_string_pretty(&all).unwrap_or_default()))
 }
 
 /// A valid request or notification: its id (null for a notification), its
@@ -315,15 +226,15 @@ pub fn call(v: &Value) -> Option<(Value, String, Option<Value>)> {
 }
 
 /// A value as JavaScript holds it, in serde's terms: an integral number in
-/// the safe range is one integer whatever its spelling (`1.0` is `1`), and
-/// an infinity is the `null` that `JSON.stringify` writes for it.
+/// the safe range is one integer whatever its spelling (`1.0` is `1`). An
+/// infinity keeps its marker, so later checks name it as zod does, and the
+/// writers print it as `null`.
 fn settle(v: Value) -> Value {
     match v {
         Value::Number(n) => match n.as_f64() {
             Some(f) if n.is_f64() && f.fract() == 0.0 && f.abs() <= MAX_SAFE => json!(f as i64),
             _ => Value::Number(n),
         },
-        Value::String(_) if number(Some(&v)).is_some() => Value::Null,
         Value::Array(items) => Value::Array(items.into_iter().map(settle).collect()),
         Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, settle(v))).collect()),
         v => v,
@@ -340,7 +251,7 @@ mod tests {
     use super::*;
 
     fn dump(line: &str) -> Value {
-        serde_json::from_str(&issues(&parse(line).unwrap()).unwrap()).unwrap()
+        serde_json::from_str(&issues(&js_json::parse(line).unwrap()).unwrap()).unwrap()
     }
 
     #[test]
@@ -355,18 +266,16 @@ mod tests {
 
     #[test]
     fn numbers_past_f64_are_infinity() {
-        assert!(parse(r#"{"x":1e400}"#).is_some());
-        assert!(parse(r#"{"x":+1e400}"#).is_none());
-        assert!(parse(r#"{"x":01e400}"#).is_none());
-        assert!(parse(r#"{"x":"1e400"#).is_none());
         let token = dump(r#"{"jsonrpc":"2.0","method":"x","params":{"_meta":{"progressToken":-1e400}}}"#);
         let nested = &token[0]["errors"][1][0];
         assert_eq!(nested["path"], json!(["params", "_meta", "progressToken"]));
         assert_eq!(nested["errors"][1][0]["received"], "-Infinity");
         assert_eq!(nested["errors"][0][0]["message"], "Invalid input: expected string, received -Infinity");
-        let (id, _, params) = call(&parse(r#"{"jsonrpc":"2.0","id":2.0,"method":"x","params":{"a":[1e999],"b":"1e400"}}"#).unwrap()).unwrap();
+        let (id, _, params) = call(&js_json::parse(r#"{"jsonrpc":"2.0","id":2.0,"method":"x","params":{"a":[1e999],"b":"1e400"}}"#).unwrap()).unwrap();
         assert_eq!(id, json!(2));
-        assert_eq!(params, Some(json!({"a": [null], "b": "1e400"})));
+        let params = params.unwrap();
+        assert_eq!(js_json::infinity_of(&params["a"][0]), Some(f64::INFINITY));
+        assert_eq!(params["b"], "1e400");
     }
 
     #[test]

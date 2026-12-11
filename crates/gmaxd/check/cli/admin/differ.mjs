@@ -140,6 +140,7 @@ const NORMALIZE = [
   [/"argv":\[[^\]]*\]/g, '"argv":<argv>'],
   [/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d /gm, "<ts> "],
   [/\b\d+\.\d+s\b/g, "<secs>"],
+  [/\b\d+ms\b/g, "<ms>"],
   [/[\d.]+ GB available/g, "<free> available"],
   [/free=[\d.]+ GB/g, "free=<free>"],
   [/quarantine-torn-store-\d{8}-\d{6}/g, "quarantine-torn-store-<stamp>"],
@@ -209,6 +210,31 @@ function stopSpawnedDaemon() {
   } catch {}
 }
 
+// --- The model ----------------------------------------------------------------
+
+// A case's `llm` starts ../mcp/llm-stub.mjs in its own process (this one
+// blocks in spawnSync while the command runs), its review answer set to
+// `llm`, every request logged to <W>/llm.log, and points the command at it.
+const LLM_PORT = path.join(OUT, "llm-port");
+function startLlm(review, env) {
+  fs.rmSync(LLM_PORT, { force: true });
+  const stub = new URL("../mcp/llm-stub.mjs", import.meta.url).href;
+  const script = `import(${JSON.stringify(stub)}).then(async (m) => {
+  const s = await m.startLlmStub({ log: ${JSON.stringify(path.join(W, "llm.log"))} });
+  s.review = ${JSON.stringify(review)};
+  const fs = require("node:fs");
+  fs.writeFileSync(${JSON.stringify(`${LLM_PORT}.t`)}, String(s.port));
+  fs.renameSync(${JSON.stringify(`${LLM_PORT}.t`)}, ${JSON.stringify(LLM_PORT)});
+  setTimeout(() => process.exit(0), 150000);
+});`;
+  const child = spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" });
+  child.unref();
+  for (let i = 0; i < 100 && !fs.existsSync(LLM_PORT); i++) spawnSync("sleep", ["0.1"]);
+  env.GMAX_LLM_PORT = fs.readFileSync(LLM_PORT, "utf8");
+  env.GMAX_LLM_MODEL = `/nonexistent/stub-model.gguf`;
+  return child.pid;
+}
+
 // --- Running ----------------------------------------------------------------
 
 function cwdOf(c) {
@@ -223,8 +249,11 @@ async function runSide(which, c) {
   const command = which === "node" ? process.execPath : path.join(bin, "gmax");
   const argv = (which === "node" ? [NODE_ENTRY] : []).concat(c.argv.map((a) => a.replaceAll("<W>", W)));
   const env = baseEnv(c);
-  if (which === "rust") env.GMAX_NODE = path.join(bin, "node-logged");
+  // A case may name its own GMAX_NODE (/bin/false: a hand-off fails).
+  if (which === "rust" && !c.env?.GMAX_NODE) env.GMAX_NODE = path.join(bin, "node-logged");
+  const llm = c.llm ? startLlm(c.llm, env) : null;
   const r = spawnSync(command, argv, { cwd: cwdOf(c), env, encoding: "utf8", timeout: 120_000, input: c.stdin ?? "" });
+  if (llm) process.kill(llm, "SIGTERM");
   await stopDaemon(daemon);
   stopSpawnedDaemon();
   const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];

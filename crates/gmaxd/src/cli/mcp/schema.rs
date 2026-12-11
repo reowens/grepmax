@@ -2,20 +2,8 @@
 //! catalog advertises (the SDK's `validateStandardSchema`): the same issue
 //! messages, joined as `path: message, ...`, and unknown keys stripped.
 
+use crate::cli::js_json::{self, type_name as received};
 use serde_json::{Map, Value};
-
-/// zod's `parsedType` name for a value.
-fn received(v: Option<&Value>) -> &'static str {
-    match v {
-        None => "undefined",
-        Some(Value::Null) => "null",
-        Some(Value::Bool(_)) => "boolean",
-        Some(Value::Number(_)) => "number",
-        Some(Value::String(_)) => "string",
-        Some(Value::Array(_)) => "array",
-        Some(Value::Object(_)) => "object",
-    }
-}
 
 fn check(schema: &Value, v: Option<&Value>, path: String, issues: &mut Vec<String>) {
     let at = |m: String| if path.is_empty() { m } else { format!("{path}: {m}") };
@@ -34,7 +22,7 @@ fn check(schema: &Value, v: Option<&Value>, path: String, issues: &mut Vec<Strin
     let len = |key: &str| schema.get(key).and_then(Value::as_u64);
     match v {
         Some(Value::String(s)) => {
-            let n = s.encode_utf16().count() as u64;
+            let n = js_json::js_length(s) as u64;
             if let Some(min) = len("minLength").filter(|m| n < *m) {
                 issues.push(at(format!("Too small: expected string to have >={min} characters")));
             } else if let Some(max) = len("maxLength").filter(|m| n > *m) {

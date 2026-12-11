@@ -373,6 +373,22 @@ pub fn in_process_search_denied(exec: &Exec) -> Option<Failure> {
 /// the process's shared pool. `None` when this process cannot embed as that
 /// pool's worker would, which the caller reports as not ported.
 pub fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64, rerank: bool) -> Result<Option<Vec<Value>>, Failure> {
+    let filters = json!({});
+    let opts = crate::cli::embed_local::options(root, rerank);
+    Ok(local_search(exec, ctx, query, limit, opts, Some(&filters), Some(root))?.map(|r| r.data))
+}
+
+/// `in_process_search` with the `Searcher.search` options, filters and
+/// path prefix the caller chose: the whole response, warnings included.
+pub fn local_search(
+    exec: &Exec,
+    ctx: &StoreCtx,
+    query: &str,
+    limit: f64,
+    opts: crate::search::SearchOptions,
+    filters: Option<&Value>,
+    path_prefix: Option<&str>,
+) -> Result<Option<crate::search::SearchResponse>, Failure> {
     use crate::cli::embed_local;
     check_cancellation()?;
     if let Some(denied) = in_process_search_denied(exec) {
@@ -383,14 +399,22 @@ pub fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, l
     if !embed_local::can_embed(&config) || !embed_local::table_exists(&ctx.lancedb_dir) {
         return Ok(None);
     }
-    let filters = json!({});
-    crate::cli::project::with_local_store(&ctx.lancedb_dir, async |store| {
-        let opts = embed_local::options(root, rerank);
-        let request = embed_local::Request { query, top_k, opts, filters: Some(&filters), path_prefix: Some(root), own_pool: ctx.secondary };
-        let searched = embed_local::search(store, request).await;
-        searched.print_log();
-        Ok(Some(searched.response?.data))
-    })
+    // `localStore` checks the cancel once the store is open, and the
+    // `Searcher` stops on `mcpSignal()`.
+    let searched: Result<Option<crate::search::SearchResponse>, Failure> = crate::cli::project::with_local_store(&ctx.lancedb_dir, async |store| {
+        if let Err(f) = check_cancellation() {
+            return Ok(Err(f));
+        }
+        let request = embed_local::Request { query, top_k, opts, filters, path_prefix, own_pool: ctx.secondary };
+        match cancellable(exec, embed_local::search(store, request)).await {
+            Err(f) => Ok(Err(f)),
+            Ok(searched) => {
+                searched.print_log();
+                Ok(Ok(Some(searched.response?)))
+            }
+        }
+    })?;
+    searched
 }
 
 /// `localStore(fn)`'s `mcpOperation("Reading selected local store", ...)`
@@ -571,8 +595,8 @@ pub fn log_tool_call(name: &str, args: &Map<String, Value>, start: std::time::In
     entry.insert("results".into(), json!(lines));
     entry.insert("ms".into(), json!(start.elapsed().as_millis() as u64));
     if result.get("isError") == Some(&Value::Bool(true)) {
-        let units: Vec<u16> = text.encode_utf16().take(200).collect();
-        entry.insert("error".into(), json!(String::from_utf16_lossy(&units)));
+        let units = crate::cli::js_json::js_units(text);
+        entry.insert("error".into(), json!(crate::cli::js_json::from_js_units(&units[..units.len().min(200)])));
     }
     // Node's `logQuery` is synchronous, so one call rotates and appends at a time.
     static LOG: Mutex<()> = Mutex::new(());

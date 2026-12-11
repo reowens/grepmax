@@ -38,35 +38,128 @@ pub async fn review_commit(
     commit_ref: &str,
     root: &str,
 ) -> Result<ReviewResult> {
+    let context = match store {
+        Some(store) => Context::Store(store),
+        None => Context::Unopened,
+    };
+    review_commit_traced(context, home, config, commit_ref, root, false).await
+}
+
+/// Where the review's graph context comes from.
+pub enum Context<'a> {
+    Store(&'a Store),
+    /// The store did not open: every tool fails, so nothing is gathered.
+    Unopened,
+    /// `new Searcher(vectorDb)` threw this (a quarantined host's pool): its
+    /// `[pool]` line, and the review goes on without context.
+    PoolDenied(String),
+    /// Node's CLI over this store directory: `new Searcher` spawns the
+    /// process's pool, and the store opens at the first lookup, creating a
+    /// missing table.
+    Cli(&'a str),
+}
+
+/// `reviewCommit({ commitRef, projectRoot, verbose })`: with `verbose`, the
+/// `[review]` trace on stderr.
+pub async fn review_commit_traced(
+    context: Context<'_>,
+    home: &Path,
+    config: &LlmConfig,
+    commit_ref: &str,
+    root: &str,
+    verbose: bool,
+) -> Result<ReviewResult> {
+    let trace = |line: &str| {
+        if verbose {
+            crate::cli::out::stderr(&format!("[review] {line}\n"));
+        }
+    };
     let wall_start = Instant::now();
     let Some(diff_text) = block(|| diff::extract_diff(commit_ref, root)) else {
+        trace("empty diff, skipping");
         return Ok(ReviewResult { commit: commit_ref.into(), finding_count: 0, duration: 0.0, clean: true });
     };
     let info = block(|| diff::read_commit_info(commit_ref, root))?;
+    trace(&format!("{} — {}", info.short, info.message));
     let changed_files = block(|| diff::extract_changed_files(commit_ref, root));
     let symbols = diff::extract_symbols(&diff_text);
     let languages = diff::detect_languages(&changed_files);
+    trace(&format!("files: {}, symbols: {}, langs: {}", changed_files.len(), symbols.len(), languages.join(", ")));
 
     // ensureProjectPaths makes the centralized folders.
     let _ = std::fs::create_dir_all(home.join("lancedb"));
     let _ = std::fs::create_dir_all(home.join("cache"));
-    let (mut context, mut risk_text) = (String::new(), String::new());
-    if let Some(store) = store {
-        let (c, inputs) =
-            futures::join!(gather_context(&symbols, &changed_files, store, root), risk::gather_risk_inputs(commit_ref, root, store));
-        context = c;
-        let rows = risk::compute_risk_table(inputs);
-        if !rows.is_empty() {
-            risk_text = risk::format_risk_table(&rows, false);
+    let (mut context_text, mut risk_text) = (String::new(), String::new());
+    let (mut opened, mut fresh) = (None, false);
+    let context = match context {
+        Context::Cli(lancedb) => {
+            crate::cli::embed_local::spawn_pool();
+            // Peek, impact (dependents and tests) and the risk's 3 lookups
+            // per symbol, related per file, all started before any finishes.
+            // On a missing table each of them creates it and all but one
+            // create fail, so no tool answers and each risk lookup keeps its
+            // default.
+            let lookups = 6 * symbols.len() + changed_files.len();
+            if lookups > 0 {
+                fresh = lookups > 1 && !crate::cli::admin::review::has_table(lancedb).await;
+                opened = crate::cli::admin::review::open_on_first_lookup(lancedb, lookups).await.ok();
+            }
+            match &opened {
+                Some((store, _)) => Context::Store(store),
+                None => Context::Unopened,
+            }
         }
+        other => other,
+    };
+    let gathered = match context {
+        Context::Store(store) => {
+            let context = async {
+                if fresh { Kept::default() } else { gather(&symbols, &changed_files, store, root).await }
+            };
+            let (gathered, inputs) = futures::join!(context, risk::gather_risk_inputs(commit_ref, root, store));
+            let rows = risk::compute_risk_table(inputs);
+            if !rows.is_empty() {
+                risk_text = risk::format_risk_table(&rows, false);
+            }
+            Some(gathered)
+        }
+        Context::Unopened | Context::Cli(_) => Some(Kept::default()),
+        Context::PoolDenied(denied) => {
+            crate::cli::out::stderr(&format!("[pool] {denied}\n"));
+            trace(&format!("context gathering failed: {denied}"));
+            None
+        }
+    };
+    if let Some(kept) = gathered {
+        if kept.timed_out {
+            trace("context gathering timed out");
+        } else {
+            context_text = kept.assemble();
+        }
+        trace(&format!("context: {} peek, {} impact, {} related", kept.peeks.len(), kept.impacts.len(), kept.related.len()));
+    }
+    if let Some((store, mut lease)) = opened {
+        drop(store);
+        let _ = lease.release();
     }
 
     let system = build_system_prompt(&languages);
-    let user = build_user_prompt(&info, &diff_text, &symbols, &context, &risk_text);
-    let content = chat(config, &system, &user).await?;
-    let (findings, summary) = parse_findings(&content)?;
+    let user = build_user_prompt(&info, &diff_text, &symbols, &context_text, &risk_text);
+    trace("calling LLM...");
+    let content = match chat_content(config, &system, &user).await {
+        Ok(c) => c,
+        Err(e) => {
+            trace(&format!("LLM call failed: {e}"));
+            return Err(e);
+        }
+    };
+    if !js::truthy(content.as_ref()) {
+        trace("empty LLM response");
+    }
+    let (findings, summary) = parse_findings(&content_text_of(content)?)?;
     let duration = js_round_secs(wall_start.elapsed());
     let count = findings.len();
+    trace(&format!("{count} finding(s) in {}s", js::number_string(duration)));
     let mut entry = Map::new();
     entry.insert("commit".into(), json!(info.short));
     entry.insert("message".into(), json!(info.message));
@@ -87,8 +180,9 @@ fn js_round_secs(d: Duration) -> f64 {
 }
 
 /// `gatherContext`: peek and impact for each symbol and related for each
-/// file, all at once; after 15 s nothing gathered is used.
-pub async fn gather_context(symbols: &[String], changed_files: &[String], store: &Store, root: &str) -> String {
+/// file, all at once, settled; `timed_out` when the 15 s
+/// passed first, which keeps nothing.
+async fn gather(symbols: &[String], changed_files: &[String], store: &Store, root: &str) -> Kept {
     let mut calls: Vec<(&'static str, &'static str, Map<String, Value>)> = Vec::new();
     for s in symbols {
         calls.push(("peek", "peek", Map::from_iter([("symbol".to_string(), json!(s))])));
@@ -102,41 +196,58 @@ pub async fn gather_context(symbols: &[String], changed_files: &[String], store:
     let all = futures::future::join_all(calls.iter().map(|(kind, tool, args)| async move {
         (*kind, tools::execute_tool(tool, args, store, root).await)
     }));
-    let Ok(settled) = tokio::time::timeout(CONTEXT_TIMEOUT, all).await else { return String::new() };
-    assemble_context(&settled)
+    match tokio::time::timeout(CONTEXT_TIMEOUT, all).await {
+        Ok(settled) => Kept::from(&settled),
+        Err(_) => Kept { timed_out: true, ..Default::default() },
+    }
 }
 
-/// The kept tool results in sections, within the character budget.
-pub fn assemble_context(settled: &[(&str, String)]) -> String {
-    let (mut peeks, mut impacts, mut related) = (Vec::new(), Vec::new(), Vec::new());
-    for (kind, result) in settled {
-        if result.starts_with('(')
-            && (result.contains("not found") || result.contains("error") || result.contains("not indexed") || result.contains("none"))
-        {
-            continue;
+/// The tool results `gatherContext` keeps, by kind.
+#[derive(Default)]
+pub(super) struct Kept {
+    peeks: Vec<String>,
+    impacts: Vec<String>,
+    related: Vec<String>,
+    timed_out: bool,
+}
+
+impl Kept {
+    pub(super) fn from(settled: &[(&str, String)]) -> Kept {
+        let mut kept = Kept::default();
+        for (kind, result) in settled {
+            if result.starts_with('(')
+                && (result.contains("not found") || result.contains("error") || result.contains("not indexed") || result.contains("none"))
+            {
+                continue;
+            }
+            match *kind {
+                "peek" => kept.peeks.push(result.clone()),
+                "impact" => kept.impacts.push(result.clone()),
+                _ => kept.related.push(result.clone()),
+            }
         }
-        match *kind {
-            "peek" => peeks.push(result.as_str()),
-            "impact" => impacts.push(result.as_str()),
-            _ => related.push(result.as_str()),
+        kept
+    }
+
+    /// The kept results in sections, within the character budget.
+    pub(super) fn assemble(&self) -> String {
+        let mut chars = 0;
+        let mut sections: Vec<String> = Vec::new();
+        if !self.peeks.is_empty() {
+            let s = format!("### Callers & Dependents\n{}\n", self.peeks.join("\n"));
+            chars += s.encode_utf16().count();
+            sections.push(s);
         }
+        if !self.impacts.is_empty() && chars < CONTEXT_CHAR_BUDGET {
+            let s = format!("### Impact Analysis\n{}\n", self.impacts.join("\n"));
+            chars += s.encode_utf16().count();
+            sections.push(s);
+        }
+        if !self.related.is_empty() && chars < CONTEXT_CHAR_BUDGET {
+            sections.push(format!("### Related Files\n{}\n", self.related.join("\n")));
+        }
+        sections.join("\n")
     }
-    let mut chars = 0;
-    let mut sections: Vec<String> = Vec::new();
-    if !peeks.is_empty() {
-        let s = format!("### Callers & Dependents\n{}\n", peeks.join("\n"));
-        chars += s.encode_utf16().count();
-        sections.push(s);
-    }
-    if !impacts.is_empty() && chars < CONTEXT_CHAR_BUDGET {
-        let s = format!("### Impact Analysis\n{}\n", impacts.join("\n"));
-        chars += s.encode_utf16().count();
-        sections.push(s);
-    }
-    if !related.is_empty() && chars < CONTEXT_CHAR_BUDGET {
-        sections.push(format!("### Related Files\n{}\n", related.join("\n")));
-    }
-    sections.join("\n")
 }
 
 pub fn build_system_prompt(languages: &[String]) -> String {
@@ -257,19 +368,24 @@ pub fn build_user_prompt(info: &CommitInfo, diff: &str, symbols: &[String], cont
 }
 
 /// The single chat call: `{ model, messages, max_tokens, temperature: 0 }`,
-/// answering `choices[0].message.content` or "".
-pub async fn chat(config: &LlmConfig, system: &str, user: &str) -> Result<String> {
+/// answering `choices[0].message.content` as the model sent it.
+async fn chat_content(config: &LlmConfig, system: &str, user: &str) -> Result<Option<Value>> {
     let mut body = Map::new();
     body.insert("model".into(), json!(config.model_name()));
     body.insert("messages".into(), json!([{"role": "system", "content": system}, {"role": "user", "content": user}]));
     body.insert("max_tokens".into(), js::json_number(config.max_tokens));
     body.insert("temperature".into(), json!(0));
     let v = api(config, "POST", "/v1/chat/completions", Some(&Value::Object(body))).await?;
-    let content = v.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")).and_then(|m| m.get("content"));
+    Ok(v.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")).and_then(|m| m.get("content")).cloned())
+}
+
+/// `content ?? ""`, any falsy content as "", then `parseFindings`'
+/// `text.replace`, which only a string has.
+fn content_text_of(content: Option<Value>) -> Result<String> {
     match content {
-        None | Some(Value::Null) => Ok(String::new()),
-        Some(Value::String(s)) => Ok(s.clone()),
-        Some(_) => Err(anyhow!("text.replace is not a function")),
+        c if !js::truthy(c.as_ref()) => Ok(String::new()),
+        Some(Value::String(s)) => Ok(s),
+        _ => Err(anyhow!("text.replace is not a function")),
     }
 }
 

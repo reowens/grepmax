@@ -837,6 +837,259 @@ if (!LIVE) {
   sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
   sessions.push(...mine.filter((s) => s.state === "up"));
 }
+// Edges: JSON.parse's Infinity where a later check reads it, lone surrogate
+// escapes and nesting past serde's limit, the order of a chunk's answers, a
+// signal or an overflow while a bridge call waits on the daemon, and the
+// model tools' odd tool-call arguments and a store that will not open.
+// `rawq` writes a request as JSON.stringify would, with each "<inf>" or
+// "<-inf>" string as a number past f64's range.
+const rawq = (id, method, params, extra = {}) => ({
+  raw: JSON.stringify({ jsonrpc: "2.0", ...(id !== undefined && { id }), method, ...(params !== undefined && { params }), ...extra })
+    .replaceAll('"<inf>"', "1e400").replaceAll('"<-inf>"', "-1e400"),
+});
+const env26 = (meta = {}) => ({ _meta: { ...E26, ...meta } });
+const infinity = {
+  "infinity legacy": [
+    rawq(1, "initialize", { protocolVersion: "<inf>", capabilities: {}, clientInfo: { name: "r", version: "<-inf>" } }),
+    rawq(2, "initialize", { protocolVersion: "2025-06-18", capabilities: "<inf>", clientInfo: { name: "<inf>", version: "0" } }),
+    init(), { notify: "notifications/initialized" },
+    rawq(3, "tools/list", { cursor: "<inf>" }), rawq(4, "tools/call", { name: "<inf>", arguments: {} }),
+    rawq(5, "tools/call", { name: "extract_symbol", arguments: "<inf>" }), rawq(6, "tools/call", { name: "extract_symbol", arguments: { symbol: "<inf>" } }),
+    rawq(7, "tools/call", { name: "trace_calls", arguments: { symbol: "x", depth: "<inf>" } }),
+    rawq(8, "tools/call", { name: "subgraph_for_files", arguments: { files: ["<inf>", "a", "<-inf>"] } }),
+    rawq(9, "tools/call", { name: "audit", arguments: { top: "<-inf>" } }), rawq(10, "tools/call", { name: "repo_status", arguments: { cwd: "<inf>" } }),
+    rawq(11, "tools/call", { name: "list_projects", arguments: { root: "repo", extra: "<inf>" } }),
+    rawq(12, "tools/call", { name: "code_skeleton", arguments: { target: "src/app.ts", format: "<inf>" } }),
+    rawq(undefined, "notifications/cancelled", { requestId: "<inf>" }), sentinel,
+    rawq(undefined, "notifications/cancelled", { requestId: 1, reason: "<inf>" }), sentinel,
+  ],
+  "infinity modern": [
+    discover, m26("tools/list"),
+    rawq(1, "tools/list", env26({ [PV]: "<inf>" })), rawq(2, "tools/list", env26({ [INFO]: { name: "<inf>", version: "1" } })),
+    rawq(3, "tools/list", env26({ [CAPS]: { roots: { listChanged: "<-inf>" }, experimental: { a: "<inf>" } } })),
+    rawq(4, "tools/list", env26({ "io.modelcontextprotocol/logLevel": "<inf>" })), rawq(5, "tools/list", env26({ [CAPS]: "<inf>" })),
+    rawq(6, "subscriptions/listen", { notifications: { toolsListChanged: "<inf>" }, ...env26() }),
+    rawq(7, "subscriptions/listen", { notifications: { toolsListChanged: true, resourceSubscriptions: ["<inf>"] }, ...env26() }),
+    rawq(8, "subscriptions/listen", { notifications: { toolsListChanged: true }, ...env26({ [PV]: "<inf>" }) }),
+    rawq(9, "tools/call", { name: "extract_symbol", arguments: { symbol: "<-inf>" }, ...env26() }),
+    rawq(10, "initialize", { ...init().params, protocolVersion: "<inf>" }), rawq(11, "nope", env26({ [PV]: "<inf>" })), sentinel,
+  ],
+  "infinity first message": [
+    rawq(1, "tools/list", env26({ [PV]: "<inf>" })), rawq(undefined, "notifications/initialized", env26({ [INFO]: "<inf>" })), unpinned,
+    rawq(2, "subscriptions/listen", { notifications: { toolsListChanged: true }, ...env26({ [CAPS]: { roots: "<inf>" } }) }),
+    rawq(3, "initialize", { protocolVersion: "<inf>", capabilities: {}, clientInfo: { name: "r", version: "0" } }), { method: "ping" },
+  ],
+};
+// Lone surrogates: in ids, methods, tool names, arguments, keys a zod issue
+// names, the 2026 envelope and an unsupported version (whose report goes to
+// stderr as text). Nesting: past serde's 128 levels in params, in a message
+// that fails the schema, in a tool's arguments and in the envelope's JSON
+// records; a deep line that is not JSON is skipped.
+const S1 = "\ud800";
+const S2 = "a\udc00b";
+const nest = (n, inner = "") => `${"[".repeat(n)}${inner}${"]".repeat(n)}`;
+const nestObj = (n) => `${'{"a":'.repeat(n)}1${"}".repeat(n)}`;
+const deepq = (id, method, paramsText, extra = "") => ({ raw: `{"jsonrpc":"2.0"${id === undefined ? "" : `,"id":${JSON.stringify(id)}`},"method":"${method}"${extra},"params":${paramsText}}` });
+// Each request is sent without waiting for its answer, which the base
+// binary never gives; a tool call waits a while instead.
+const nw = (step, wait = 500) => ({ ...step, nowait: true, wait });
+const surrogates = {
+  "surrogates legacy": [
+    init(), { notify: "notifications/initialized" },
+    nw({ method: "ping", id: S1 }), nw({ method: "ping", id: S2 }), nw({ method: "ping", id: "􏿿" }), nw({ method: `pi${S1}ng`, id: 1 }),
+    nw({ method: "ping", id: 2, params: { x: S1, [S2]: [S1] } }), nw(call(`no${S1}`, {})), nw({ ...call("extract_symbol", { symbol: S1 }), id: 3 }, 2000),
+    nw(call("trace_calls", { symbol: `x${S2}` }), 2000), nw(call("code_skeleton", { target: `src/${S1}.ts` }), 2000), nw(call("list_projects", { root: S1 }), 2000),
+    nw(call("extract_symbol", { symbol: "\udc00".repeat(3), root: "repo" }), 2000), nw(call("subgraph_for_files", { files: [S1] }), 2000),
+    nw({ method: "initialize", id: 4, params: { protocolVersion: "\udfff", capabilities: {}, clientInfo: { name: S1, version: "0" } } }),
+    nw({ method: "initialize", id: 5, params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: 1, version: S1 }, [`x${S1}`]: 1 } }),
+    { raw: `{"jsonrpc":"2.0","id":"\\ud800","method":"ping","x\\udc00":1}` }, sentinel,
+    { raw: `{"jsonrpc":"2.0","id":6,"method":"ping","params":{"_meta":{"progressToken":"\\udbff"}}}` },
+    { cancel: S1 }, sentinel, { cancel: 7, params: { reason: S1 } }, sentinel,
+  ],
+  "surrogates modern": [
+    discover, m26("tools/list"), nw({ ...m26("tools/list", {}, { [PV]: S1 }), id: S1 }), nw(m26("tools/list", {}, { [INFO]: { name: S1, version: S2 } })),
+    nw(m26("tools/list", {}, { [CAPS]: { experimental: { [S1]: 1 } } })), nw(listen(S2, { toolsListChanged: true, resourceSubscriptions: [S1] })),
+    nw({ ...m26(`x${S1}`), id: 1 }), nw(call26(`no${S1}`, {})), nw(m26("initialize", { ...init().params, protocolVersion: S1 })), sentinel,
+  ],
+  "surrogates first message": [
+    nw({ ...m26("tools/list", {}, { [PV]: S2 }), id: 1 }), { notify: "notifications/initialized", params: { _meta: { ...E26, [PV]: S1 } } }, unpinned,
+    nw({ ...m26("tools/list", {}, { [PV]: "2026-07-28", [INFO]: { name: "c", version: "1", icons: [{ src: S1 }] } }), id: 2 }),
+  ],
+  nesting: [
+    init(), { notify: "notifications/initialized" },
+    deepq(1, "ping", `{"x":${nest(126)}}`), deepq(2, "ping", `{"x":${nest(127)}}`), deepq(3, "ping", `{"x":${nest(128)}}`),
+    deepq(4, "ping", `{"x":${nest(5000)}}`), deepq(5, "ping", `{"x":${nestObj(3000)},"y":"${S1}","z":1e400}`),
+    deepq(6, "ping", `{"x":${nest(200_000)}}`), deepq(7, "ping", `{"x":${nest(300, '"a\\u0000"')}}`),
+    deepq(8, "ping", `{"x":${nest(300, "1,")}}`), sentinel, deepq(9, "ping", `{"x":${nest(300, "01")}}`), sentinel,
+    deepq(10, "ping", `{"x":${nest(300, '"\\x"')}}`), sentinel, { raw: `${nest(500)}` }, sentinel,
+    deepq(11, "ping", `{"x":${nest(300)}}`, `,"y":${nest(300)}`), sentinel, deepq(undefined, "ping", `{"x":${nest(300)}}`, ',"id":1.5'), sentinel,
+    deepq(12, "tools/call", `{"name":"extract_symbol","arguments":{"symbol":${nest(300)},"x":${nest(300)}}}`),
+    deepq(13, "tools/call", `{"name":"subgraph_for_files","arguments":{"files":[${nest(300)}]}}`),
+    deepq(14, "tools/list", `{"cursor":${nestObj(400)}}`), deepq(15, "initialize", `{"protocolVersion":"2025-06-18","capabilities":${nestObj(300)},"clientInfo":{"name":"c","version":"0"}}`),
+  ],
+  "nesting modern": [
+    discover, m26("tools/list"),
+    deepq(1, "tools/list", `{"_meta":{"${PV}":"2026-07-28","${CAPS}":{"experimental":{"a":{"b":${nest(300)}}}}}}`),
+    deepq(2, "tools/list", `{"_meta":{"${PV}":"2026-07-28","${CAPS}":{"experimental":{"a":{"b":${nestObj(1000)}}}}}}`),
+    deepq(3, "tools/list", `{"_meta":{"${PV}":"2026-07-28","${CAPS}":{"experimental":{"a":${nest(300)}}}}}`),
+    deepq(4, "subscriptions/listen", `{"notifications":{"toolsListChanged":true,"x":${nest(400)}},"_meta":${JSON.stringify(E26)}}`),
+  ],
+};
+// The order of the answers to one chunk's messages (`Protocol._onrequest`
+// answers a missing method at once and a handler's result after its
+// microtasks, while serveStdio's pump delivers one message per turn).
+const legacyChunk = [
+  { id: 1, method: "ping" }, { id: 2, method: "nope" }, { id: 3, method: "tools/list", params: {} }, { id: 4, ...init() },
+  { id: 5, ...call("nosuch", {}) }, { id: 6, ...call("extract_symbol", { symbol: 5 }) }, { id: 7, method: "tools/call", params: {} },
+  { id: 8, method: "ping" }, { id: 9, method: "resources/list" }, { id: 10, method: "tools/list", params: { cursor: 5 } },
+  { id: 12, method: "ping" }, { id: 13, method: "initialize", params: {} }, { id: 14, method: "ping" }, { id: 15, method: "nope" },
+  { id: 16, method: "nope" }, { id: 17, method: "logging/setLevel", params: { level: "debug" } },
+];
+const order = {
+  "order legacy": [init(), { notify: "notifications/initialized" }, together(...legacyChunk), sentinel],
+  "order opening": [together({ id: 0, ...init() }, ...legacyChunk), sentinel],
+};
+if (!LIVE) {
+  const env = { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full" };
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0,
+    ...Object.entries({ ...infinity, ...surrogates, ...order }).map(([name, steps]) => ({ label: `[down] (repo) profile=full edge ${name}`, state: "down", cwd: repo, env, steps })),
+    {
+      label: "[down] (repo) bridge edge infinity", state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1" }, args: ["--existing-index-only"],
+      steps: [
+        init(), { notify: "notifications/initialized" }, rawq(1, "tools/call", { name: "document_search_status", arguments: { paths: ["<inf>"] } }),
+        rawq(2, "tools/call", { name: "semantic_search", arguments: { query: "<inf>", prefixes: [R] } }),
+        rawq(3, "tools/call", { name: "semantic_search", arguments: { query: "q", prefixes: "<-inf>" } }),
+      ],
+    },
+    {
+      label: "[fake] (repo) profile=full edge infinity cancel reason", state: "down", cwd: repo, fake: true,
+      env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome },
+      steps: [
+        init(), { notify: "notifications/initialized" }, held(call("extract_symbol", { symbol: sym }, progress)),
+        rawq(undefined, "notifications/cancelled", { requestId: "t", reason: "<inf>" }), sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+      ],
+    },
+    {
+      label: "[fake] (repo) profile=full edge surrogates daemon commands", state: "down", cwd: repo, fake: true,
+      env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome },
+      steps: [
+        init(), { notify: "notifications/initialized" }, nw(call("extract_symbol", { symbol: S1 }, progress), FAKE_HOLD_MS + 2000),
+        nw(call("list_symbols", { pattern: S2 }), FAKE_HOLD_MS + 2000),
+      ],
+    },
+  );
+}
+// A bridge call waiting on the fake daemon when a signal comes (the bridge
+// sets no handler), when stdin passes the read buffer or ends.
+const bridgeBusy = {
+  "SIGTERM during a call": [init(), { notify: "notifications/initialized" }, run("u", call("semantic_search", { query: "guide", prefixes: [`${R}/docs`] })), kill("SIGTERM")],
+  "SIGINT during a call modern": [discover, run("u", call26("document_search_status", { paths: [`${R}/README.md`] })), kill("SIGINT")],
+  "oversized line during a call": [
+    init(), { notify: "notifications/initialized" }, run("u", call("semantic_search", { query: "guide", prefixes: [`${R}/docs`] })),
+    stream(BRIDGE_LIMIT + 1, FAKE_HOLD_MS + 1000),
+  ],
+  "modern oversized line during a call": [discover, run("u", call26("document_search_status", { paths: [`${R}/README.md`] })), stream(BRIDGE_LIMIT + 1, FAKE_HOLD_MS + 1000)],
+  "stdin ends during a call": [init(), { notify: "notifications/initialized" }, run("u", call("document_search_status", { paths: [`${R}/README.md`] }))],
+};
+// The model tools with odd tool-call arguments, then each model tool on a
+// store that will not open (the fake home's store made unreadable, then its
+// mode put back).
+const STORE = path.join(fakeHome, "lancedb");
+let storeMode;
+const breakStore = { act: () => { storeMode ??= fs.statSync(STORE).mode & 0o7777; fs.chmodSync(STORE, 0); }, wait: 0 };
+const mendStore = { act: () => storeMode !== undefined && fs.chmodSync(STORE, storeMode), wait: 0 };
+const modelEdges = [
+  init(), { notify: "notifications/initialized" }, setReport(fakeHome), stubMode("findings"),
+  call("investigate", { question: "odd shapes please" }), breakStore, call("investigate", { question: "where is the total computed" }),
+  call("investigate", { question: "odd shapes again" }), call("review_commit", {}), call("review_risk", {}), mendStore,
+];
+if (!LIVE) {
+  const bridge = { cwd: repo, args: ["--existing-index-only"], fake: "bridge", env: { GMAX_NO_AUTOSTART: "1", GMAX_HOME: fakeHome } };
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0,
+    ...Object.entries(bridgeBusy).map(([name, steps]) => ({ label: `[fake] (repo) bridge edge ${name}`, state: "down", ...bridge, steps })),
+    {
+      label: "[fake] (repo) profile=full edge model tools", state: "down", cwd: repo, fake: "llm",
+      env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, ...gitEnv }, steps: modelEdges,
+    },
+  );
+}
+// semantic_search: filters, limits, scopes and projects, views, empty
+// results and bad arguments, through the daemon, with none, in this process
+// (GMAX_NO_DAEMON with the daemon up) and against the fake daemon, whose
+// held `search` is cancelled or answers "daemon not ready" (the fallback
+// then embeds in-process: no GMAX_NO_AUTOSTART, so the host is not
+// quarantined). The fake daemon's sessions compare each command it received.
+const ss = (a, extra) => call("semantic_search", { query, ...a }, extra);
+const semanticCalls = [
+  ss({ file: "math.ts" }), ss({ language: "py" }), ss({ role: "DEFINITION", limit: 5 }), ss({ path: "src" }), ss({ path: "src,tests" }),
+  ss({ exclude: "tests" }), ss({ path: "../x" }), ss({ path: "/etc" }), ss({ file: "nosuch.ts" }), ss({ language: "zz", detail: "code" }),
+  ss({ limit: 1 }), ss({ limit: 0 }), ss({ limit: 2.5 }), ss({ limit: 99 }), ss({ limit: -3 }),
+  ss({ detail: "full", limit: 2 }), ss({ detail: "code", context_lines: 2 }), ss({ detail: "code", context_lines: 2.5, limit: 2 }),
+  ss({ detail: "code", context_lines: 25, limit: 1 }), ss({ detail: "nope" }), ss({ mode: "symbol" }),
+  call("semantic_search", { query: "computeTotal", mode: "symbol", detail: "code" }), call("semantic_search", { query: "add", mode: "symbol" }),
+  ss({ min_score: 0.5 }), ss({ min_score: 2 }), ss({ min_score: 2, detail: "code" }), ss({ max_per_file: 1, limit: 8 }),
+  ss({ max_per_file: 1.5, limit: 8, detail: "code" }), ss({ name_pattern: "^comp", limit: 8 }), ss({ name_pattern: "(", limit: 2 }), ss({ name_pattern: "a{", limit: 2 }),
+  ss({ name_pattern: "total$", detail: "code", limit: 8 }), ss({ include_imports: true, limit: 4 }),
+  ss({ include_imports: true, detail: "code", limit: 4 }),
+  ss({ scope: "all", limit: 6 }), ss({ scope: "all", exclude_projects: "scratch" }), ss({ projects: "repo,scratch", detail: "code" }),
+  ss({ projects: "nosuch" }), ss({ exclude_projects: "nosuch" }), ss({ projects: "  " }), ss({ scope: "all", root: "repo" }),
+  ss({ scope: "all", path: "src" }), ss({ projects: "scratch", exclude: "x" }), ss({ scope: "project" }), ss({ scope: "all", mode: "symbol" }),
+  ss({ root: "scratch" }), ss({ root: "repo", detail: "full", limit: 1 }), ss({ root: "nosuch" }),
+  ss({ seed_files: "src/math.ts" }), ss({ seed_symbols: " add, multiply ,", limit: 4 }), ss({ seed_files: " , " }), ss({ history: true }),
+  ss({ limit: "3" }), call("semantic_search", { query: 5 }), ss({ detail: 4 }), ss({ include_imports: "yes" }), ss({ context_lines: "2" }),
+  ss({ history: 1 }), ss({ file: "math.ts" }, progress), ss({ scope: "all" }, progress),
+];
+const semantic = [init(), { notify: "notifications/initialized" }, ...semanticCalls];
+const semanticScopes = [
+  init(), { notify: "notifications/initialized" }, ss({}), ss({ scope: "all", limit: 6 }), ss({ projects: "repo,scratch", detail: "code" }),
+  ss({ exclude_projects: "scratch", mode: "symbol" }), ss({ projects: "nosuch" }), ss({ scope: "all", root: "repo" }), ss({ root: "scratch" }),
+  ss({ root: "nosuch" }), ss({ scope: "all" }, progress),
+];
+const semanticHeld = [
+  ...opened, hold, run("t", ss({}, progress)), { cancel: "t" }, release, sentinel,
+  hold, run("u", ss({ scope: "all" }, progress)), { cancel: "u", params: { reason: "r" } }, release, sentinel, ss({ limit: 1 }),
+];
+const semantic26 = [
+  discover, call26("semantic_search", { query, limit: 2 }), call26("semantic_search", { query, scope: "all" }, { progressToken: "p" }),
+  call26("semantic_search", { query: "" }),
+];
+const fakeSemantic = [
+  init(), { notify: "notifications/initialized" },
+  held(call("semantic_search", { query }, progress)), { cancel: "t", params: { reason: "stopped" } }, sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  held(call("semantic_search", { query, scope: "all" }, progress)), { cancel: "t" }, sentinel, { wait: FAKE_HOLD_MS + 1000 }, sentinel,
+  together({ id: "u", ...call("semantic_search", { query }) }, cancelled("u", "early")), sentinel,
+  ss({ file: "math.ts", seed_files: "src/math.ts", history: true, limit: 2 }, progress), ss({ projects: "repo,scratch", language: "ts" }),
+  ss({ path: "src", exclude: "src/format.ts", seed_symbols: "add" }), ss({ mode: "symbol", detail: "code", limit: 1 }),
+];
+if (!LIVE) {
+  const mine = edges.flatMap(([state, extra]) => [repo, neutral].flatMap((cwd) => {
+    const where = cwd === repo ? "repo" : "neutral";
+    const e = { ...extra, GMAX_MCP_TOOL_PROFILE: "full" };
+    return [
+      { label: `[${state}] (${where}) profile=full semantic`, state, cwd, env: e, steps: cwd === repo ? semantic : semanticScopes },
+      { label: `[${state}] (${where}) profile=full semantic modern`, state, cwd, env: e, steps: semantic26 },
+    ];
+  }));
+  mine.push(...[repo, neutral].map((cwd) => ({
+    label: `[bypass] (${cwd === repo ? "repo" : "neutral"}) profile=full semantic in-process`, state: "up", cwd,
+    env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_NO_DAEMON: "1" }, steps: semantic,
+  })));
+  mine.push(
+    ...edges.flatMap(([state, extra]) => [["core", "core"], [undefined, "unset"]].map(([profile, name]) => ({
+      label: `[${state}] (repo) profile=${name} semantic`, state, cwd: repo, env: { ...extra, ...(profile && { GMAX_MCP_TOOL_PROFILE: profile }) },
+      steps: [init(), ss({ limit: 2 }), ss({ scope: "all", detail: "full", limit: 1 }), ss({ root: "scratch" })],
+    }))),
+    { label: "[up] (repo) profile=full semantic secondary", state: "up", cwd: repo, env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_SECONDARY_STORE: "1" }, steps: semanticScopes },
+    { label: "[fake] (repo) profile=full semantic no-daemon local read cancelled", state: "down", cwd: repo, fake: true,
+      env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, GMAX_NO_DAEMON: "1" }, steps: semanticHeld },
+  );
+  mine.push({
+    label: "[fake] (repo) profile=full semantic cancels and fallback", state: "down", cwd: repo, fake: true,
+    env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome }, steps: fakeSemantic,
+  });
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
+}
 // --only <text>: replay just the sessions whose label contains it.
 if (args.only) sessions.splice(0, sessions.length, ...sessions.filter((s) => s.label.includes(String(args.only))));
 

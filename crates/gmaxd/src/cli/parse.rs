@@ -58,10 +58,13 @@ impl Level {
 }
 
 /// The option's default as Node computes it at definition time; the root's
-/// `--store` reads `GMAX_STORE`.
+/// `--store` reads `GMAX_STORE`, and `serve --port` reads `GMAX_PORT`.
 pub fn effective_default(cmd: &Cmd, o: &Opt) -> Option<Value> {
     if std::ptr::eq(cmd, root()) && o.long.as_deref() == Some("--store") {
         return std::env::var("GMAX_STORE").ok().filter(|v| !v.is_empty()).map(Value::String);
+    }
+    if root().find("serve").is_some_and(|s| std::ptr::eq(cmd, s)) && o.long.as_deref() == Some("--port") {
+        return Some(Value::String(std::env::var("GMAX_PORT").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "4444".into())));
     }
     o.default_value.as_ref().map(|d| d.value.clone())
 }

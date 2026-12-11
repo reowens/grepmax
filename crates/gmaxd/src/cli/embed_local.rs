@@ -134,12 +134,12 @@ pub struct Request<'a> {
 }
 
 /// What the search returned and the `[pool]` lines written while it ran.
-pub struct Searched {
-    pub response: anyhow::Result<SearchResponse>,
+pub struct Searched<T = SearchResponse> {
+    pub response: anyhow::Result<T>,
     pub log: Vec<String>,
 }
 
-impl Searched {
+impl<T> Searched<T> {
     /// Writes the `[pool]` lines to stderr.
     pub fn print_log(&self) {
         for line in &self.log {
@@ -153,6 +153,34 @@ fn spawn_line() -> String {
     let w = crate::daemon::commands::projects::host::workers(&global_root());
     let threads = w.setting["value"].as_f64().unwrap_or(1.0).max(1.0);
     format!("[pool] spawn PID:{} (1/{})", std::process::id(), crate::cli::out::js_number(threads))
+}
+
+/// `new Searcher(vectorDb)` in Node's CLI: `getWorkerPool()` spawns the
+/// process's pool, writing its `[pool]` line, the first time it is asked.
+pub fn spawn_pool() {
+    if !SPAWNED.swap(true, Ordering::SeqCst) {
+        crate::cli::out::stderr(&format!("{}\n", spawn_line()));
+    }
+}
+
+/// `Searcher.search` on a store with no table: the query is embedded
+/// before the search's first lookup creates the table. The `[pool]` lines,
+/// and the error the search throws when embedding fails.
+pub fn encode_only(query: &str) -> Searched<()> {
+    let mut log = vec![];
+    if !SPAWNED.swap(true, Ordering::SeqCst) {
+        log.push(spawn_line());
+    }
+    let (encoder, waited) = match encoder() {
+        Ok(e) => e,
+        Err(e) => return Searched { response: Err(e), log },
+    };
+    let started = Instant::now();
+    let response = encoder.encode_query(query).map(drop).map_err(|e| anyhow::anyhow!("query embedding failed: {e}"));
+    if response.is_ok() {
+        log.push(format!("[pool] encodeQuery waited {waited}ms, encoded {}ms", started.elapsed().as_millis()));
+    }
+    Searched { response, log }
 }
 
 /// `new Searcher(vectorDb).search(...)` over `store`, the query embedded

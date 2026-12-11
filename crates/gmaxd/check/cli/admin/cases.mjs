@@ -829,14 +829,14 @@ setTimeout(() => process.exit(0), 9000);`;
   return list.map(([name, args, setup, extra]) => ({ name: `repair ${name}`, argv: ["repair", ...args], setup: () => (stopHolder(), setup?.()), ...(extra ?? {}) }));
 }
 
-// llm and review (R6-4d). Every case is named `LR: ...` so `--only "LR:"`
+// llm, review and investigate (R6-4d). Every case is named `LR: ...` so `--only "LR:"`
 // runs just these. A throw inside an `llm` action is swallowed by its
 // `finally` (gracefulExit), so a failed config write exits 0 silently. No case lets a command start a daemon: a daemon-down run
 // of `llm start` or `review` is always quarantined or bypassed. The real
 // daemon is the harness's scratch `gmaxd serve`, whose `llm-start` fails
 // (LLM off, or GMAX_LLM_BINARY missing); every ok answer from the LLM side
-// comes from a scripted daemon, and the one that lets `review` reach Node's
-// `reviewCommit` is on a root with no diff, which returns before any model.
+// comes from a scripted daemon, and the model behind it is differ.mjs's
+// stub (a case's `llm`), whose requests are compared in <W>/llm.log.
 function llmReviewCases(ctx) {
   const store = () => {
     for (const d of ["lancedb", "cache"]) fs.cpSync(path.join(ctx.FIXTURE, "data", d), path.join(ctx.data, d), { recursive: true });
@@ -924,6 +924,19 @@ setTimeout(() => process.exit(0), 6000);`;
     git(ctx.W, ...gd, "commit", "-q", "-m", "second");
   };
   const viaGitDir = { GIT_DIR: gitDir, GIT_WORK_TREE: fixtureRepo };
+  // The foreground review and investigate: a daemon whose llm-start
+  // answers, and (with a case's `llm`) differ.mjs's stub model. `noNode`
+  // makes any hand-off fail, so a same result is Rust's own answer.
+  const llmUp = scripted({ "llm-start": { ok: true, running: true, pid: 1, port: 9, model: "stub-model.gguf" } });
+  const noNode = { GMAX_NODE: "/bin/false" };
+  // The review report under <W>/rc, which the snapshot reads, in place of
+  // the fixture's cache (the store's meta, which nothing here reads).
+  const reportCache = () => {
+    fs.rmSync(path.join(ctx.data, "cache"), { recursive: true, force: true });
+    fs.mkdirSync(path.join(ctx.W, "rc"), { recursive: true });
+    fs.symlinkSync(path.join(ctx.W, "rc"), path.join(ctx.data, "cache"));
+  };
+  const ask = (question, ...more) => ["investigate", question, "--root", fixtureRepo, ...more];
 
   // Reports live in <W>/rc through a `cache` symlink, as the snapshot skips
   // a directory named `cache`; the name is sha256 of the project root.
@@ -1027,7 +1040,17 @@ setTimeout(() => process.exit(0), 6000);`;
     ["review daemon up, binary missing", ["review", "--commit", "abc"], both(store, llmOn), { daemon: true }],
     ["review llm-start refused", ["review"], scripted({ "llm-start": { ok: false, error: "spawn failed" } })],
     ["review llm-start refused without error", ["review"], scripted({ "llm-start": { ok: false } })],
-    ["review hands off to reviewCommit, no diff", ["review"], scripted({ "llm-start": { ok: true, pid: 1, port: 9, model: "none" } }), { handoffs: ["review"] }],
+    ["review foreground, no diff", ["review"], scripted({ "llm-start": { ok: true, pid: 1, port: 9, model: "none" } })],
+    ["review foreground verbose, no diff", ["review", "-v"], scripted({ "llm-start": { ok: true, pid: 1, port: 9, model: "none" } })],
+    ["review foreground, findings", ["review", "--root", fixtureRepo], both(fixtureHistory, reportCache, llmUp), { env: viaGitDir, llm: "findings" }],
+    ["review foreground verbose, findings", ["review", "--root", fixtureRepo, "-v"], both(fixtureHistory, reportCache, llmUp), { env: viaGitDir, llm: "findings" }],
+    ["review foreground verbose, findings, no Node", ["review", "--root", fixtureRepo, "-v"], both(fixtureHistory, reportCache, llmUp), { env: { ...viaGitDir, ...noNode }, llm: "findings" }],
+    ["review foreground verbose, clean", ["review", "--root", fixtureRepo, "-v"], both(fixtureHistory, reportCache, llmUp), { env: viaGitDir, llm: "clean" }],
+    ["review foreground verbose, prose", ["review", "--root", fixtureRepo, "-v"], both(fixtureHistory, reportCache, llmUp), { env: viaGitDir, llm: "prose" }],
+    ["review foreground verbose, model fails", ["review", "--root", fixtureRepo, "-v"], both(fixtureHistory, reportCache, llmUp), { env: viaGitDir, llm: "fail" }],
+    ["review foreground verbose, model down", ["review", "--root", fixtureRepo, "-v"], both(fixtureHistory, reportCache, llmUp), { env: viaGitDir }],
+    ["review foreground verbose, quarantined pool", ["review", "--root", fixtureRepo, "-v"], both(fixtureHistory, reportCache, llmUp), { env: { ...viaGitDir, ...noAutostart }, llm: "findings" }],
+    ["review foreground verbose, history, empty home", ["review", "-v"], both(history, llmUp), { cwd: "repo", llm: "clean" }],
     ["review background bypassed", ["review", "--background"], undefined, { env: bypassed }],
     ["review background autostart env", ["review", "--background"], undefined, { env: noAutostart }],
     ["review background queued", ["review", "--background"], scripted({ review: { ok: true } })],
@@ -1035,6 +1058,27 @@ setTimeout(() => process.exit(0), 6000);`;
     ["review background refused", ["review", "--background"], scripted({ review: { ok: false, error: "review busy" } })],
     ["review background refused without error", ["review", "--background"], scripted({})],
     ["review background wins over foreground", ["review", "--background", "-v"], scripted({ review: { ok: true }, "llm-start": { ok: false, error: "not asked" } })],
+
+    // investigate
+    ["investigate, answers", ask("how is the total computed?"), both(store, llmUp), { llm: "findings" }],
+    ["investigate, answers, no Node", ask("how is the total computed?"), both(store, llmUp), { llm: "findings", env: noNode }],
+    ["investigate verbose, answers", ask("how is the total computed?", "-v"), both(store, llmUp), { llm: "findings" }],
+    ["investigate verbose, answers, no Node", ask("how is the total computed?", "-v"), both(store, llmUp), { llm: "findings", env: noNode }],
+    ["investigate verbose, one round", ask("how is the total computed?", "-v", "--rounds", "1"), both(store, llmUp), { llm: "findings" }],
+    ["investigate verbose, rounds not a number", ask("how is the total computed?", "-v", "--rounds", "abc"), both(store, llmUp), { llm: "findings" }],
+    ["investigate verbose, rounds over the cap", ask("loop until done", "-v", "--rounds", "25x"), both(store, llmUp), { llm: "findings" }],
+    ["investigate verbose, search limit", ask("loop over searches", "-v", "--rounds", "5"), both(store, llmUp), { llm: "findings" }],
+    ["investigate verbose, argument shapes", ask("odd argument shapes", "-v"), both(store, llmUp), { llm: "findings" }],
+    ["investigate, raw tool-call markup", ask("leak the markup"), both(store, llmUp), { llm: "findings" }],
+    ["investigate, no choices", ask("empty reply"), both(store, llmUp), { llm: "findings" }],
+    ["investigate, blank answer", ask("blank reply", "-v"), both(store, llmUp), { llm: "findings" }],
+    ["investigate, model down", ask("how is the total computed?"), both(store, llmUp)],
+    ["investigate, quarantined pool", ask("how is the total computed?"), both(store, llmUp), { llm: "findings", env: noAutostart }],
+    ["investigate, empty home", ["investigate", "how is the total computed?"], llmUp, { llm: "findings" }],
+    ["investigate, llm-start refused", ask("why?"), scripted({ "llm-start": { ok: false, error: "LLM is disabled. Run `gmax llm on` to enable." } })],
+    ["investigate bypassed", ask("why?"), undefined, { env: bypassed }],
+    ["investigate, root not added", ["investigate", "why?", "--root", "nope"]],
+    ["investigate, gpu embedding hands off", ask("how is the total computed?"), both(store, cfg({ modelTier: "small", vectorDim: 384, embedMode: "gpu" }), llmUp), { llm: "findings", handoffs: ["investigate"] }],
 
     ["review risk, not a git repo", ["review", "--risk"]],
     ["review risk agent, not a git repo", ["review", "--risk", "--agent"]],

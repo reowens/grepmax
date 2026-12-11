@@ -1,10 +1,10 @@
 //! `src/commands/review.ts`. `--risk` ranks the diff's symbols through
 //! `src/lib/review/risk.ts` on the store opened in-process, `--background`
 //! queues the daemon's `review`, and `report`, `clear` and `install` run
-//! here with `src/lib/llm/report.ts`. The foreground review runs here up to
-//! the daemon's `llm-start`; once the LLM server answers, `reviewCommit`
-//! (`src/lib/llm/review.ts`, which calls the model from the CLI process) has
-//! no Rust equivalent and goes to Node.
+//! here with `src/lib/llm/report.ts`. The foreground review asks the
+//! daemon's `llm-start`, then runs `reviewCommit` (`src/lib/llm/review.ts`)
+//! here as the daemon's port does, with its `-v` trace, over the store this
+//! process opens. Nothing goes to Node.
 
 use super::jsobj::{js_parse, js_pretty};
 use super::{js_str, node_fs_error, opt, opt_arg};
@@ -14,7 +14,11 @@ use crate::cli::out::{error, log};
 use crate::cli::parse::Invocation;
 use crate::cli::project::{ensure_project_paths, find_project_root, resolve_root_or_exit, with_local_store};
 use crate::cli::store_access::daemon_bypassed;
+use crate::cli::mcp::review::runtime;
+use crate::daemon::commands::llm::config::get_llm_config;
+use crate::daemon::commands::llm::review::{Context, ReviewResult, review_commit_traced};
 use crate::daemon::commands::llm::{diff, js, report, risk};
+use crate::store::Store;
 use crate::walk::node_path;
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
@@ -85,7 +89,39 @@ fn review(inv: &Invocation) -> i32 {
         error("Run `gmax llm on` to enable the LLM server.");
         return 1;
     }
-    crate::cli::hand_off()
+    match foreground(&root, commit_ref, js::truthy(inv.opts.get("verbose"))) {
+        Ok(r) if r.clean => log(&format!("{} — clean ({}s)", r.commit, js::number_string(r.duration))),
+        Ok(r) => {
+            log(&format!("{} — {} finding(s) ({}s)", r.commit, r.finding_count, js::number_string(r.duration)));
+            log("Run `gmax review report` to see details.");
+        }
+        Err(e) => {
+            error(&format!("Review failed: {e}"));
+            return 1;
+        }
+    }
+    0
+}
+
+/// `reviewCommit({ commitRef, projectRoot, verbose })`, as the MCP server's
+/// `review_commit` runs it: an empty diff answers before the store opens or
+/// the model's settings are read, the store opens at the context's first
+/// lookup, a store that does not open leaves the review without graph
+/// context, and a quarantined host's pool refuses the context gathering.
+fn foreground(root: &str, commit_ref: &str, verbose: bool) -> anyhow::Result<ReviewResult> {
+    if diff::extract_diff(commit_ref, root).is_none() {
+        if verbose {
+            crate::cli::out::stderr("[review] empty diff, skipping\n");
+        }
+        return Ok(ReviewResult { commit: commit_ref.into(), finding_count: 0, duration: 0.0, clean: true });
+    }
+    let (config, home) = (get_llm_config()?, global_root());
+    if let Some(reason) = ipc::daemon_start_denied_reason() {
+        let denied = Context::PoolDenied(format!("Worker spawn denied: {reason}"));
+        return runtime()?.block_on(review_commit_traced(denied, &home, &config, commit_ref, root, verbose));
+    }
+    let lancedb = ensure_project_paths(root).lancedb_dir;
+    runtime()?.block_on(review_commit_traced(Context::Cli(&lancedb), &home, &config, commit_ref, root, verbose))
 }
 
 /// `--risk`: Node's `VectorDB` connects only when a symbol is looked up, and
@@ -98,7 +134,7 @@ fn risk_ranking(root: &str, commit_ref: &str, agent: bool) -> i32 {
     let inputs = if symbols.is_empty() {
         vec![]
     } else {
-        create_missing_table(&paths.lancedb_dir, 3 * symbols.len());
+        create_missing_table_now(&paths.lancedb_dir, 3 * symbols.len());
         with_local_store(&paths.lancedb_dir, async |store| Ok(risk::gather_risk_inputs(commit_ref, root, store).await))
             .unwrap_or_else(|_| {
                 symbols
@@ -120,29 +156,61 @@ fn risk_ranking(root: &str, commit_ref: &str, agent: bool) -> i32 {
 }
 
 /// `ensureTable()` as each of Node's lookups (callers, location, tests per
-/// symbol) runs it on a store with no table: all of them find it missing
-/// and log the create, one of them makes it. A store whose mutation is
-/// refused, or whose disk is critically low, is left without one.
-fn create_missing_table(lancedb_dir: &str, lookups: usize) {
+/// symbol) runs it on a store with no table, under a lease of its own. A
+/// store whose mutation is refused, or whose disk is critically low, is left
+/// without one.
+fn create_missing_table_now(lancedb_dir: &str, lookups: usize) {
     use crate::lease::{Options, StoreLease};
-    if crate::daemon::commands::indexing::fts::write_gate(std::path::Path::new(lancedb_dir)).is_err() {
-        return;
-    }
-    let dim = super::globalcfg::read_global_config().get("vectorDim").and_then(Value::as_f64).unwrap_or(384.0);
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else { return };
     let Ok(mut lease) = StoreLease::acquire_shared(Options::new(lancedb_dir).role("gmax")) else { return };
-    let _: anyhow::Result<()> = rt.block_on(async {
-        let mut table = crate::write::table::WriteTable::connect(lancedb_dir).await?;
-        if table.open_existing().await?.is_some() {
-            return Ok(());
-        }
-        table.vector_dim = dim as i32;
-        for _ in 1..lookups {
-            crate::cli::out::error(&format!("[db] Creating table ({}d)", js::number_string(dim)));
-        }
-        table.ensure_table().await.map(drop)
-    });
+    let _ = rt.block_on(create_missing_table(lancedb_dir, lookups));
     let _ = lease.release();
+}
+
+/// Node's `VectorDB` at its first lookup (`getDb`, then `ensureTable`): the
+/// shared lease, then the table, created when missing, then the store. The
+/// caller releases the lease when done.
+pub(crate) async fn open_on_first_lookup(lancedb_dir: &str, lookups: usize) -> anyhow::Result<(Store, crate::lease::StoreLease)> {
+    use crate::lease::{Options, StoreLease};
+    crate::cli::project::install_lance_log();
+    let mut lease = StoreLease::acquire_shared(Options::new(lancedb_dir).role("gmax"))?;
+    let opened = async {
+        create_missing_table(lancedb_dir, lookups).await?;
+        Store::open(lancedb_dir).await
+    };
+    match opened.await {
+        Ok(store) => Ok((store, lease)),
+        Err(e) => {
+            let _ = lease.release();
+            Err(e)
+        }
+    }
+}
+
+/// Whether the store already has its table.
+pub(crate) async fn has_table(lancedb_dir: &str) -> bool {
+    match crate::write::table::WriteTable::connect(lancedb_dir).await {
+        Ok(table) => matches!(table.open_existing().await, Ok(Some(_))),
+        Err(_) => false,
+    }
+}
+
+/// `ensureTable()` as each of `lookups` concurrent lookups runs it on a
+/// store with no table: all of them find it missing and log the create, one
+/// of them makes it. A refused mutation or a critically low disk answers
+/// its refusal and makes none.
+pub(crate) async fn create_missing_table(lancedb_dir: &str, lookups: usize) -> anyhow::Result<()> {
+    let mut table = crate::write::table::WriteTable::connect(lancedb_dir).await?;
+    if table.open_existing().await?.is_some() {
+        return Ok(());
+    }
+    crate::daemon::commands::indexing::fts::write_gate(std::path::Path::new(lancedb_dir))?;
+    let dim = super::globalcfg::read_global_config().get("vectorDim").and_then(Value::as_f64).unwrap_or(384.0);
+    table.vector_dim = dim as i32;
+    for _ in 1..lookups {
+        crate::cli::out::error(&format!("[db] Creating table ({}d)", js::number_string(dim)));
+    }
+    table.ensure_table().await.map(drop)
 }
 
 /// `readReport(projectRoot)`: `None` when the file cannot be read or parsed.

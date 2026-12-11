@@ -40,7 +40,13 @@ fn resolve_cross_project(inv: &Invocation) -> Result<CrossProject, Failure> {
     if !(flag(inv, "allProjects") || projects.is_some()) {
         return Ok(CrossProject { active: false, roots: vec![], warnings: vec![] });
     }
-    let all: Vec<_> = list_projects()?.into_iter().filter(|p| p.status.as_deref() != Some("error")).collect();
+    Ok(cross_project_scope(projects, opt_str(inv, "excludeProjects"), &list_projects()?))
+}
+
+/// `resolveCrossProjectScope` once it is active, over `registered`;
+/// `projects` is the option when it is a non-empty string.
+pub fn cross_project_scope(projects: Option<&str>, exclude: Option<&str>, registered: &[crate::generation::registry::ProjectEntry]) -> CrossProject {
+    let all: Vec<_> = registered.iter().filter(|p| p.status.as_deref() != Some("error")).collect();
     let by_name = |n: &str| all.iter().rev().find(|p| p.name == n);
     let mut warnings = vec![];
     let resolve = |csv: Option<&str>| {
@@ -53,7 +59,7 @@ fn resolve_cross_project(inv: &Invocation) -> Result<CrossProject, Failure> {
         }
         (found, missing)
     };
-    let (excluded, ex_missing) = resolve(opt_str(inv, "excludeProjects"));
+    let (excluded, ex_missing) = resolve(exclude);
     if !ex_missing.is_empty() {
         warnings.push(format!("Unknown --exclude-projects: {}", ex_missing.join(", ")));
     }
@@ -68,7 +74,7 @@ fn resolve_cross_project(inv: &Invocation) -> Result<CrossProject, Failure> {
     } else {
         all.iter().filter(|p| !excluded_root(&p.root)).collect()
     };
-    Ok(CrossProject { active: true, roots: included.iter().map(|p| (p.root.clone(), p.name.clone())).collect(), warnings })
+    CrossProject { active: true, roots: included.iter().map(|p| (p.root.clone(), p.name.clone())).collect(), warnings }
 }
 
 /// `getServerForProject(root)` through `listServers()`: a live per-project
@@ -134,7 +140,7 @@ fn needs_tty_formatter(inv: &Invocation, cross: bool) -> bool {
 /// beyond `(?:`, lookaround and named groups, no possessive quantifiers, no
 /// POSIX classes, and only escapes both read alike. Anything else goes to
 /// Node, which may also reject it and skip the filter.
-fn js_compatible_pattern(p: &str) -> bool {
+pub fn js_compatible_pattern(p: &str) -> bool {
     if !p.is_ascii() || p.contains("[:") || ["++", "*+", "?+", "}+"].iter().any(|q| p.contains(q)) {
         return false;
     }

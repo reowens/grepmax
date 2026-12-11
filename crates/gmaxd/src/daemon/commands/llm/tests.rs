@@ -123,10 +123,10 @@ fn context_sections_follow_the_budget_and_skip_failures() {
         ("related", "(none)".to_string()),
         ("related", "(file not indexed)".to_string()),
     ];
-    assert_eq!(review::assemble_context(&settled), format!("### Callers & Dependents\n{big}\n"));
+    assert_eq!(review::Kept::from(&settled).assemble(), format!("### Callers & Dependents\n{big}\n"));
     let small = vec![("impact", "dep: a\t1".to_string()), ("related", "rev: b\t2".to_string()), ("peek", "p".to_string())];
     assert_eq!(
-        review::assemble_context(&small),
+        review::Kept::from(&small).assemble(),
         "### Callers & Dependents\np\n\n### Impact Analysis\ndep: a\t1\n\n### Related Files\nrev: b\t2\n"
     );
 }

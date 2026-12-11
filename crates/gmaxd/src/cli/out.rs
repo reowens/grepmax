@@ -58,14 +58,19 @@ pub fn help_width(error: bool) -> usize {
     columns(if error { 2 } else { 1 }).unwrap_or(80)
 }
 
-/// `JSON.stringify` for the values gmax prints.
+/// `JSON.stringify` for the values gmax prints, a client's infinities and
+/// lone surrogates (`js_json`) included.
 pub fn json_stringify(v: &Value) -> String {
+    super::js_json::finish(stringify(v))
+}
+
+fn stringify(v: &Value) -> String {
     match v {
         Value::Number(n) => n.as_f64().map(js_number).unwrap_or_else(|| n.to_string()),
-        Value::Array(a) => format!("[{}]", a.iter().map(json_stringify).collect::<Vec<_>>().join(",")),
+        Value::Array(a) => format!("[{}]", a.iter().map(stringify).collect::<Vec<_>>().join(",")),
         Value::Object(o) => format!(
             "{{{}}}",
-            o.iter().map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap_or_default(), json_stringify(v))).collect::<Vec<_>>().join(",")
+            o.iter().map(|(k, v)| format!("{}:{}", serde_json::to_string(k).unwrap_or_default(), stringify(v))).collect::<Vec<_>>().join(",")
         ),
         _ => v.to_string(),
     }

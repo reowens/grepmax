@@ -30,18 +30,18 @@ fn nullish<'a>(values: impl IntoIterator<Item = Option<&'a Value>>) -> Option<&'
 }
 
 /// `searchResultPath(r)`.
-fn result_path(r: &Value) -> String {
+pub(super) fn result_path(r: &Value) -> String {
     nullish([r.get("path"), r.get("metadata").and_then(|m| m.get("path"))]).map(js_string).unwrap_or_default()
 }
 
 /// `searchResultStartLine(r)`.
-fn start_line(r: &Value) -> f64 {
+pub(super) fn start_line(r: &Value) -> f64 {
     let meta = r.get("generated_metadata").and_then(|m| m.get("start_line"));
     nullish([r.get("startLine"), r.get("start_line"), meta]).map_or(0.0, |v| num(Some(v)))
 }
 
 /// `searchResultEndLine(r, fallbackStart)`.
-fn end_line(r: &Value, fallback: f64) -> f64 {
+pub(super) fn end_line(r: &Value, fallback: f64) -> f64 {
     let meta = r.get("generated_metadata").and_then(|m| m.get("end_line"));
     nullish([r.get("endLine"), r.get("end_line"), meta]).map_or(fallback, |v| num(Some(v)))
 }
@@ -148,7 +148,7 @@ fn context(exec: &Exec, ctx: &StoreCtx, topic: &str, budget: f64, limit: f64) ->
 
 /// `searchStore`'s `daemonErrorMessage`: the error and hint that are
 /// non-empty strings, joined.
-fn search_error(resp: &Value) -> String {
+pub(super) fn search_error(resp: &Value) -> String {
     let parts: Vec<&str> = [resp.get("error"), resp.get("hint")].into_iter().flatten().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect();
     if parts.is_empty() { "daemon search failed".into() } else { parts.join(": ") }
 }

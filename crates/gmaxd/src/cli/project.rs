@@ -205,7 +205,7 @@ impl log::Log for LanceLog {
     fn flush(&self) {}
 }
 
-fn install_lance_log() {
+pub(crate) fn install_lance_log() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         if log::set_logger(&LanceLog).is_ok() {

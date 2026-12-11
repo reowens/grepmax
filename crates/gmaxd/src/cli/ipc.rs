@@ -66,7 +66,7 @@ pub fn send_until(cmd: &Value, timeout_ms: Option<u64>, aborted: Option<&dyn Fn(
         Ok(s) => s,
         Err(e) => return fail(&errno_name(&e)),
     };
-    if let Err(e) = socket.write_all(format!("{cmd}\n").as_bytes()) {
+    if let Err(e) = socket.write_all(format!("{}\n", super::js_json::finish(cmd.to_string())).as_bytes()) {
         return fail(&errno_name(&e));
     }
     let mut buf: Vec<u8> = vec![];
@@ -346,7 +346,7 @@ pub fn ensure_daemon_running() -> Result<bool, String> {
 pub fn send_streaming(cmd: &Value, mut on_progress: impl FnMut(&Value), timeout_ms: Option<u64>) -> Result<Value, String> {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(STREAMING_TIMEOUT_MS));
     let socket = UnixStream::connect(socket_path()).map_err(|e| errno_name(&e))?;
-    (&socket).write_all(format!("{cmd}\n").as_bytes()).map_err(|e| errno_name(&e))?;
+    (&socket).write_all(format!("{}\n", super::js_json::finish(cmd.to_string())).as_bytes()).map_err(|e| errno_name(&e))?;
     socket.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(&socket);
     let mut line = Vec::new();

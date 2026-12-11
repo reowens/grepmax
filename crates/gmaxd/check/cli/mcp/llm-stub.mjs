@@ -11,8 +11,9 @@
 // Investigate turns are chosen by words in the question: `hold` waits HOLD_MS
 // before answering (a cancel lands meanwhile), `leak` answers raw tool-call
 // markup, `loop` calls `search` every round, `empty` answers no choices,
-// `fail` answers 500, `blank` answers empty content; anything else calls
-// every tool once, then answers. A review answers by `stub.review`:
+// `fail` answers 500, `blank` answers empty content, `shapes` calls every
+// tool with arguments that are not an object; anything else calls every
+// tool once, then answers. A review answers by `stub.review`:
 // "findings" or "clean" after HOLD_MS (so its rounded duration is the same
 // on both sides, and a cancel lands meanwhile), "prose" or "fail" at once.
 import * as fs from "node:fs";
@@ -49,6 +50,12 @@ function investigateTurn(body) {
   if (/\bblank\b/.test(question)) return { json: completion(assistant("", "nothing to say")) };
   if (/\bleak\b/.test(question)) {
     return { json: completion(assistant("<tool_call>\n<function=peek>\n<parameter=symbol>add</parameter>\n</function>\n</tool_call>", "I will peek.")) };
+  }
+  if (/\bshapes\b/.test(question) && round === 0 && !final) {
+    const shapes = ["null", "[1]", '"s"', "5", "true", '["q"]'];
+    const calls = ["search", "trace", "peek", "impact", "related", "nosuch"].flatMap((name) => shapes.map((a, i) => fn(`call_${name}_${i}`, name, a)));
+    calls.push({ type: "function", function: { name: "peek" }, id: "call_bare" });
+    return { json: completion(assistant(null, "Odd arguments.", calls), "tool_calls") };
   }
   if (/\bloop\b/.test(question) && !final) {
     return { json: completion(assistant(null, `round ${round}`, [fn(`call_${round}`, "search", { query: "add two numbers", max_count: 2 })]), "tool_calls") };

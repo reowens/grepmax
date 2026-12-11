@@ -27,6 +27,7 @@ mod recover;
 mod remove;
 mod repair;
 pub(crate) mod review;
+mod serve;
 mod setup;
 mod setup_clack;
 mod summarize;
@@ -37,7 +38,7 @@ use super::parse::Invocation;
 use crate::cli::store_access::js_string;
 use serde_json::Value;
 
-pub const COMMANDS: &[&str] = &["add", "compact", "config", "decline", "doctor", "fts-refresh", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "investigate", "llm", "plugin", "recover", "remove", "repair", "review", "setup", "summarize", "uninstall-droid", "uninstall-opencode", "watch"];
+pub const COMMANDS: &[&str] = &["add", "compact", "config", "decline", "doctor", "fts-refresh", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "investigate", "llm", "plugin", "recover", "remove", "repair", "review", "serve", "setup", "summarize", "uninstall-droid", "uninstall-opencode", "watch"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
@@ -46,6 +47,7 @@ pub fn run(inv: &Invocation) -> i32 {
         _ if inv.path.first() == Some(&"plugin") => install_plugin::run(inv),
         _ if inv.path.first() == Some(&"llm") => llm::run(inv),
         _ if inv.path.first() == Some(&"review") => review::run(inv),
+        _ if inv.path.first() == Some(&"serve") => serve::run(inv),
         "add" => add::run(inv),
         "compact" => compact::run(inv),
         "config" => config::run(inv),

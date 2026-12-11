@@ -25,11 +25,11 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
-const MAX_SEARCHES: usize = 3;
+pub(crate) const MAX_SEARCHES: usize = 3;
 
-const SYSTEM_PROMPT: &str = "You are a code investigation agent. You answer questions about codebases by using tools to gather evidence, then synthesizing a clear answer.\n\nTools (use the right tool for the job):\n- search: Find symbols and files by meaning. Use short, specific queries (e.g. \"search handler\" not \"find the function that handles search requests\"). Returns filepath:line symbol [ROLE] — snippet.\n- peek: BEST FIRST TOOL after finding a symbol. Shows signature + callers + callees in one call. Use this to understand a symbol quickly.\n- trace: Full call graph — all callers and callees with locations. Use when peek isn't detailed enough.\n- impact: What depends on this symbol/file? Use when the question is about change effects or breakage.\n- related: Files coupled by shared symbols. Use when the question is about file relationships.\n\nStrategy:\n1. Search once or twice to find the right symbol names and file locations.\n2. IMMEDIATELY switch to peek/trace/impact once you have a symbol name. Do NOT keep searching for the same thing with different queries.\n3. Use impact when the question involves \"what would break\" or \"what depends on\".\n4. Answer as soon as you have enough evidence. You do not need to use all rounds.\n\nRules:\n- Never call search more than 3 times total. After 2 searches you should have symbol names — use peek/trace/impact from there.\n- If a tool returns \"(not found)\" or \"(no results)\", try a slightly different symbol name, not a longer description.\n- Cite specific files, line numbers, and symbol names in your answer.\n- If you cannot find the answer, say so. Do not hallucinate.\n- Be concise — 2-5 paragraphs maximum.";
+pub(crate) const SYSTEM_PROMPT: &str = "You are a code investigation agent. You answer questions about codebases by using tools to gather evidence, then synthesizing a clear answer.\n\nTools (use the right tool for the job):\n- search: Find symbols and files by meaning. Use short, specific queries (e.g. \"search handler\" not \"find the function that handles search requests\"). Returns filepath:line symbol [ROLE] — snippet.\n- peek: BEST FIRST TOOL after finding a symbol. Shows signature + callers + callees in one call. Use this to understand a symbol quickly.\n- trace: Full call graph — all callers and callees with locations. Use when peek isn't detailed enough.\n- impact: What depends on this symbol/file? Use when the question is about change effects or breakage.\n- related: Files coupled by shared symbols. Use when the question is about file relationships.\n\nStrategy:\n1. Search once or twice to find the right symbol names and file locations.\n2. IMMEDIATELY switch to peek/trace/impact once you have a symbol name. Do NOT keep searching for the same thing with different queries.\n3. Use impact when the question involves \"what would break\" or \"what depends on\".\n4. Answer as soon as you have enough evidence. You do not need to use all rounds.\n\nRules:\n- Never call search more than 3 times total. After 2 searches you should have symbol names — use peek/trace/impact from there.\n- If a tool returns \"(not found)\" or \"(no results)\", try a slightly different symbol name, not a longer description.\n- Cite specific files, line numbers, and symbol names in your answer.\n- If you cannot find the answer, say so. Do not hallucinate.\n- Be concise — 2-5 paragraphs maximum.";
 
-const FORCE_FINAL_MESSAGE: &str = "You have used all available tool rounds. Synthesize your final answer now from the evidence gathered.";
+pub(crate) const FORCE_FINAL_MESSAGE: &str = "You have used all available tool rounds. Synthesize your final answer now from the evidence gathered.";
 
 /// `TOOLS`, in the order and shape the request carries them.
 static TOOLS: LazyLock<Value> = LazyLock::new(|| {
@@ -53,7 +53,7 @@ fn tool_call_leak_hint(model: &str) -> String {
 }
 
 /// `finalizeAnswer(content, modelName)`.
-fn finalize_answer(content: Option<&Value>, model: &str) -> String {
+pub(crate) fn finalize_answer(content: Option<&Value>, model: &str) -> String {
     let text = if js::truthy(content) { js::string(content) } else { String::new() };
     if !text.is_empty() && RAW_TOOL_CALL.is_match(&text) {
         return tool_call_leak_hint(model);
@@ -100,20 +100,23 @@ fn run(exec: &Exec, question: &str, root: &str, max_rounds: f64) -> Result<Optio
     if !embed_local::can_embed(&crate::generation::config::read_global_config(&global_root())) {
         return Ok(None);
     }
-    let answered = with_local_store(&lancedb, async |store| Ok(exec::cancellable(exec, rounds(&config, store, question, root, max_rounds)).await))
-        .map_err(|f| anyhow!("{}", f.message()))?;
+    let answered = with_local_store(&lancedb, async |store| {
+        let mut tools = Opened { store, root };
+        Ok(exec::cancellable(exec, rounds(&config, question, max_rounds, false, &mut tools)).await)
+    })
+    .map_err(|f| anyhow!("{}", f.message()))?;
     match answered {
-        Ok(answer) => answer.map(Some),
+        Ok(investigated) => investigated.map(|i| Some(i.answer)),
         Err(f) => bail!("{}", f.message()),
     }
 }
 
 /// `{role, content}` and `{role, tool_call_id, content}` messages.
-fn message(role: &str, content: &str) -> Value {
+pub(crate) fn message(role: &str, content: &str) -> Value {
     json!({"role": role, "content": content})
 }
 
-fn tool_message(call: &Value, content: &str) -> Value {
+pub(crate) fn tool_message(call: &Value, content: &str) -> Value {
     let mut m = Map::new();
     m.insert("role".into(), json!("tool"));
     if let Some(id) = call.get("id") {
@@ -124,7 +127,7 @@ fn tool_message(call: &Value, content: &str) -> Value {
 }
 
 /// One `chat.completions.create` call: its first choice's message.
-async fn complete(config: &LlmConfig, messages: &[Value], tools: bool) -> Result<Value> {
+pub(crate) async fn complete(config: &LlmConfig, messages: &[Value], tools: bool) -> Result<Value> {
     let mut body = Map::new();
     body.insert("model".into(), json!(config.model_name()));
     body.insert("messages".into(), json!(messages));
@@ -140,25 +143,69 @@ async fn complete(config: &LlmConfig, messages: &[Value], tools: bool) -> Result
     }
 }
 
-/// The rounds: tool calls answered until the model answers without one, or
-/// the round cap forces a final answer with no tools offered.
-async fn rounds(config: &LlmConfig, store: &Store, question: &str, root: &str, max_rounds: f64) -> Result<String> {
+/// How the rounds run a tool call: over the store each caller opens its own
+/// way.
+pub(crate) trait Tools {
+    async fn run(&mut self, name: &str, args: &Map<String, Value>) -> String;
+}
+
+/// Every tool over a store opened before the rounds.
+pub(crate) struct Opened<'a> {
+    pub store: &'a Store,
+    pub root: &'a str,
+}
+
+impl Tools for Opened<'_> {
+    async fn run(&mut self, name: &str, args: &Map<String, Value>) -> String {
+        execute(name, args, self.store, self.root).await
+    }
+}
+
+/// `investigate()`'s result.
+pub(crate) struct Investigated {
+    pub answer: String,
+    pub rounds: f64,
+    pub tool_calls: usize,
+}
+
+/// `investigate()`'s rounds, for the MCP server and the CLI alike: tool calls
+/// answered until the model answers without one, or the round cap forces a
+/// final answer with no tools offered. With `verbose`, the CLI's trace on
+/// stderr.
+pub(crate) async fn rounds(config: &LlmConfig, question: &str, max_rounds: f64, verbose: bool, tools: &mut impl Tools) -> Result<Investigated> {
+    let trace = |line: &str| {
+        if verbose {
+            crate::cli::out::stderr(&format!("{line}\n"));
+        }
+    };
     let model = config.model_name();
     let mut messages = vec![message("system", SYSTEM_PROMPT), message("user", question)];
-    let mut searches = 0;
+    let (mut searches, mut tool_calls, mut rounds) = (0, 0, 0.0);
     let mut round = 0.0;
     while round < max_rounds {
-        round += 1.0;
+        rounds = round + 1.0;
+        let started = std::time::Instant::now();
         let reply = complete(config, &messages, true).await?;
+        let ms = started.elapsed().as_millis();
         let calls = reply.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default();
+        let r = crate::cli::out::js_number(round);
         if calls.is_empty() {
-            return Ok(finalize_answer(reply.get("content"), &model));
+            trace(&format!("[R{r}] Final answer ({ms}ms)"));
+            return Ok(Investigated { answer: finalize_answer(reply.get("content"), &model), rounds, tool_calls });
+        }
+        trace(&format!("[R{r}] {ms}ms — {} tool call(s)", calls.len()));
+        if verbose && js::truthy(reply.get("content")) {
+            let reasoning = strip_think_tags(&js::string(reply.get("content")));
+            if !reasoning.is_empty() {
+                trace(&format!("  (reasoning) {reasoning}"));
+            }
         }
         messages.push(reply);
         for call in &calls {
             if call.get("type") != Some(&json!("function")) {
                 continue;
             }
+            tool_calls += 1;
             let function = call.get("function");
             let name = js::string(function.and_then(|f| f.get("name")));
             let raw = js::string(function.and_then(|f| f.get("arguments")));
@@ -172,9 +219,13 @@ async fn rounds(config: &LlmConfig, store: &Store, question: &str, root: &str, m
                     let limit = format!(
                         "(search limit reached — you have used {MAX_SEARCHES} searches. Use peek, trace, or impact to investigate the symbols you already found.)"
                     );
+                    trace(&format!("  {name}() — BLOCKED (limit)"));
                     messages.push(tool_message(call, &limit));
                     continue;
                 }
+            }
+            if verbose {
+                trace(&format!("  {name}({})", crate::cli::out::json_stringify(&parsed)));
             }
             // Each tool reads one argument first; on `null` that read throws.
             let first = match name.as_str() {
@@ -186,19 +237,55 @@ async fn rounds(config: &LlmConfig, store: &Store, question: &str, root: &str, m
             };
             let result = match (first, parsed.as_object()) {
                 (Some(key), None) if parsed.is_null() => format!("(error: Cannot read properties of null (reading '{key}'))"),
-                (_, args) => execute(&name, &args.cloned().unwrap_or_default(), store, root).await,
+                (_, args) => tools.run(&name, &args.cloned().unwrap_or_default()).await,
             };
+            if verbose {
+                let lines: Vec<&str> = result.split('\n').collect();
+                for line in lines.iter().take(5) {
+                    trace(&format!("    {line}"));
+                }
+                if lines.len() > 5 {
+                    trace(&format!("    ... ({} more lines)", lines.len() - 5));
+                }
+            }
             messages.push(tool_message(call, &result));
         }
+        round += 1.0;
     }
+    trace(&format!("[R{}] Round cap reached, forcing final answer", crate::cli::out::js_number(max_rounds)));
     messages.push(message("user", FORCE_FINAL_MESSAGE));
     let reply = complete(config, &messages, false).await?;
-    Ok(finalize_answer(reply.get("content"), &model))
+    Ok(Investigated { answer: finalize_answer(reply.get("content"), &model), rounds: rounds + 1.0, tool_calls })
+}
+
+/// What `executeTool` answers before any lookup: an unknown tool, or the
+/// first argument missing.
+pub(crate) fn refused(name: &str, args: &Map<String, Value>) -> Option<String> {
+    let (key, missing) = match name {
+        "search" => ("query", "(error: missing query)"),
+        "trace" | "peek" => ("symbol", "(error: missing symbol)"),
+        "impact" => ("target", "(error: missing target)"),
+        "related" => ("file", "(error: missing file)"),
+        _ => return Some(format!("(error: unknown tool: {name})")),
+    };
+    (!js::truthy(args.get(key))).then(|| missing.to_string())
+}
+
+/// How many lookups a tool that passed [`refused`] starts at once before any
+/// finishes: `impact` on a symbol looks up dependents and tests together,
+/// `impact` on a file path resolves it first, the rest look up once.
+pub(crate) fn first_lookups(name: &str, args: &Map<String, Value>) -> usize {
+    if name != "impact" {
+        return 1;
+    }
+    let target = js::string(args.get("target"));
+    let file_like = target.contains('/') || (target.contains('.') && !target.contains(' '));
+    if file_like { 1 } else { 2 }
 }
 
 /// `executeTool(name, args, ctx)`: `search` and `trace` here, the rest as
 /// the review runs them; a failing tool answers `(error: …)`.
-async fn execute(name: &str, args: &Map<String, Value>, store: &Store, root: &str) -> String {
+pub(crate) async fn execute(name: &str, args: &Map<String, Value>, store: &Store, root: &str) -> String {
     let out = match name {
         "search" => search(args, store, root).await,
         "trace" => trace(args, store, root).await,

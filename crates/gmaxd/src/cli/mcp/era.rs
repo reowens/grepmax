@@ -8,6 +8,7 @@
 
 use super::message;
 use super::rpc::type_issue;
+use crate::cli::js_json;
 use serde_json::{Map, Value, json};
 
 /// `SUPPORTED_MODERN_PROTOCOL_VERSIONS`.
@@ -32,7 +33,7 @@ pub fn has_claim(params: Option<&Value>) -> bool {
 
 /// `envelopeClaimVersion(params)`.
 pub fn claim_version(params: Option<&Value>) -> Option<&str> {
-    meta_of(params)?.get(PROTOCOL_VERSION)?.as_str()
+    js_json::str_of(meta_of(params)?.get(PROTOCOL_VERSION)?)
 }
 
 /// `carriesValidModernEnvelopeClaim(params)`, with `isModernProtocolVersion`'s
@@ -55,7 +56,7 @@ fn invalid(expected: &str, v: Option<&Value>, path: &str, out: &mut Issues) {
 }
 
 fn string(v: Option<&Value>, path: &str, out: &mut Issues) {
-    if !v.is_some_and(Value::is_string) {
+    if v.and_then(js_json::str_of).is_none() {
         invalid("string", v, path, out);
     }
 }
@@ -257,7 +258,7 @@ pub fn listen_filter(params: Option<&Value>) -> Option<Value> {
         }
     }
     if let Some(subs) = filter.get("resourceSubscriptions")
-        && !subs.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+        && !subs.as_array().is_some_and(|a| a.iter().all(|s| js_json::str_of(s).is_some()))
     {
         return None;
     }

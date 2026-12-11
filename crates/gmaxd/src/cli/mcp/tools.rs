@@ -7,6 +7,7 @@ use super::{context, summary};
 use super::files;
 use super::history;
 use super::{investigate, review};
+use super::semantic;
 use super::status;
 use crate::cli::home::global_root;
 use crate::cli::store_access::{Failure, js_string};
@@ -41,6 +42,7 @@ pub const PORTED: &[&str] = &[
     "review_commit",
     "review_report",
     "review_risk",
+    "semantic_search",
 ];
 
 /// `ok(text, structuredContent)`.
@@ -146,6 +148,7 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
         "review_commit" => review::review_commit(exec, &ctx, &args),
         "review_report" => review::review_report(&ctx, &args),
         "review_risk" => review::review_risk(exec, &ctx, &args),
+        "semantic_search" => semantic::semantic_search(exec, &ctx, &args),
         other => unreachable!("{other} is not a ported tool"),
     };
     if let Err(e) = exec.check() {

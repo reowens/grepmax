@@ -14,7 +14,7 @@ mod extract;
 mod skeleton;
 mod symbols;
 pub(crate) mod peek;
-mod search;
+pub(crate) mod search;
 pub(crate) mod search_format;
 pub(crate) mod search_libs;
 mod search_render;

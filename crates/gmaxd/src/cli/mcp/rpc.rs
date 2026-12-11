@@ -19,7 +19,7 @@
 use super::era::{self, MODERN, SUBSCRIPTION_ID};
 use super::exec::{Exec, Signal};
 use super::{message, schema, tools};
-use crate::cli::{out, repo_status, table};
+use crate::cli::{js_json, out, repo_status, table};
 use serde_json::{Map, Value, json};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,7 +99,7 @@ impl Server {
     /// `onerror`, as `console.error("[MCP] Transport error:", error)` prints it.
     fn report(&self, text: &str) {
         if self.report_errors {
-            out::stderr(&format!("[ERROR] [MCP] Transport error: {text}\n"));
+            out::stderr(&format!("[ERROR] [MCP] Transport error: {}\n", js_json::plain(text)));
         }
     }
 }
@@ -136,24 +136,19 @@ fn unsupported(id: &Value, requested: &str) {
 
 /// A zod `invalid_type` issue as `JSON.stringify(issues, null, 2)` shows it.
 pub(super) fn type_issue(expected: &str, path: &[&str], got: Option<&Value>) -> Value {
-    let received = match got {
-        None => "undefined",
-        Some(Value::Null) => "null",
-        Some(Value::Array(_)) => "array",
-        Some(Value::Object(_)) => "object",
-        Some(Value::String(_)) => "string",
-        Some(Value::Number(_)) => "number",
-        Some(Value::Bool(_)) => "boolean",
-    };
+    let received = js_json::type_name(got);
     json!({"expected": expected, "code": "invalid_type", "path": path, "message": format!("Invalid input: expected {expected}, received {received}")})
 }
 
 fn dump(issues: &[Value]) -> String {
-    serde_json::to_string_pretty(issues).unwrap_or_default()
+    js_json::finish(serde_json::to_string_pretty(issues).unwrap_or_default())
 }
 
 fn is_type(v: Option<&Value>, ty: &str) -> bool {
-    matches!((ty, v), ("string", Some(Value::String(_))) | ("object" | "record", Some(Value::Object(_))))
+    match ty {
+        "string" => v.and_then(js_json::str_of).is_some(),
+        _ => matches!(v, Some(Value::Object(_))),
+    }
 }
 
 /// The strict `JSONRPCMessageSchema` union: `Some((id, method))` for a
@@ -185,7 +180,7 @@ pub(super) fn serve_as(server: Server) -> i32 {
             Input::Line(line) => {
                 let text = String::from_utf8_lossy(&line);
                 let text = text.strip_suffix('\r').unwrap_or(&text);
-                if let Some(v) = message::parse(text) {
+                if let Some(v) = js_json::parse(text) {
                     conn.on_message(&v);
                 }
             }
@@ -442,7 +437,7 @@ impl Conn {
     /// `answerLegacyRejection` with `modernOnlyStrictRejection`'s
     /// `modern-only-missing-envelope` cell.
     fn reject_legacy(&self, id: &Value, params: Option<&Value>) {
-        let requested = params.and_then(|p| p.get("protocolVersion")).and_then(Value::as_str);
+        let requested = params.and_then(|p| p.get("protocolVersion")).and_then(js_json::str_of);
         let (message, data) = match requested {
             Some(v) => (format!("Unsupported protocol version: {v}"), json!({"supported": [MODERN], "requested": v})),
             None => ("Unsupported protocol version: the request did not name a protocol version".to_string(), json!({"supported": [MODERN]})),
@@ -519,7 +514,7 @@ impl Conn {
                 // A `reason` that is not a string fails the notification's
                 // schema, and the SDK drops it without a word.
                 let reason = params.as_ref().and_then(|p| p.get("reason"));
-                if reason.is_some_and(|r| !r.is_string()) {
+                if reason.is_some_and(|r| js_json::str_of(r).is_none()) {
                     return;
                 }
                 for running in self.in_flight.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -565,7 +560,7 @@ impl Conn {
                 if !issues.is_empty() {
                     return error(id, -32603, &dump(&issues));
                 }
-                let asked = p.and_then(|p| p.get("protocolVersion")).and_then(Value::as_str).unwrap_or("");
+                let asked = p.and_then(|p| p.get("protocolVersion")).and_then(js_json::str_of).unwrap_or("");
                 let version = if LEGACY_VERSIONS.contains(&asked) { asked } else { LEGACY_VERSIONS[0] };
                 let mut answer =
                     json!({"protocolVersion": version, "capabilities": {"tools": {"listChanged": true}}, "serverInfo": server.info()});
@@ -583,7 +578,7 @@ impl Conn {
                 self.result(id, method, answer, modern);
             }
             "tools/list" => {
-                if let Some(c) = p.and_then(|p| p.get("cursor")).filter(|c| !c.is_string()) {
+                if let Some(c) = p.and_then(|p| p.get("cursor")).filter(|c| js_json::str_of(c).is_none()) {
                     return error(id, -32603, &dump(&[type_issue("string", &["params", "cursor"], Some(c))]));
                 }
                 self.result(id, method, json!({"tools": server.tools}), modern);
@@ -598,7 +593,7 @@ impl Conn {
     fn call(&mut self, id: &Value, p: Option<&Map<String, Value>>, modern: bool) {
         let invalid = |issue: Value| error(id, -32602, &format!("Invalid tools/call request: {}", dump(&[issue])));
         let Some(p) = p else { return invalid(type_issue("object", &["params"], None)) };
-        let Some(name) = p.get("name").and_then(Value::as_str) else {
+        let Some(name) = p.get("name").and_then(js_json::str_of) else {
             return invalid(type_issue("string", &["params", "name"], p.get("name")));
         };
         if let Some(a) = p.get("arguments").filter(|a| !a.is_object()) {

@@ -19,14 +19,14 @@ use crate::generation::registry::{RawEntry, RegistryConflict, WORKTREE_REFUSAL, 
 use crate::walk::node_path::{dirname, resolve};
 use serde_json::{Map, Value, json};
 
-const BLOCKED_ROOTS_DESCRIPTION: &str = "home, /, /Users, /tmp, /private, /var, /usr, /opt, /etc, /System, /Library, /Applications";
+pub(crate) const BLOCKED_ROOTS_DESCRIPTION: &str = "home, /, /Users, /tmp, /private, /var, /usr, /opt, /etc, /System, /Library, /Applications";
 
 fn home_dir() -> String {
     std::env::var("HOME").unwrap_or_default()
 }
 
 /// `isBlockedProjectRoot(root)`.
-fn is_blocked_project_root(root: &str) -> bool {
+pub(crate) fn is_blocked_project_root(root: &str) -> bool {
     let home = home_dir();
     let blocked = [
         home.clone(),

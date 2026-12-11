@@ -497,8 +497,8 @@ command, option or help text changes) and prints Node's help and errors.
   `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
   (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
 - **Hand-offs:** a ported command whose path has no Rust equivalent yet (Node's first-run setup
-  and indexing, the compaction rewrite, a foreground `gmax review` once `llm-start` answers ok)
-  calls `cli::hand_off()`
+  and indexing, the compaction rewrite, `gmax investigate` on an embedding setup other than the
+  CPU tier) calls `cli::hand_off()`
   before printing anything, which runs Node with the command line as typed
   (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
 - **Searching with no daemon:** `search`, `context` and `skeleton` topics and MCP
@@ -512,6 +512,8 @@ command, option or help text changes) and prints Node's help and errors.
 - **MCP** (`cli/mcp/`) answers only with `GMAX_RUST_MCP=1` until every tool is ported, and the
   same switch selects `gmax mcp --existing-index-only` (`documents.rs`); an unported tool returns
   a tool error naming it. The server speaks both protocol eras (2025 and 2026-07-28, `era.rs`),
+  reads each line as `JSON.parse` does (`cli/js_json.rs`, shared with `gmax serve`'s bodies:
+  `Infinity`, lone surrogates and any depth, written back as `JSON.stringify` writes them),
   checks every message as the SDK's schemas do (`message.rs`), runs each tool call on its own
   thread with its own cancel signal (`rpc.rs`), and answers `notifications/cancelled` for
   running, queued, local and bridge calls (`ipc::send_until`). The tool catalog is dumped from Node's server by
@@ -530,6 +532,7 @@ the Rust binary on a scratch home and compares them byte for byte:
 | `check/cli/read/read.mjs --rust <gmaxd> --out <dir> [--commands a,b] [--live <project root>]` | read commands in the phases down, up and bypass; `--live` adds read-only cases against the live daemon |
 | `check/cli/admin/differ.mjs --rust <gmaxd> --out <dir>` | admin commands: output and every file left in the tree; keep `<dir>` short, as the daemon's socket path has a length limit |
 | `check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir>` | fixed JSON-RPC sessions, every stdout line, and in the `[fake]` sessions each step's query log lines and fake-daemon commands; its `--live` mode takes a watch lease under the real home |
+| `check/cli/serve/serve.mjs --rust <gmaxd> --out <dir>` | `gmax serve`, `serve status` and `serve stop` in the phases cli, down, fake and real: output, exit, every raw HTTP response (only `Date` masked), servers.json, the background log, a shutdown-time bucket and the fake daemon's lines; `<dir>` under /tmp and at most 40 characters |
 
 All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
 from run to run (pids, timings, timestamps, disk-free figures); a difference left in a run is a
