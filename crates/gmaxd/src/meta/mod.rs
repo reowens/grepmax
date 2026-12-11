@@ -48,7 +48,7 @@ fn available_disk_bytes(dir: &Path) -> Option<u64> {
 }
 
 /// `assertFreshDiskMutationAllowed`.
-fn assert_fresh_disk_mutation_allowed(path: &Path) -> Result<()> {
+pub(crate) fn assert_fresh_disk_mutation_allowed(path: &Path) -> Result<()> {
     match available_disk_bytes(path) {
         Some(b) if (b as f64) >= disk_critical_bytes() => Ok(()),
         _ => bail!("Disk critically low or unknown — writes suspended"),

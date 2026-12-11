@@ -666,6 +666,168 @@ function setupCases(ctx) {
   ];
 }
 
+// --- repair ------------------------------------------------------------------
+
+// The status probe reads the table's width; `--fts` and `--rebuild` only ask
+// a daemon. Store copies sit under `lancedb`, which the snapshot lists but
+// does not open, so a rebuild's result shows in its output lines.
+function repairCases(ctx) {
+  const reg = path.join(ctx.data, "projects.json");
+  const table = path.join(ctx.data, "lancedb", "chunks.lance");
+  const store = () => {
+    for (const d of ["lancedb", "cache"]) fs.cpSync(path.join(ctx.FIXTURE, "data", d), path.join(ctx.data, d), { recursive: true });
+    fs.copyFileSync(path.join(ctx.FIXTURE, "data", "projects.json"), reg);
+  };
+  const both = (...fns) => () => fns.forEach((f) => f());
+  const cfg = (v) => () => write(path.join(ctx.data, "config.json"), typeof v === "string" ? v : json(v));
+  const manifests = () => fs.readdirSync(path.join(table, "_versions")).sort().map((n) => path.join(table, "_versions", n));
+  const entry = (root, name, status) => ({ root, name, vectorDim: 384, modelTier: "small", embedMode: "cpu", lastIndexed: "", chunkCount: 0, status });
+  // A rebuild indexes every registered root, so it gets a repo inside the tree.
+  const scratchRepo = () => () => {
+    store();
+    registered(ctx, [entry(gitRepo(ctx), "repo", "indexed")]);
+  };
+  const safety = () => write(path.join(ctx.home, ".gmax", "safety-stop.json"), json({ schemaVersion: 1, at: 1, reason: "test stop" }));
+  const marker = () => write(path.join(ctx.data, "autostart-disabled"), "");
+  const noAutostart = { env: { GMAX_NO_AUTOSTART: "1" } };
+  const toNode = { handoffs: ["repair"] };
+  // An exclusive store lease held past the 10 s a shared acquire waits. The
+  // holder outlives its run, so the next setup kills it before it can
+  // release into a fresh tree.
+  let holder = null;
+  const stopHolder = () => {
+    if (!holder) return;
+    try {
+      process.kill(holder, "SIGKILL");
+    } catch {}
+    for (let i = 0; i < 50 && fs.existsSync(`/proc/${holder}`); i++) spawnSync("sleep", ["0.05"]);
+    holder = null;
+  };
+  const holdExclusive = () => {
+    const lancedb = path.join(ctx.data, "lancedb");
+    const env = { PATH: "/usr/bin:/bin", HOME: ctx.home, GMAX_HOME: ctx.data };
+    const child = spawn(ctx.RUST, ["lease", "--store", lancedb, "--mode", "exclusive", "--hold-ms", "11500"], { detached: true, stdio: "ignore", env });
+    child.unref();
+    holder = child.pid;
+    const owner = path.join(`${lancedb}.lease`, "exclusive-intent", "owner.json");
+    for (let i = 0; i < 100 && !fs.existsSync(owner); i++) spawnSync("sleep", ["0.1"]);
+  };
+  const indices = path.join(table, "_indices");
+  // A scripted daemon on the socket: pings answer with `caps`, any other
+  // command with its lines from `replies`. It exits after `requests`
+  // requests (the ready ping, the capability ping, then the command)
+  // without unlinking the socket, so both sides leave the same file.
+  const fakeDaemon = (caps, replies = {}, requests = 3) => () => {
+    store();
+    const sock = path.join(ctx.data, "daemon.sock");
+    const script = `const net = require("node:net");
+let left = ${requests};
+const replies = ${JSON.stringify(replies)};
+net.createServer((c) => {
+  let buf = "";
+  c.on("error", () => {});
+  c.on("data", (d) => {
+    buf += d;
+    const nl = buf.indexOf("\\n");
+    if (nl < 0) return;
+    const cmd = JSON.parse(buf.slice(0, nl)).cmd;
+    const lines = cmd === "ping" ? [{ ok: true, ready: true, capabilities: ${JSON.stringify(caps)} }] : replies[cmd] ?? [{ ok: false, error: "unknown command" }];
+    c.end(lines.map((l) => JSON.stringify(l) + "\\n").join(""), () => { if (--left === 0) process.exit(0); });
+  });
+}).listen(${JSON.stringify(sock)});
+setTimeout(() => process.exit(0), 9000);`;
+    spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" }).unref();
+    for (let i = 0; i < 100 && !fs.existsSync(sock); i++) spawnSync("sleep", ["0.1"]);
+  };
+  const fts = (...lines) => fakeDaemon({ ftsBuild: 1 }, { "fts-build": lines });
+  const rebuild = (...lines) => fakeDaemon({ exclusiveGenerationRebuild: 1 }, { "repair-v2": lines });
+  const list = [
+    ["fixture store", [], store],
+    ["empty home", [], undefined],
+    ["store dir without table", [], () => fs.mkdirSync(path.join(ctx.data, "lancedb"), { recursive: true })],
+    ["empty table dir", [], () => fs.mkdirSync(table, { recursive: true })],
+    ["width mismatch", [], both(store, cfg({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" }))],
+    ["mismatch counts indexed and pending", [], both(store, cfg({ modelTier: "standard", vectorDim: 768 }), () => registered(ctx, [entry(path.join(ctx.W, "a"), "a", "indexed"), entry(path.join(ctx.W, "b"), "b", "pending"), entry(path.join(ctx.W, "c"), "c", "error"), { ...entry(path.join(ctx.W, "d"), "d"), status: undefined }]))],
+    ["mismatch, empty home", [], cfg({ vectorDim: 768 })],
+    ["config without width", [], both(store, cfg({ modelTier: "small" }))],
+    ["config width as string", [], both(store, cfg({ modelTier: "small", vectorDim: "384" }))],
+    ["config width fraction", [], both(store, cfg({ vectorDim: 384.5 }))],
+    ["config bad json", [], both(store, cfg("{nope"))],
+    ["config array", [], both(store, cfg("[1,2]"))],
+    ["gemma2 profile", [], both(store, cfg({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" }))],
+    ["broken registry", [], both(store, () => write(reg, "[{"))],
+    ["registry not an array", [], both(store, () => write(reg, "{}\n"))],
+    ["invalid registry entry", [], both(store, () => registered(ctx, [{ root: "", name: "x" }]))],
+    ["registry is a directory", [], both(store, () => (fs.rmSync(reg), fs.mkdirSync(reg))), toNode],
+    ["latest manifest empty", [], () => (store(), fs.truncateSync(manifests()[0], 0)), toNode],
+    ["latest manifest unparseable", [], () => (store(), fs.writeFileSync(manifests()[0], "x".repeat(40))), toNode],
+    ["all manifests empty", [], () => (store(), manifests().forEach((f) => fs.truncateSync(f, 0))), toNode],
+    ["no manifests", [], () => (store(), fs.rmSync(path.join(table, "_versions"), { recursive: true }))],
+    ["data files missing", [], () => (store(), fs.rmSync(path.join(table, "data"), { recursive: true }))],
+    ["quarantined, store present", [], store, noAutostart],
+    ["quarantined, no store", [], undefined, noAutostart],
+    ["marker, no store", [], marker],
+    ["safety stop, no store", [], safety],
+    ["safety stop, store present", [], both(store, safety)],
+    ["disk critical, no store", [], undefined, { env: { GMAX_DISK_CRITICAL_GB: "1000000000" } }],
+    ["disk critical, store present", [], store, { env: { GMAX_DISK_CRITICAL_GB: "1000000000" } }],
+    ["read-only home, no store", [], () => fs.chmodSync(ctx.data, 0o555), toNode],
+    ["daemon up", [], store, { daemon: true }],
+    ["help", ["--help"], undefined],
+    ["unknown option", ["--bogus"], undefined],
+    ["fts with rebuild", ["--fts", "--rebuild"], store],
+    ["rebuild with fts", ["--rebuild", "--fts"], store, noAutostart],
+    ["fts quarantined", ["--fts"], store, noAutostart],
+    ["fts marker", ["--fts"], both(store, marker)],
+    ["rebuild safety stop", ["--rebuild"], both(store, safety)],
+    ["rebuild quarantined", ["--rebuild"], store, noAutostart],
+    ["fts bypassed", ["--fts"], store, { env: { GMAX_NO_DAEMON: "1" } }],
+    ["rebuild bypassed", ["--rebuild"], store, { env: { GMAX_NO_DAEMON: "1" } }],
+    ["fts gemma2 profile", ["--fts"], store, { env: { GMAX_GEMMA_PROFILE: "1" } }],
+    ["rebuild gemma2 config", ["--rebuild"], both(store, cfg({ modelTier: "gemma2", vectorDim: 768 }))],
+    ["fts gemma2, bypassed", ["--fts"], store, { env: { GMAX_GEMMA_PROFILE: "1", GMAX_NO_DAEMON: "1" } }],
+    ["fts daemon up", ["--fts"], store, { daemon: true }],
+    ["fts daemon up, empty home", ["--fts"], undefined, { daemon: true }],
+    // An absent root stays pending, where a real one may finish indexing before either side asks.
+    ["fts daemon up, pending project", ["--fts"], both(store, () => registered(ctx, [entry("/mnt/gmax-absent-volume/proj", "offline", "pending")])), { daemon: true }],
+    ["fts no daemon", ["--fts"], store, { handoffs: ["watch --daemon -b"] }],
+    ["fts daemon up, indexes missing", ["--fts"], () => (store(), fs.rmSync(indices, { recursive: true })), { daemon: true }],
+    ["fts daemon up, index files truncated", ["--fts"], () => {
+      store();
+      for (const f of fs.readdirSync(indices, { recursive: true })) {
+        const p = path.join(indices, f);
+        if (fs.statSync(p).isFile()) fs.truncateSync(p, 0);
+      }
+    }, { daemon: true }],
+    ["rebuild daemon up", ["--rebuild"], scratchRepo(), { daemon: true }],
+    ["rebuild daemon up, standard config", ["--rebuild"], both(scratchRepo(), cfg({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })), { daemon: true }],
+    ["exclusive lease held", [], both(store, holdExclusive)],
+    ["fts daemon without the capability", ["--fts"], fakeDaemon({ exclusiveGenerationRebuild: 1 }, {}, 2)],
+    ["fts capability as a string", ["--fts"], fakeDaemon({ ftsBuild: "1" }, {}, 2)],
+    ["fts capabilities not an object", ["--fts"], fakeDaemon(1, {}, 2)],
+    ["rebuild daemon without the capability", ["--rebuild"], fakeDaemon({ ftsBuild: 1 }, {}, 2)],
+    ["fts built", ["--fts"], fts({ ok: true, status: "built", elapsedMs: 1234 })],
+    ["fts built, no time", ["--fts"], fts({ ok: true })],
+    ["fts refused", ["--fts"], fts({ ok: false, error: "daemon is paused" })],
+    ["fts refused, no error", ["--fts"], fts({ ok: false, error: null })],
+    ["rebuild progress and warning", ["--rebuild"], rebuild(
+      { type: "progress", phase: "lease" },
+      { type: "heartbeat" },
+      { type: "progress", phase: "index", project: "repo", processed: 1, total: 2, message: "indexing" },
+      { type: "progress", phase: 7, project: 3, processed: "1", total: 2 },
+      { type: "progress", message: "no phase" },
+      { type: "done", ok: true, completed: 2, total: 2, warning: "watchers restarted late" },
+    )],
+    ["rebuild done, no counts", ["--rebuild"], rebuild({ type: "done", ok: true, completed: null })],
+    ["rebuild refused with blockers", ["--rebuild"], rebuild({ type: "done", ok: false, error: "store busy", blockers: [{ role: "gmax", pid: 12 }, { pid: 3 }, 5, "x"] })],
+    ["rebuild refused, null blocker", ["--rebuild"], rebuild({ type: "done", ok: false, blockers: [null] })],
+    ["rebuild refused, no blockers", ["--rebuild"], rebuild({ type: "done", ok: false, error: "nothing registered" })],
+    ["rebuild error line", ["--rebuild"], rebuild({ ok: false, error: "protocol mismatch" })],
+    ["rebuild closed before done", ["--rebuild"], rebuild({ type: "progress", phase: "lease" })],
+  ];
+  return list.map(([name, args, setup, extra]) => ({ name: `repair ${name}`, argv: ["repair", ...args], setup: () => (stopHolder(), setup?.()), ...(extra ?? {}) }));
+}
+
 export function cases(ctx) {
-  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...setupCases(ctx)];
+  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...repairCases(ctx), ...setupCases(ctx)];
 }
