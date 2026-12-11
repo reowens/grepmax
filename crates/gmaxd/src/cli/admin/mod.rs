@@ -19,12 +19,14 @@ mod install_plugin;
 mod install_util;
 mod investigate;
 mod jsobj;
+mod llm;
 // Shared by the admin commands; add, index and watch use what remove does not.
 #[allow(dead_code)]
 mod procs;
 mod recover;
 mod remove;
 mod repair;
+mod review;
 mod setup;
 mod setup_clack;
 mod summarize;
@@ -35,12 +37,15 @@ use super::parse::Invocation;
 use crate::cli::store_access::js_string;
 use serde_json::Value;
 
-pub const COMMANDS: &[&str] = &["add", "compact", "config", "decline", "doctor", "fts-refresh", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "investigate", "plugin", "recover", "remove", "repair", "setup", "summarize", "uninstall-droid", "uninstall-opencode", "watch"];
+pub const COMMANDS: &[&str] = &["add", "compact", "config", "decline", "doctor", "fts-refresh", "index", "install-claude-code", "install-codex", "install-droid", "install-opencode", "investigate", "llm", "plugin", "recover", "remove", "repair", "review", "setup", "summarize", "uninstall-droid", "uninstall-opencode", "watch"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
-        // `plugin add` and `plugin remove` share leaf names with top-level commands.
+        // `plugin`, `llm` and `review` subcommands share leaf names with top-level
+        // commands.
         _ if inv.path.first() == Some(&"plugin") => install_plugin::run(inv),
+        _ if inv.path.first() == Some(&"llm") => llm::run(inv),
+        _ if inv.path.first() == Some(&"review") => review::run(inv),
         "add" => add::run(inv),
         "compact" => compact::run(inv),
         "config" => config::run(inv),

@@ -3,6 +3,7 @@
 // that seeds the tree, env overrides (undefined removes a variable), and the
 // Node hand-offs the Rust side is expected to make.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -828,6 +829,282 @@ setTimeout(() => process.exit(0), 9000);`;
   return list.map(([name, args, setup, extra]) => ({ name: `repair ${name}`, argv: ["repair", ...args], setup: () => (stopHolder(), setup?.()), ...(extra ?? {}) }));
 }
 
+// llm and review (R6-4d). Every case is named `LR: ...` so `--only "LR:"`
+// runs just these. A throw inside an `llm` action is swallowed by its
+// `finally` (gracefulExit), so a failed config write exits 0 silently. No case lets a command start a daemon: a daemon-down run
+// of `llm start` or `review` is always quarantined or bypassed. The real
+// daemon is the harness's scratch `gmaxd serve`, whose `llm-start` fails
+// (LLM off, or GMAX_LLM_BINARY missing); every ok answer from the LLM side
+// comes from a scripted daemon, and the one that lets `review` reach Node's
+// `reviewCommit` is on a root with no diff, which returns before any model.
+function llmReviewCases(ctx) {
+  const store = () => {
+    for (const d of ["lancedb", "cache"]) fs.cpSync(path.join(ctx.FIXTURE, "data", d), path.join(ctx.data, d), { recursive: true });
+    fs.copyFileSync(path.join(ctx.FIXTURE, "data", "projects.json"), path.join(ctx.data, "projects.json"));
+  };
+  const both = (...fns) => () => fns.forEach((f) => f?.());
+  const cfg = (v) => () => write(path.join(ctx.data, "config.json"), typeof v === "string" ? v : json(v));
+  const llmOn = cfg({ modelTier: "small", vectorDim: 384, embedMode: "cpu", llmEnabled: true });
+  const marker = () => write(path.join(ctx.data, "autostart-disabled"), "");
+  const safety = () => write(path.join(ctx.home, ".gmax", "safety-stop.json"), json({ schemaVersion: 1, at: 1, reason: "test stop" }));
+  const noAutostart = { GMAX_NO_AUTOSTART: "1" };
+  const bypassed = { GMAX_NO_DAEMON: "1" };
+  // A scripted daemon on the socket: pings answer ready, a command in
+  // `replies` its line, any other `unknown command`. It stays up for 6 s,
+  // as the two sides ping a different number of times, and never unlinks
+  // the socket, so both sides leave the same file.
+  const scripted = (replies) => () => {
+    const sock = path.join(ctx.data, "daemon.sock");
+    const script = `const net = require("node:net");
+const replies = ${JSON.stringify(replies)};
+net.createServer((c) => {
+  let buf = "";
+  c.on("error", () => {});
+  c.on("data", (d) => {
+    buf += d;
+    const nl = buf.indexOf("\\n");
+    if (nl < 0) return;
+    const cmd = JSON.parse(buf.slice(0, nl)).cmd;
+    const line = cmd === "ping" ? { ok: true, ready: true } : replies[cmd] ?? { ok: false, error: "unknown command" };
+    c.end(JSON.stringify(line) + "\\n");
+  });
+}).listen(${JSON.stringify(sock)});
+setTimeout(() => process.exit(0), 6000);`;
+    spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" }).unref();
+    for (let i = 0; i < 100 && !fs.existsSync(sock); i++) spawnSync("sleep", ["0.1"]);
+  };
+  const running = { ok: true, running: true, pid: 4242, port: 8080, model: "/models/qwen/qwen2.5-coder-7b.gguf", uptime: 125.5 };
+
+  // Repos with real history, built with a fixed identity and clock.
+  const git = (cwd, ...args) => {
+    const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
+    const r = spawnSync("git", ["-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", ...args], { cwd, env, encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  };
+  const realRepo = (rel = "repo") => {
+    const root = path.join(ctx.W, rel);
+    fs.mkdirSync(root, { recursive: true });
+    git(root, "init", "-q", "--template=");
+    fs.mkdirSync(path.join(root, ".git", "hooks"), { recursive: true });
+    return root;
+  };
+  // Two commits in <W>/repo: the second adds `scale` and changes `alpha`.
+  const history = () => {
+    const root = realRepo();
+    write(path.join(root, "src", "a.ts"), "export function alpha(n: number): number {\n  return n + 1;\n}\n\nexport function beta(n: number): number {\n  return alpha(n) * 2;\n}\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "first");
+    write(path.join(root, "src", "a.ts"), "export function alpha(n: number): number {\n  return n + 2;\n}\n\nexport function beta(n: number): number {\n  return alpha(n) * 2;\n}\n\nexport function scale(n: number): number {\n  return beta(n) * 3;\n}\n");
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "second");
+    // The index holds the setup's file times; nothing here reads it.
+    fs.rmSync(path.join(root, ".git", "index"));
+  };
+  // History for the shared fixture repo, kept in <W>/.cache/g (which the
+  // snapshot skips) and read through GIT_DIR, so the fixture is never
+  // written: HEAD adds `add`, `multiply` and `runApp` back.
+  const gitDir = path.join(ctx.W, ".cache", "g");
+  const fixtureRepo = path.join(ctx.FIXTURE, "repo");
+  const fixtureHistory = () => {
+    store();
+    const wt = path.join(ctx.W, ".cache", "wt");
+    fs.cpSync(fixtureRepo, wt, { recursive: true });
+    const gd = ["--git-dir", gitDir, "--work-tree", wt];
+    git(ctx.W, "init", "-q", "--template=", "--separate-git-dir", gitDir, wt);
+    fs.rmSync(path.join(wt, ".git"), { force: true });
+    const math = fs.readFileSync(path.join(wt, "src", "math.ts"), "utf8");
+    const app = fs.readFileSync(path.join(wt, "src", "app.ts"), "utf8");
+    write(path.join(wt, "src", "math.ts"), math.slice(math.indexOf("export class Calculator")));
+    write(path.join(wt, "src", "app.ts"), app.slice(0, app.indexOf("export function runApp")));
+    git(ctx.W, ...gd, "add", "-A");
+    git(ctx.W, ...gd, "commit", "-q", "-m", "first");
+    write(path.join(wt, "src", "math.ts"), math);
+    write(path.join(wt, "src", "app.ts"), app);
+    git(ctx.W, ...gd, "add", "-A");
+    git(ctx.W, ...gd, "commit", "-q", "-m", "second");
+  };
+  const viaGitDir = { GIT_DIR: gitDir, GIT_WORK_TREE: fixtureRepo };
+
+  // Reports live in <W>/rc through a `cache` symlink, as the snapshot skips
+  // a directory named `cache`; the name is sha256 of the project root.
+  const reportFor = (root, body) => () => {
+    fs.mkdirSync(path.join(ctx.W, "rc"), { recursive: true });
+    fs.symlinkSync(path.join(ctx.W, "rc"), path.join(ctx.data, "cache"));
+    if (body === undefined) return;
+    const file = path.join(ctx.W, "rc", `review-${createHash("sha256").update(root).digest("hex").slice(0, 16)}.json`);
+    if (body === "<dir>") fs.mkdirSync(file);
+    else write(file, typeof body === "string" ? body : json(body));
+  };
+  const repoReport = (body) => both(() => gitRepo(ctx), reportFor(path.join(ctx.W, "repo"), body));
+  const finding = (over) => ({ file: "src/a.ts", line: 3, severity: "error", category: "security", symbol: "alpha", message: "unchecked input", evidence: ["src/a.ts:2 return n + 1"], suggestion: "validate n", ...over });
+  const review = (over) => ({ commit: "abc1234", message: "fix alpha", timestamp: "2026-12-01T10:00:00.000Z", duration_seconds: 12.5, findings: [], summary: "", clean: true, ...over });
+  const fullReport = {
+    session_start: "2026-12-01T09:00:00.000Z",
+    reviews: [
+      review({}),
+      review({ commit: "def5678", message: "add beta — ünïcode", duration_seconds: 3, clean: false, findings: [finding({}), finding({ file: "src/deep/b.py", line: 7, severity: "warning", category: "logic_error", evidence: [], suggestion: "" }), finding({ severity: "info", evidence: ["one", 2, null, ["x", "y"]], suggestion: 0, line: "9" })] }),
+    ],
+    summary: { commits_reviewed: 2, total_findings: 3, errors: 1, warnings: 2 },
+    "10": "integer key", extra: { nested: [1, 2.5, -0, 1e21] },
+  };
+  const hook = (body, mode = 0o644) => () => {
+    realRepo();
+    const file = path.join(ctx.W, "repo", ".git", "hooks", "post-commit");
+    if (body === "<dir>") fs.mkdirSync(file);
+    else fs.writeFileSync(file, body, { mode });
+    fs.chmodSync(file, mode);
+  };
+
+  const list = [
+    // llm
+    ["llm help", ["llm", "--help"]],
+    ["llm start help", ["llm", "start", "--help"]],
+    ["llm unknown subcommand", ["llm", "bogus"]],
+    ["llm start extra argument", ["llm", "start", "x"]],
+    ["llm off unknown option", ["llm", "off", "--bogus"]],
+    ["llm bare, daemon down", ["llm"]],
+    ["llm bare, daemon down, enabled", ["llm"], llmOn],
+    ["llm status, daemon down", ["llm", "status"]],
+    ["llm status, daemon down, bad config", ["llm", "status"], cfg("{nope")],
+    ["llm status, daemon down, enabled as string", ["llm", "status"], cfg({ llmEnabled: "true" })],
+    ["llm status, daemon up", ["llm", "status"], store, { daemon: true }],
+    ["llm status, daemon up, enabled", ["llm", "status"], both(store, llmOn), { daemon: true }],
+    ["llm status, running", ["llm", "status"], scripted({ "llm-status": running })],
+    ["llm bare, running", ["llm"], scripted({ "llm-status": running })],
+    ["llm status, running, odd fields", ["llm", "status"], scripted({ "llm-status": { ok: true, running: 1, uptime: "90", port: null } })],
+    ["llm status, running, bad uptime", ["llm", "status"], scripted({ "llm-status": { ok: true, running: true, pid: "p", model: "m/", uptime: "soon" } })],
+    ["llm status, not running", ["llm", "status"], both(llmOn, scripted({ "llm-status": { ok: true, running: false } }))],
+    ["llm status, refused", ["llm", "status"], scripted({ "llm-status": { ok: false, error: "daemon busy" } })],
+    ["llm status, refused without error", ["llm", "status"], scripted({ "llm-status": { ok: false } })],
+
+    ["llm start, bypassed", ["llm", "start"], undefined, { env: bypassed }],
+    ["llm start, autostart env", ["llm", "start"], undefined, { env: noAutostart }],
+    ["llm start, autostart marker", ["llm", "start"], marker],
+    ["llm start, safety stop", ["llm", "start"], safety],
+    ["llm start, gemma profile env", ["llm", "start"], undefined, { env: { GMAX_GEMMA_PROFILE: "1" } }],
+    ["llm start, gemma2 config", ["llm", "start"], cfg({ modelTier: "gemma2", vectorDim: 768 })],
+    ["llm start, daemon up, llm off", ["llm", "start"], store, { daemon: true }],
+    ["llm start, daemon up, binary missing", ["llm", "start"], both(store, llmOn), { daemon: true }],
+    ["llm start, ready", ["llm", "start"], scripted({ "llm-start": { ok: true, pid: 77, port: 8081, model: "/m/model.gguf" } })],
+    ["llm start, ready without fields", ["llm", "start"], scripted({ "llm-start": { ok: true } })],
+    ["llm start, refused", ["llm", "start"], scripted({ "llm-start": { ok: false, error: "LLM is disabled. Run `gmax llm on` to enable." } })],
+
+    ["llm stop, daemon down", ["llm", "stop"]],
+    ["llm stop, daemon up", ["llm", "stop"], store, { daemon: true }],
+    ["llm stop, stopped", ["llm", "stop"], scripted({ "llm-stop": { ok: true } })],
+    ["llm stop, refused", ["llm", "stop"], scripted({ "llm-stop": { ok: false, error: "operation refused" } })],
+
+    ["llm on, no config", ["llm", "on"]],
+    ["llm on, existing config", ["llm", "on"], cfg({ modelTier: "standard", vectorDim: 768, embedMode: "gpu", queryLog: true, "2": "x", workerThreads: 2 })],
+    ["llm on, already off", ["llm", "on"], cfg({ modelTier: "small", vectorDim: 384, llmEnabled: false })],
+    ["llm on, bad config", ["llm", "on"], cfg("{nope")],
+    ["llm on, no embedMode", ["llm", "on"], cfg({ modelTier: "small", vectorDim: 384 })],
+    ["llm on, read-only home", ["llm", "on"], () => fs.chmodSync(ctx.data, 0o555)],
+    ["llm on, read-only config", ["llm", "on"], () => (cfg({ modelTier: "small", vectorDim: 384 })(), fs.chmodSync(path.join(ctx.data, "config.json"), 0o444))],
+    ["llm off, daemon down", ["llm", "off"], llmOn],
+    ["llm off, no config", ["llm", "off"]],
+    ["llm off, daemon up", ["llm", "off"], both(store, llmOn), { daemon: true }],
+    ["llm off, running", ["llm", "off"], both(llmOn, scripted({ "llm-status": running, "llm-stop": { ok: true } }))],
+    ["llm off, running, stop refused", ["llm", "off"], both(llmOn, scripted({ "llm-status": running, "llm-stop": { ok: false, error: "no" } }))],
+    ["llm off, status refused", ["llm", "off"], both(llmOn, scripted({ "llm-status": { ok: false, error: "busy" } }))],
+    ["llm off, read-only home", ["llm", "off"], () => fs.chmodSync(ctx.data, 0o555)],
+    ["llm off, read-only config", ["llm", "off"], () => (llmOn(), fs.chmodSync(path.join(ctx.data, "config.json"), 0o444))],
+
+    // review
+    ["review help", ["review", "--help"]],
+    ["review report help", ["review", "report", "--help"]],
+    ["review install help", ["review", "install", "--help"]],
+    ["review unknown option", ["review", "--bogus"]],
+    ["review commit without value", ["review", "--commit"]],
+    ["review unknown subcommand", ["review", "bogus"]],
+    ["review install extra argument", ["review", "install", "a", "b"]],
+    ["review root not added", ["review", "--root", "nope"]],
+    ["review root not added, registry", ["review", "--root", "nope"], store],
+    ["review bypassed", ["review"], undefined, { env: bypassed }],
+    ["review autostart env", ["review", "-v"], undefined, { env: noAutostart }],
+    ["review autostart marker", ["review"], marker],
+    ["review daemon up, llm off", ["review"], store, { daemon: true }],
+    ["review daemon up, binary missing", ["review", "--commit", "abc"], both(store, llmOn), { daemon: true }],
+    ["review llm-start refused", ["review"], scripted({ "llm-start": { ok: false, error: "spawn failed" } })],
+    ["review llm-start refused without error", ["review"], scripted({ "llm-start": { ok: false } })],
+    ["review hands off to reviewCommit, no diff", ["review"], scripted({ "llm-start": { ok: true, pid: 1, port: 9, model: "none" } }), { handoffs: ["review"] }],
+    ["review background bypassed", ["review", "--background"], undefined, { env: bypassed }],
+    ["review background autostart env", ["review", "--background"], undefined, { env: noAutostart }],
+    ["review background queued", ["review", "--background"], scripted({ review: { ok: true } })],
+    ["review background queued, commit and root", ["review", "--background", "--commit", "abc1234", "--root", "<W>/repo"], both(() => gitRepo(ctx), scripted({ review: { ok: true } }))],
+    ["review background refused", ["review", "--background"], scripted({ review: { ok: false, error: "review busy" } })],
+    ["review background refused without error", ["review", "--background"], scripted({})],
+    ["review background wins over foreground", ["review", "--background", "-v"], scripted({ review: { ok: true }, "llm-start": { ok: false, error: "not asked" } })],
+
+    ["review risk, not a git repo", ["review", "--risk"]],
+    ["review risk agent, not a git repo", ["review", "--risk", "--agent"]],
+    ["review risk, empty .git", ["review", "--risk"], () => gitRepo(ctx), { cwd: "repo" }],
+    ["review risk, bad ref", ["review", "--risk", "--commit", "nope"], history, { cwd: "repo" }],
+    ["review risk, history, empty home", ["review", "--risk"], history, { cwd: "repo" }],
+    ["review risk agent, history, empty home", ["review", "--risk", "--agent"], history, { cwd: "repo/src" }],
+    ["review risk, history, empty home, quarantined", ["review", "--risk"], history, { cwd: "repo", env: noAutostart }],
+    ["review risk, history, empty home, standard tier", ["review", "--risk"], both(history, cfg({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })), { cwd: "repo" }],
+    ["review risk, history, table exists", ["review", "--risk"], both(history, () => fs.cpSync(path.join(ctx.FIXTURE, "data", "lancedb"), path.join(ctx.data, "lancedb"), { recursive: true })), { cwd: "repo" }],
+    ["review risk, first commit", ["review", "--risk", "--commit", "HEAD~1"], history, { cwd: "repo" }],
+    ["review risk, history, fixture store", ["review", "--risk", "--root", fixtureRepo], fixtureHistory, { env: viaGitDir }],
+    ["review risk agent, history, fixture store", ["review", "--risk", "--agent", "--root", fixtureRepo], fixtureHistory, { env: viaGitDir }],
+    ["review risk wins over background", ["review", "--risk", "--background"], undefined, { env: bypassed }],
+    ["review risk, root not added", ["review", "--risk", "--root", "nope"]],
+
+    ["review report, none", ["review", "report"], repoReport(undefined), { cwd: "repo" }],
+    ["review report, existing", ["review", "report"], repoReport(fullReport), { cwd: "repo" }],
+    ["review report, existing, json", ["review", "report", "--json"], repoReport(fullReport), { cwd: "repo/src/deep" }],
+    ["review report, existing, root", ["review", "report", "--root", "<W>/repo"], repoReport(fullReport)],
+    ["review report, other root", ["review", "report", "--root", "<W>/neutral"], repoReport(fullReport)],
+    ["review report, empty", ["review", "report"], repoReport({ session_start: "x", reviews: [], summary: {} }), { cwd: "repo" }],
+    ["review report, empty, json", ["review", "report", "--json"], repoReport({ reviews: [] }), { cwd: "repo" }],
+    ["review report, bad json", ["review", "report"], repoReport("{nope"), { cwd: "repo" }],
+    ["review report, null", ["review", "report"], repoReport("null"), { cwd: "repo" }],
+    ["review report, zero", ["review", "report"], repoReport("0"), { cwd: "repo" }],
+    ["review report, a directory", ["review", "report"], repoReport("<dir>"), { cwd: "repo" }],
+    ["review report, no reviews", ["review", "report"], repoReport({}), { cwd: "repo" }],
+    ["review report, array", ["review", "report", "--json"], repoReport("[1]"), { cwd: "repo" }],
+    ["review report, reviews null", ["review", "report"], repoReport({ reviews: null }), { cwd: "repo" }],
+    ["review report, no summary", ["review", "report"], repoReport({ reviews: [review({})] }), { cwd: "repo" }],
+    ["review report, no summary, json", ["review", "report", "--json"], repoReport({ reviews: [review({})] }), { cwd: "repo" }],
+    ["review report, summary a number", ["review", "report"], repoReport({ reviews: [review({})], summary: 5 }), { cwd: "repo" }],
+    ["review report, reviews an object", ["review", "report"], repoReport({ reviews: { a: 1 }, summary: {} }), { cwd: "repo" }],
+    ["review report, reviews a string", ["review", "report"], repoReport({ reviews: "ab", summary: {} }), { cwd: "repo" }],
+    ["review report, review null", ["review", "report"], repoReport({ reviews: [null], summary: {} }), { cwd: "repo" }],
+    ["review report, findings missing", ["review", "report"], repoReport({ reviews: [{ commit: "c" }], summary: {} }), { cwd: "repo" }],
+    ["review report, findings an object", ["review", "report"], repoReport({ reviews: [{ commit: "c", findings: { length: 2 } }], summary: {} }), { cwd: "repo" }],
+    ["review report, evidence missing", ["review", "report"], repoReport({ reviews: [review({ findings: [finding({ evidence: undefined })] })], summary: {} }), { cwd: "repo" }],
+    ["review report, finding null", ["review", "report"], repoReport({ reviews: [review({ findings: [null] })], summary: {} }), { cwd: "repo" }],
+    ["review report, root not added", ["review", "report", "--root", "nope"]],
+
+    ["review clear, existing", ["review", "clear"], repoReport(fullReport), { cwd: "repo" }],
+    ["review clear, none", ["review", "clear"], repoReport(undefined), { cwd: "repo" }],
+    ["review clear, other root keeps it", ["review", "clear", "--root", "<W>/neutral"], repoReport(fullReport)],
+    ["review clear, a directory", ["review", "clear"], repoReport("<dir>"), { cwd: "repo" }],
+    ["review clear, root not added", ["review", "clear", "--root", "nope"]],
+
+    ["review install, fresh", ["review", "install", "<W>/repo"], () => realRepo()],
+    ["review install, relative", ["review", "install", "../repo"], () => realRepo()],
+    ["review install, from the repo", ["review", "install"], () => fs.mkdirSync(path.join(realRepo(), "sub")), { cwd: "repo/sub" }],
+    ["review install, not a git repo", ["review", "install"]],
+    ["review install, empty dir argument", ["review", "install", ""]],
+    ["review install, missing dir", ["review", "install", "<W>/nowhere"]],
+    ["review install, no hooks dir", ["review", "install", "<W>/repo"], () => gitRepo(ctx)],
+    ["review install, over a hook", ["review", "install", "<W>/repo"], hook("#!/bin/sh\necho mine\n")],
+    ["review install, over an executable hook", ["review", "install", "<W>/repo"], hook("#!/bin/sh\necho mine\n", 0o700)],
+    ["review install, over its own hook", ["review", "install", "<W>/repo"], hook("#!/usr/bin/env bash\n\"gmax\" review --commit HEAD --background || true\n")],
+    ["review install, over a backup", ["review", "install", "<W>/repo"], both(hook("old\n"), () => write(path.join(ctx.W, "repo", ".git", "hooks", "post-commit.gmax-backup"), "older\n"))],
+    ["review install, hook is a directory", ["review", "install", "<W>/repo"], hook("<dir>", 0o755)],
+    ["review install, hooks read-only", ["review", "install", "<W>/repo"], () => (realRepo(), fs.chmodSync(path.join(ctx.W, "repo", ".git", "hooks"), 0o555))],
+    ["review install, hooks read-only over a hook", ["review", "install", "<W>/repo"], both(hook("mine\n"), () => fs.chmodSync(path.join(ctx.W, "repo", ".git", "hooks"), 0o555))],
+    ["review install, no gmax on PATH", ["review", "install", "<W>/repo"], () => realRepo(), { env: { PATH: "/usr/bin:/bin" } }],
+  ];
+  return list.map(([name, argv, setup, extra]) => {
+    const e = extra ?? {};
+    return { uncaught: name.endsWith(UNCAUGHT), name: `LR: ${name.replace(UNCAUGHT, "")}`, argv, setup, ...e, env: e.env };
+  });
+}
+
 export function cases(ctx) {
-  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...repairCases(ctx), ...setupCases(ctx)];
+  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...repairCases(ctx), ...setupCases(ctx), ...llmReviewCases(ctx)];
 }

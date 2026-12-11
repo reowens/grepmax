@@ -183,7 +183,7 @@ fn protocol_is(capabilities: Option<&Value>, key: &str, protocol: f64) -> bool {
 
 /// `autostartDisabledUndo()`. The mutation check refuses every reason but
 /// the gemma2 profile first; the rest are kept so the two stay one function.
-fn autostart_disabled_undo() -> Option<String> {
+pub(super) fn autostart_disabled_undo() -> Option<String> {
     Some(match ipc::autostart_disabled_reason()? {
         "profile" => "return to the original Small profile".into(),
         "safety" => "review the persistent host safety stop before resuming".into(),
