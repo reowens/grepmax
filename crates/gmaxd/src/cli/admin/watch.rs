@@ -1,21 +1,32 @@
-//! `src/commands/watch.ts`: the startup refusals, then `--daemon` in the
-//! foreground. With `gmaxd` set in `config.json` it execs `gmaxd serve` as
-//! `execRustDaemonIfSwitched` (`lib/utils/rust-daemon.ts`) does; without it
-//! Node's daemon runs. `--daemon -b` (version check, restart, start) and the
-//! per-project watcher run in Node.
+//! `src/commands/watch.ts`: the startup refusals, then `--daemon`. In the
+//! foreground it execs `gmaxd serve`: the binary `config.json`'s `gmaxd`
+//! names, as `execRustDaemonIfSwitched` (`lib/utils/rust-daemon.ts`) does,
+//! or with no key this binary itself. `--daemon -b` checks the running
+//! daemon's version and restarts it on a mismatch, or starts one through
+//! `spawnDaemonProcess`. A read-only foreground daemon with no key and the
+//! per-project watcher (no `--daemon`) run in Node.
 
+use super::daemon_restart::{format_restart_result, is_draining, may_exist, restart_daemon, spawn_daemon_process, systemd_service_unit};
 use super::index_local::{hand_off, onnx_runtime_library};
-use super::opt;
-use crate::cli::commands::flag;
+use super::{js_str, opt};
+use crate::cli::commands::{flag, uncaught};
 use crate::cli::home::{global_root, shared_root};
 use crate::cli::ipc;
-use crate::cli::out::error;
+use crate::cli::out::{error, js_number, log};
 use crate::cli::parse::Invocation;
 use crate::cli::store_access::daemon_bypassed;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 
+/// A busy daemon misses the 2-second ping but still answers a pause once
+/// it is free.
+const READ_ONLY_PAUSE_TIMEOUT_MS: u64 = 30_000;
+
 pub fn run(inv: &Invocation) -> i32 {
+    // `watch status`, `watch stop` and `watch restart` run in Node.
+    if inv.path.len() > 1 {
+        return hand_off();
+    }
     let (daemon, read_only) = (flag(inv, "daemon"), flag(inv, "readOnly"));
     if ipc::gemma2_profile() {
         error("Gemma profiles run in-process; daemon and watcher startup are disabled. Run gmax index explicitly.");
@@ -39,22 +50,25 @@ pub fn run(inv: &Invocation) -> i32 {
         error("gmax: this project's index lives on an external drive and runs in-process; it is never watched. Run `gmax index` after changing it.");
         return 2;
     }
-    if !daemon || flag(inv, "background") {
-        if daemon && opt(inv, "path").is_some_and(|p| !p.is_empty()) {
-            error("Error: --daemon watches all projects globally; --path is not allowed with --daemon");
-            return 1;
-        }
+    if !daemon {
         return hand_off();
     }
     if opt(inv, "path").is_some_and(|p| !p.is_empty()) {
         error("Error: --daemon watches all projects globally; --path is not allowed with --daemon");
         return 1;
     }
+    if flag(inv, "background") {
+        return background(read_only);
+    }
     let config = crate::generation::config::read_global_config(&global_root());
-    let Some(binary) = config.get("gmaxd").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) else {
-        return hand_off();
+    let keyed = config.get("gmaxd").and_then(Value::as_str).filter(|v| !v.trim().is_empty());
+    let result = match keyed {
+        Some(binary) => exec_rust_daemon(binary, read_only),
+        // Node's own daemon is the only read-only one, and the only one off Linux.
+        None if read_only || !cfg!(target_os = "linux") => return hand_off(),
+        None => exec_self(),
     };
-    match exec_rust_daemon(binary, read_only) {
+    match result {
         Err(message) => {
             error(&format!("gmax: {message}; no daemon was started"));
             2
@@ -62,15 +76,28 @@ pub fn run(inv: &Invocation) -> i32 {
     }
 }
 
-/// The Node package's version, from the `package.json` beside its CLI entry.
-fn node_package_version() -> Result<String, String> {
-    let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", std::env::var("HOME").unwrap_or_default())
-    });
-    let file = Path::new(&entry).parent().and_then(Path::parent).map(|d| d.join("package.json")).unwrap_or_default();
-    let raw = std::fs::read_to_string(&file).map_err(|e| super::node_fs_error(&e, "open", &file.display().to_string(), None))?;
-    let v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    Ok(v.get("version").map(crate::cli::store_access::js_string).unwrap_or_else(|| "undefined".into()))
+/// `gmaxd serve`'s argv after the program for this home, owning its
+/// control state (`rustDaemonArgv`), with the CLI's version for `ping`.
+fn serve_args(ort_lib: &str) -> Vec<String> {
+    let root = global_root();
+    let path = |p: std::path::PathBuf| p.display().to_string();
+    vec![
+        "serve".into(),
+        "--store".into(),
+        path(root.join("lancedb")),
+        "--socket".into(),
+        path(ipc::socket_path()),
+        "--models".into(),
+        path(shared_root().join("models")),
+        "--ort-lib".into(),
+        ort_lib.into(),
+        "--meta".into(),
+        path(root.join("cache").join("meta.lmdb")),
+        "--control".into(),
+        "1".into(),
+        "--daemon-version".into(),
+        crate::cli::table::version().into(),
+    ]
 }
 
 /// `execRustDaemonIfSwitched({ version, readOnly })` once `gmaxd` is set:
@@ -98,14 +125,123 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
     if !Path::new(&ort_lib).exists() {
         return Err(format!("{place}, but ONNX Runtime is missing at {ort_lib}"));
     }
-    let version = node_package_version()?;
-    let root = global_root();
-    let path = |p: std::path::PathBuf| p.display().to_string();
-    let err = std::process::Command::new(binary)
-        .arg0(binary)
-        .args(["serve", "--store", &path(root.join("lancedb")), "--socket", &path(ipc::socket_path())])
-        .args(["--models", &path(shared_root().join("models")), "--ort-lib", &ort_lib])
-        .args(["--meta", &path(root.join("cache").join("meta.lmdb")), "--control", "1", "--daemon-version", &version])
-        .exec();
+    let err = std::process::Command::new(binary).arg0(binary).args(serve_args(&ort_lib)).exec();
     Err(err.to_string())
+}
+
+/// With no `gmaxd` key, this binary becomes the daemon: the same PID,
+/// cgroup, environment and stdio. Its argv0 is `gmaxd`, so a binary
+/// installed as `gmax` still runs `serve` rather than the CLI.
+fn exec_self() -> Result<std::convert::Infallible, String> {
+    use std::os::unix::process::CommandExt;
+    let ort_lib = onnx_runtime_library();
+    if !Path::new(&ort_lib).exists() {
+        return Err(format!("ONNX Runtime is missing at {ort_lib}"));
+    }
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this gmax binary: {e}"))?;
+    let err = std::process::Command::new(&exe).arg0("gmaxd").args(serve_args(&ort_lib)).exec();
+    Err(format!("{}: {err}", exe.display()))
+}
+
+/// `sendDaemonCommand({ cmd: "pause", reason }, { timeoutMs: 30_000 })`.
+fn pause_for_read_only() -> Value {
+    ipc::send(&json!({"cmd": "pause", "reason": "read-only service requested"}), Some(READ_ONLY_PAUSE_TIMEOUT_MS))
+}
+
+fn ok(v: &Value) -> bool {
+    v.get("ok") == Some(&Value::Bool(true))
+}
+
+/// `watch --daemon -b`: nothing when a daemon of this version answers (a
+/// read-only request pauses it), a refusal when a unit runs a daemon of
+/// another version, a restart when the CLI started it, nothing when a busy
+/// daemon holds the PID file, and otherwise a new daemon.
+fn background(read_only: bool) -> i32 {
+    let start_only = std::env::var("GMAX_DAEMON_START_ONLY").as_deref() == Ok("1");
+    // Plugin hooks are implicit starts: quarantine is checked again here, and
+    // their launch is never a version-upgrade restart.
+    if start_only && ipc::autostart_disabled_reason().is_some() {
+        return 0;
+    }
+    if ipc::is_running(None) {
+        if start_only {
+            return 0;
+        }
+        let cli_version = crate::cli::table::version();
+        let resp = ipc::send(&json!({"cmd": "ping"}), None);
+        let version = resp.get("version");
+        if version.and_then(Value::as_str).is_some_and(|v| !v.is_empty() && v == cli_version) {
+            if read_only {
+                let paused = pause_for_read_only();
+                if !ok(&paused) {
+                    return uncaught(js_str(paused.get("error")));
+                }
+            }
+            return 0;
+        }
+        let pid = match resp.get("pid") {
+            Some(p @ Value::Number(_)) => js_str(Some(p)),
+            _ => js_number(ipc::read_pid().unwrap_or(0) as f64),
+        };
+        if let Some(unit) = systemd_service_unit(&pid) {
+            error(&format!(
+                "Daemon version mismatch ({} → {cli_version}); the daemon runs as {}, which holds its limits. Restart it with: {}",
+                js_str(version),
+                unit.name,
+                unit.restart
+            ));
+            return 2;
+        }
+        log(&format!("Daemon version mismatch ({} → {cli_version}), restarting...", js_str(version)));
+        // SAFETY: getppid has no preconditions.
+        let ppid = unsafe { libc::getppid() };
+        let shutdown = json!({
+            "cmd": "shutdown",
+            "reason": "version-mismatch",
+            "from_pid": std::process::id(),
+            "from_ppid": ppid,
+            "from_version": cli_version,
+            "from_argv": std::env::args().take(4).collect::<Vec<_>>(),
+        });
+        let result = restart_daemon(&shutdown, || spawn_daemon_process(read_only).ok().map(|s| s.pid));
+        log(&format_restart_result(&result));
+        return if result.ok { 0 } else { 1 };
+    }
+    // The ping failed, but a fresh heartbeat or a live PID in daemon.pid
+    // means a daemon too busy to answer; a second one would refuse startup
+    // for that PID, so none is spawned unless it is draining.
+    let peer = ipc::read_pid();
+    let shown = peer.map_or_else(|| "?".to_string(), |p| p.to_string());
+    if ipc::heartbeat_fresh() || peer.is_some_and(|p| may_exist(p as f64) && !is_draining(p)) {
+        if !read_only {
+            if !start_only {
+                log(&format!("Daemon PID {shown} is running but busy; not starting another"));
+            }
+            return 0;
+        }
+        let paused = pause_for_read_only();
+        if !ok(&paused) {
+            error(&format!(
+                "gmax: daemon PID {shown} is running but did not accept the read-only pause within {}s ({}); nothing was started",
+                READ_ONLY_PAUSE_TIMEOUT_MS / 1000,
+                js_str(paused.get("error"))
+            ));
+            return 1;
+        }
+        log(&format!("Daemon PID {shown} paused for read-only service"));
+        return 0;
+    }
+    match spawn_daemon_process(read_only) {
+        Err(message) => {
+            error(&format!("Failed to start daemon: {message}"));
+            1
+        }
+        Ok(started) => {
+            log(&match started.service {
+                Some(service) => format!("Daemon started via {service} (PID: {}; logs: journalctl --user -u {service})", js_number(started.pid)),
+                None => format!("Daemon started (PID: {}, log: {})", js_number(started.pid), started.log_file.display()),
+            });
+            0
+        }
+    }
 }

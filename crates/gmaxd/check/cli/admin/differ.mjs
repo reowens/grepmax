@@ -171,6 +171,7 @@ const NORMALIZE = [
   [/\.spawn-probe-\d+/g, ".spawn-probe-<pid>"],
   [/\.\d+\.tmp\b/g, ".<pid>.tmp"],
   [/\(PID: \d+/g, "(PID: <pid>"],
+  [/\(PID \d+/g, "(PID <pid>"],
   [/PID:\d+/g, "PID:<pid>"],
   [/"timingsMs":\{[^}]*\}/g, '"timingsMs":<ms>'],
   [/"elapsedMs":\d+/g, '"elapsedMs":<ms>'],
@@ -270,6 +271,40 @@ async function stopSpawnedDaemon() {
   for (let waited = 0; alive() && waited < 20_000; waited += 100) await sleep(100);
 }
 
+// A `foreground` case runs a daemon in the foreground until it answers
+// ready, then stops it with SIGTERM. Its own output is the daemon's log,
+// which differs between Node's daemon and gmaxd, so what is compared is what
+// a client sees: ready, the ping's version, whether its PID is the
+// command's, the exit, and whether daemon.pid and the socket are left.
+async function runForeground(command, argv, c, env) {
+  const home = c.unsetGmaxHome ? path.join(ctx.home, ".gmax") : ctx.data;
+  const socket = path.join(home, "daemon.sock");
+  const child = spawn(command, argv, { cwd: cwdOf(c), env, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  child.stdout.on("data", (d) => (log += d));
+  child.stderr.on("data", (d) => (log += d));
+  let exit = null;
+  const exited = new Promise((res) => child.once("exit", (code, signal) => res((exit = { code, signal }))));
+  let pong = null;
+  for (const deadline = Date.now() + 60_000; Date.now() < deadline && !exit; ) {
+    const r = await ping(socket);
+    if (r?.ok && r.ready !== false) {
+      pong = r;
+      break;
+    }
+    await new Promise((res) => setTimeout(res, 250));
+  }
+  child.kill("SIGTERM");
+  const kill = setTimeout(() => child.kill("SIGKILL"), 45_000);
+  const { code, signal } = await exited;
+  clearTimeout(kill);
+  const seen = { ready: pong !== null, version: pong?.version ?? null, pidIsCommand: pong ? pong.pid === child.pid : null, code, signal };
+  seen.pidFileLeft = fs.existsSync(path.join(home, "daemon.pid"));
+  seen.socketLeft = fs.existsSync(socket);
+  fs.writeFileSync(path.join(OUT, `foreground-${env.GMAX_NODE ? "rust" : "node"}.log`), log);
+  return { stdout: `${JSON.stringify(seen)}\n`, stderr: "", status: 0, signal: null };
+}
+
 // --- The model ----------------------------------------------------------------
 
 // A case's `llm` starts ../mcp/llm-stub.mjs in its own process (this one
@@ -312,12 +347,14 @@ async function runSide(which, c) {
   // A case may name its own GMAX_NODE (/bin/false: a hand-off fails).
   if (which === "rust" && !c.env?.GMAX_NODE) env.GMAX_NODE = path.join(bin, "node-logged");
   const llm = c.llm ? startLlm(c.llm, env) : null;
-  const r = spawnSync(command, argv, { cwd: cwdOf(c), env, encoding: "utf8", timeout: 120_000, input: c.stdin ?? "" });
+  const r = c.foreground
+    ? await runForeground(command, argv, c, env)
+    : spawnSync(command, argv, { cwd: cwdOf(c), env, encoding: "utf8", timeout: 120_000, input: c.stdin ?? "" });
   if (llm) process.kill(llm, "SIGTERM");
   await stopDaemon(daemon);
   await stopSpawnedDaemon();
   const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];
-  const files = c.noFiles ? {} : snapshot();
+  const files = c.noFiles || c.foreground ? {} : daemonless(c, snapshot());
   return {
     stdout: normalize((r.stdout ?? "").replaceAll(W, "<W>")),
     stderr: normalize((r.stderr ?? "").replaceAll(W, "<W>")),
@@ -326,6 +363,17 @@ async function runSide(which, c) {
     files,
     handoffs,
   };
+}
+
+// A `daemonFiles` case ends in a daemon the command spawned detached, which
+// may be Node's on one side and gmaxd on the other, and whose startup the
+// snapshot catches at a different point on each side (stopSpawnedDaemon finds
+// no daemon.pid yet). The home's mode and what only a daemon writes are left
+// out of its comparison; stdout, stderr and the exit are still compared.
+const DAEMON_FILES = /^data\/$|^data\/(cache|lancedb|lancedb\.lease|logs|daemon\.lock\.lock)\/|^data\/(daemon\.(lock|draining|pid)|logs\/daemon\.log)$/;
+function daemonless(c, files) {
+  if (!c.daemonFiles) return files;
+  return Object.fromEntries(Object.entries(files).filter(([k]) => !DAEMON_FILES.test(k)));
 }
 
 function diffFiles(a, b) {

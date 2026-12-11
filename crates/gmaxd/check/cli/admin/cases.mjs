@@ -158,16 +158,20 @@ function addCases(ctx) {
     // The daemon it starts is Node's on both sides: a stub gmaxd stands in,
     // as Node's indexes the absorbed children while racing its own index
     // maintenance, which leaves a log that differs from run to run.
-    { name: "add absorb no daemon", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: () => { children(); stubGmaxd(); }, handoffs: ["watch --daemon -b"] },
+    { name: "add absorb no daemon", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: () => { children(); stubGmaxd(); } },
     { name: "add absorb daemon up", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, daemon: true },
-    { name: "add absorb quarantined", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, env: { GMAX_NO_AUTOSTART: "1" }, handoffs: ["add"] },
+    { name: "add absorb quarantined", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: children, env: { GMAX_NO_AUTOSTART: "1" } },
     { name: "add home blocked", argv: ["add", "<W>/home"] },
     { name: "add worktree", argv: ["add", "<W>/wt"], setup: worktree },
     { name: "add broken registry", argv: ["add", "--no-index"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "projects.json"), "[{"); } },
     { name: "add missing dir", argv: ["add", "<W>/nope", "--no-index"] },
     { name: "add index daemon up", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), daemon: true },
-    { name: "add index quarantined", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_NO_AUTOSTART: "1" }, handoffs: ["add"] },
-    { name: "add index bypassed", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_NO_DAEMON: "1" }, handoffs: ["add"] },
+    { name: "add index quarantined", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_NO_AUTOSTART: "1" } },
+    { name: "add index bypassed", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_NO_DAEMON: "1" } },
+    { name: "add index autostart marker", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "autostart-disabled"), ""); } },
+    { name: "add index secondary store", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_SECONDARY_STORE: "1", GMAX_NO_AUTOSTART: "1" } },
+    // The gemma2 profile embeds through its own service, which gmaxd does not run.
+    { name: "add index gemma2 no daemon", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_GEMMA_PROFILE: "1" }, handoffs: ["add"] },
   ];
 }
 
@@ -418,7 +422,7 @@ function doctorCases(ctx) {
     ["gpu mode", [], both(store, () => write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "gpu" })))],
     ["startup blocked", [], store, { env: { GMAX_NO_AUTOSTART: "1" } }],
     ["fix refused", ["--fix"], both(store, safety)],
-    ["bloated, fix, no daemon", ["--fix"], both(store, bloat), { handoffs: ["doctor --fix"] }],
+    ["bloated, fix, no daemon", ["--fix"], both(store, bloat), { agentToo: true }],
     ["bloated, fix, daemon up", ["--fix"], both(store, bloat), { daemon: true }],
     ["bloated", [], both(store, bloat)],
     ["sandbox blocked", [], both(store, settings("home/.claude/settings.json", sandboxOn))],
@@ -430,9 +434,9 @@ function doctorCases(ctx) {
     ["sandbox unparseable + project", [], both(store, settings("home/.claude/settings.local.json", "{nope"), settings("neutral/.claude/settings.json", { sandbox: { filesystem: { allowWrite: ["../data"] } } }))],
   ];
   const out = [];
-  for (const [name, args, setup, extra] of list) {
-    out.push({ name: `doctor ${name}`, argv: ["doctor", ...args], setup, ...(extra ?? {}) });
-    if (!args.includes("--fix") || name.includes("refused")) out.push({ name: `doctor ${name} (agent)`, argv: ["doctor", ...args, "--agent"], setup, ...(extra ?? {}) });
+  for (const [name, args, setup, { agentToo, ...extra } = {}] of list) {
+    out.push({ name: `doctor ${name}`, argv: ["doctor", ...args], setup, ...extra });
+    if (!args.includes("--fix") || name.includes("refused") || agentToo) out.push({ name: `doctor ${name} (agent)`, argv: ["doctor", ...args, "--agent"], setup, ...extra });
   }
   return out;
 }
@@ -450,8 +454,10 @@ function indexCases(ctx) {
     { name: "index path daemon up", argv: ["index", "--path", "../repo"], setup: repo({ chunkerVersion: 3 }), daemon: true },
     { name: "index dry run", argv: ["index", "--dry-run"], cwd: "repo", setup: repo(), daemon: true },
     { name: "index reset verbose", argv: ["index", "--reset", "-v"], cwd: "repo", setup: repo(), daemon: true },
-    { name: "index quarantined", argv: ["index"], cwd: "repo", setup: repo(), env: { GMAX_NO_AUTOSTART: "1" }, handoffs: ["index"] },
-    { name: "index bypassed", argv: ["index", "--dry-run"], cwd: "repo", setup: repo(), env: { GMAX_NO_DAEMON: "1" }, handoffs: ["index"] },
+    { name: "index quarantined", argv: ["index"], cwd: "repo", setup: repo(), env: { GMAX_NO_AUTOSTART: "1" } },
+    { name: "index bypassed", argv: ["index", "--dry-run"], cwd: "repo", setup: repo(), env: { GMAX_NO_DAEMON: "1" } },
+    { name: "index autostart marker reset", argv: ["index", "--reset"], cwd: "repo", setup: () => { repo()(); write(path.join(ctx.data, "autostart-disabled"), ""); } },
+    { name: "index secondary store", argv: ["index"], cwd: "repo", setup: repo(), env: { GMAX_SECONDARY_STORE: "1", GMAX_NO_AUTOSTART: "1" } },
   ];
 }
 
@@ -462,6 +468,13 @@ function watchCases(ctx) {
     fs.chmodSync(stub, 0o755);
     write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", gmaxd: value }));
   };
+  const rustKey = () => write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", gmaxd: ctx.RUST }));
+  // A live PID in daemon.pid with no socket: this harness's own process.
+  const busy = () => write(path.join(ctx.data, "daemon.pid"), String(process.pid));
+  const unit = () => write(path.join(ctx.home, ".config", "systemd", "user", "gmax.service"), "[Service]\nExecStart=gmax watch --daemon\n");
+  const unitStarts = stubbed(ctx, {
+    systemctl: { "--user --no-ask-password start --job-mode=fail gmax.service": [""], "--user show --property=MainPID --value gmax.service": ["4242\n"] },
+  });
   return [
     { name: "watch read-only alone", argv: ["watch", "--read-only"] },
     { name: "watch bypassed", argv: ["watch", "--daemon"], env: { GMAX_NO_DAEMON: "1" } },
@@ -473,7 +486,28 @@ function watchCases(ctx) {
     { name: "watch gmaxd not executable", argv: ["watch", "--daemon"], setup: () => { gmaxd(stub)(); fs.chmodSync(stub, 0o644); } },
     { name: "watch gmaxd read-only", argv: ["watch", "--daemon", "--read-only"], setup: gmaxd(stub) },
     { name: "watch gmaxd exec", argv: ["watch", "--daemon"], setup: gmaxd(stub) },
-    { name: "add index daemon fails", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); gmaxd(stub)(); }, handoffs: ["watch --daemon -b"] },
+    // Node leaves: with no key the Rust side runs gmaxd itself where Node runs
+    // its own daemon, so a keyless foreground case compares what a client sees
+    // (ready, ping version, the PID being the command's, the exit on SIGTERM,
+    // daemon.pid and the socket removed); with the key both run gmaxd.
+    { name: "watch daemon foreground, no key", argv: ["watch", "--daemon"], foreground: true },
+    { name: "watch daemon foreground, rust key", argv: ["watch", "--daemon"], setup: rustKey, foreground: true },
+    { name: "watch daemon bg, no key", argv: ["watch", "--daemon", "-b"], daemonFiles: true },
+    { name: "watch daemon bg, rust key", argv: ["watch", "--daemon", "-b"], setup: rustKey, daemonFiles: true },
+    { name: "watch daemon bg, same version", argv: ["watch", "--daemon", "-b"], daemon: true },
+    { name: "watch daemon bg, read-only same version", argv: ["watch", "--daemon", "-b", "--read-only"], daemon: true },
+    { name: "watch daemon bg, other version, start only", argv: ["watch", "--daemon", "-b"], daemon: true, daemonVersion: "0.0.1", env: { GMAX_DAEMON_START_ONLY: "1" } },
+    { name: "watch daemon bg, other version", argv: ["watch", "--daemon", "-b"], setup: rustKey, daemon: true, daemonVersion: "0.0.1", daemonFiles: true },
+    { name: "watch daemon bg, busy", argv: ["watch", "--daemon", "-b"], setup: busy },
+    { name: "watch daemon bg, busy, start only", argv: ["watch", "--daemon", "-b"], setup: busy, env: { GMAX_DAEMON_START_ONLY: "1" } },
+    { name: "watch daemon bg, busy read-only", argv: ["watch", "--daemon", "-b", "--read-only"], setup: busy },
+    { name: "watch daemon bg, unit fails", argv: ["watch", "--daemon", "-b"], setup: unit, unsetGmaxHome: true },
+    { name: "watch daemon bg, unit starts", argv: ["watch", "--daemon", "-b"], ...unitStarts, setup: () => { unit(); unitStarts.setup(); }, unsetGmaxHome: true },
+    { name: "watch daemon bg, unit read-only", argv: ["watch", "--daemon", "-b", "--read-only"], setup: unit, unsetGmaxHome: true },
+    // gmaxd has no read-only start, so Node's read-only daemon still runs.
+    { name: "watch daemon bg, read-only no key", argv: ["watch", "--daemon", "-b", "--read-only"], handoffs: ["watch --daemon --read-only"], daemonFiles: true },
+    { name: "watch status, no daemon", argv: ["watch", "status"], handoffs: ["watch status"] },
+    { name: "add index daemon fails", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); gmaxd(stub)(); } },
   ];
 }
 

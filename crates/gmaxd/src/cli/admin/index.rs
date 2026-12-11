@@ -1,8 +1,9 @@
 //! `src/commands/index.ts`: a registered project reindexed through the
-//! daemon's `index`, or in-process when the daemon could not be started
-//! (any watcher covering it stopped first and started again after). A run
-//! Node would index in-process from the start, or that needs models or
-//! grammars downloaded, goes to Node before anything is written.
+//! daemon's `index`, or in-process when no daemon may be started or none
+//! came up (any watcher covering it stopped first and started again after).
+//! A run with no daemon on the gemma2 profile or another tier or mode, or
+//! that needs models or grammars downloaded, goes to Node before anything
+//! is written.
 
 use super::add::{Launch, daemon_unavailable, launch_watcher, watcher_covering};
 use super::index_local::{Progress, Spinner, hand_off, local_sync, setup_ready, stamp};
@@ -60,7 +61,7 @@ fn or_zero(v: Option<&Value>) -> String {
 fn index(inv: &Invocation) -> Result<i32, String> {
     let stop = install_signals();
     store_mutation_check()?;
-    if !setup_ready() || daemon_unavailable() {
+    if !setup_ready() || (daemon_unavailable() && !super::no_daemon::indexes_in_process()) {
         return Ok(hand_off());
     }
     let (dry_run, reset) = (flag(inv, "dryRun"), flag(inv, "reset"));
@@ -118,7 +119,10 @@ fn index(inv: &Invocation) -> Result<i32, String> {
         return Ok(0);
     }
 
-    // Node's direct mode: the daemon was allowed but did not come up.
+    // Node's direct mode: no daemon may be started, or it did not come up.
+    if let Some(notice) = super::no_daemon::notice() {
+        log(&notice);
+    }
     ensure_project_paths(&root);
     let mut restart = false;
     if let Some(w) = watcher_covering(&root) {

@@ -1,9 +1,9 @@
 //! `src/commands/add.ts`: refuse blocked roots and worktrees, absorb child
 //! projects on `--force`, write the marker and a pending entry, then index
-//! through the daemon's `add`, or in-process when the daemon could not be
-//! started. A run that Node would index in-process from the start (no
-//! daemon allowed, the gemma2 profile, models or grammars to download) goes
-//! to Node before anything is written.
+//! through the daemon's `add`, or in-process when no daemon may be started
+//! or none came up (`no_daemon`). A run that indexes on the gemma2 profile
+//! or another tier or mode with no daemon, or that has models or grammars
+//! to download, goes to Node before anything is written.
 
 use super::index_local::{Progress, Spinner, hand_off, local_sync, setup_ready, stamp};
 use super::procs::{is_process_running, watcher_for_project};
@@ -199,7 +199,7 @@ fn add(inv: &Invocation) -> Result<i32, String> {
     }
 
     let index = inv.opts.get("index") != Some(&Value::Bool(false));
-    if ((index || !children.is_empty()) && daemon_unavailable()) || (index && !setup_ready()) {
+    if (index && daemon_unavailable() && !super::no_daemon::indexes_in_process()) || (index && !setup_ready()) {
         return Ok(hand_off());
     }
 
@@ -261,7 +261,10 @@ fn add(inv: &Invocation) -> Result<i32, String> {
         return Ok(0);
     }
 
-    // Node's direct mode: the daemon was allowed but did not come up.
+    // Node's direct mode: no daemon may be started, or it did not come up.
+    if let Some(notice) = super::no_daemon::notice() {
+        log(&notice);
+    }
     let mut code = 0;
     let synced = local_sync(&root, false, false, None, std::sync::Arc::new(std::sync::Mutex::new(progress))).and_then(|synced| {
         if !synced.result.degraded {

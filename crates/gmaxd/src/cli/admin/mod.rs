@@ -5,6 +5,7 @@
 pub(crate) mod add;
 mod compact;
 mod config;
+mod daemon_restart;
 mod decline;
 mod doctor;
 mod fts_refresh;
@@ -20,6 +21,7 @@ mod install_util;
 mod investigate;
 pub(crate) mod jsobj;
 mod llm;
+mod no_daemon;
 // Shared by the admin commands; add, index and watch use what remove does not.
 #[allow(dead_code)]
 mod procs;
@@ -48,6 +50,7 @@ pub fn run(inv: &Invocation) -> i32 {
         _ if inv.path.first() == Some(&"llm") => llm::run(inv),
         _ if inv.path.first() == Some(&"review") => review::run(inv),
         _ if inv.path.first() == Some(&"serve") => serve::run(inv),
+        _ if inv.path.first() == Some(&"watch") => watch::run(inv),
         "add" => add::run(inv),
         "compact" => compact::run(inv),
         "config" => config::run(inv),

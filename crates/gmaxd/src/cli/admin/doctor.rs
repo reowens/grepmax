@@ -1,7 +1,8 @@
 //! `gmax doctor` (`src/commands/doctor.ts`): installation, model, sandbox
 //! and index health, with `--fix` remediation. `--torn-store` is
-//! `torn_store.rs`. The one path left to Node is `--fix` when an optimize is
-//! due and no daemon answers: Node then optimizes in-process.
+//! `torn_store.rs`. An optimize `--fix` sends to a daemon that is not there
+//! runs in-process, as Node's does: full-table maintenance is contained, so
+//! it records the containment receipt and reports a skipped compaction.
 use super::globalcfg::read_global_config;
 use crate::cli::footer::truthy;
 use crate::cli::home::{cwd, global_root, shared_root};
@@ -33,27 +34,12 @@ const CHUNKER_HISTORY: &[(u32, &str, &str)] = &[
     (7, "breaking", "Swift parses with tree-sitter-swift 0.7.4 and every parse in a long-lived process matches a first parse; U+FEFF and U+0085 split as the model's tokenizer splits them; Rust type references omit a chunk's own generic parameters and Scala files with XML literals parse. Every file re-embeds once during the in-place migration."),
 ];
 
-/// Lines bound for stdout. Under `--fix` they are held until the hand-off
-/// decision, so a run Node takes over prints nothing of its own.
-struct Out {
-    held: Option<String>,
-}
+/// Lines bound for stdout.
+struct Out;
 
 impl Out {
     fn line(&mut self, s: impl AsRef<str>) {
-        match &mut self.held {
-            Some(buf) => {
-                buf.push_str(s.as_ref());
-                buf.push('\n');
-            }
-            None => crate::cli::out::log(s.as_ref()),
-        }
-    }
-
-    fn release(&mut self) {
-        if let Some(buf) = self.held.take() {
-            crate::cli::out::stdout(&buf);
-        }
+        crate::cli::out::log(s.as_ref());
     }
 }
 
@@ -72,22 +58,15 @@ pub fn run(inv: &Invocation) -> i32 {
         crate::cli::out::error(&format!("gmax doctor --fix refused: {denied}; preserving containment"));
         return 2;
     }
-    let mut out = Out { held: fix.then(String::new) };
-    match doctor(&mut out, fix, agent) {
-        Some(code) => {
-            out.release();
-            code
-        }
-        None => crate::cli::hand_off(),
-    }
+    doctor(&mut Out, fix, agent)
 }
 
 fn one_line(s: &str) -> String {
     s.replace(['\r', '\n', '\t'], " ")
 }
 
-/// The body; `None` hands the run to Node.
-fn doctor(out: &mut Out, fix: bool, agent: bool) -> Option<i32> {
+/// The body; the exit code.
+fn doctor(out: &mut Out, fix: bool, agent: bool) -> i32 {
     let mut code = 0;
     if !agent {
         out.line("gmax Doctor\n");
@@ -105,7 +84,7 @@ fn doctor(out: &mut Out, fix: bool, agent: bool) -> Option<i32> {
             format!("WARN  Daemon available for bounded reads; indexing and embeddings paused: {reason}")
         });
         out.line(if agent { "index_diagnostics\tskipped=paused_service" } else { "INFO  Native index diagnostics skipped while heavy work is paused" });
-        return Some(2);
+        return 2;
     }
 
     if let Some(blocked) = ipc::daemon_start_denied_reason() {
@@ -166,22 +145,18 @@ fn doctor(out: &mut Out, fix: bool, agent: bool) -> Option<i32> {
         }
     }
 
-    match index_health(out, fix, agent, &config_map, &root, &mut code) {
-        Ok(true) => {}
-        Ok(false) => return None,
-        Err(msg) => {
-            if agent {
-                out.line(format!("index_health\terror={}", msg.replace('\t', " ")));
-            } else {
-                out.line(format!("\nWARN  Could not check index health: {msg}"));
-            }
+    if let Err(msg) = index_health(out, fix, agent, &config_map, &root, &mut code) {
+        if agent {
+            out.line(format!("index_health\terror={}", msg.replace('\t', " ")));
+        } else {
+            out.line(format!("\nWARN  Could not check index health: {msg}"));
         }
     }
 
     if !agent {
         out.line(format!("\nSystem: {} {} | Node: {}", node_platform(), node_arch(), node_version()));
     }
-    Some(code)
+    code
 }
 
 /// The human-only model, project and local-server lines.
@@ -855,8 +830,8 @@ fn status_of(p: &ProjectEntry, config: &Map<String, Value>) -> Result<ProjectSta
     project_embedding_status(Some(p), config).map_err(|e| e.to_string())
 }
 
-/// The Index Health section and `--fix`. `Ok(false)` hands the run to Node.
-fn index_health(out: &mut Out, fix: bool, agent: bool, config: &Map<String, Value>, root: &str, code: &mut i32) -> Result<bool, String> {
+/// The Index Health section and `--fix`.
+fn index_health(out: &mut Out, fix: bool, agent: bool, config: &Map<String, Value>, root: &str, code: &mut i32) -> Result<(), String> {
     let lancedb = format!("{root}/lancedb");
     // Node lists the registry after the store reads, so a store failure is
     // the one reported and a registry failure follows the coverage line.
@@ -1173,13 +1148,8 @@ fn index_health(out: &mut Out, fix: bool, agent: bool, config: &Map<String, Valu
     }
 
     if !fix {
-        return Ok(true);
+        return Ok(());
     }
-    // Node optimizes in-process when no daemon answers; that path stays there.
-    if needs_optimize && !daemon_up {
-        return Ok(false);
-    }
-    out.release();
 
     if !agent {
         out.line("\nAuto-fix\n");
@@ -1214,7 +1184,7 @@ fn index_health(out: &mut Out, fix: bool, agent: bool, config: &Map<String, Valu
             out.line("...  Running optimize (compact + prune)...");
         }
         let response = ipc::send(&json!({"cmd": "optimize"}), Some(10 * 60 * 1000));
-        let report = doctor_optimize(&response);
+        let report = doctor_optimize(&response, &lancedb);
         out.line(format_doctor_optimize(&report, agent));
         if report.status == "completed" {
             fixed += 1;
@@ -1274,7 +1244,7 @@ fn index_health(out: &mut Out, fix: bool, agent: bool, config: &Map<String, Valu
     if fixed == 0 && !needs_optimize && !agent {
         out.line("ok  Nothing to fix");
     }
-    Ok(true)
+    Ok(())
 }
 
 fn summary_coverage_line(out: &mut Out, with_summary: u64, total: u64) {
@@ -1304,9 +1274,9 @@ fn parse_compaction(v: Option<&Value>) -> Option<&Value> {
     (status_ok && finite("at") && at_ok && finite("attempts") && finite("elapsedMs") && reason_ok).then_some(r)
 }
 
-/// `runDoctorOptimize` over the daemon's reply (the in-process branch is
-/// Node's: `run` hands that case off before anything prints).
-fn doctor_optimize(response: &Value) -> OptimizeReport {
+/// `runDoctorOptimize` over the daemon's reply; with no daemon, the
+/// in-process `VectorDB.optimize()` on `lancedb`.
+fn doctor_optimize(response: &Value, lancedb: &str) -> OptimizeReport {
     let ok = response["ok"] == json!(true);
     if let Some(result) = parse_compaction(response.get("compaction")) {
         let status = result["status"].as_str().unwrap_or("").to_string();
@@ -1331,9 +1301,26 @@ fn doctor_optimize(response: &Value) -> OptimizeReport {
         _ => "unknown failure".into(),
     };
     if reason == "ECONNREFUSED" || reason == "ENOENT" {
-        return OptimizeReport { status: "failed".into(), via: "in-process", reason: Some("the daemon stopped before optimize".into()), result: None };
+        let local = optimize_in_process(lancedb);
+        return OptimizeReport {
+            status: local["status"].as_str().unwrap_or("").to_string(),
+            via: "in-process",
+            reason: local.get("reason").and_then(Value::as_str).map(str::to_string),
+            result: Some(local),
+        };
     }
     OptimizeReport { status: if reason.contains("unknown command") { "skipped" } else { "failed" }.into(), via: "daemon", reason: Some(reason), result: None }
+}
+
+/// `VectorDB.optimize()` with full-table maintenance contained, as it
+/// always is: the containment receipt and a skipped result, logged as
+/// `recordSkippedCompaction` logs it.
+fn optimize_in_process(lancedb: &str) -> Value {
+    use crate::daemon::commands::projects::host;
+    let reason = host::record_maintenance_containment(Path::new(lancedb));
+    let result = host::skipped_compaction(&reason, crate::maint::host::now_ms());
+    crate::cli::out::error(&format!("[vectordb] Compaction result: {}", crate::cli::out::json_stringify(&result)));
+    result
 }
 
 /// `formatDoctorOptimize`.
