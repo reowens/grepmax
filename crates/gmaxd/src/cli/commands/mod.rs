@@ -2,7 +2,7 @@
 //! and `help-agent`, and the printing helpers they share with Node.
 
 mod list;
-mod project;
+pub(crate) mod project;
 mod status;
 
 use super::parse::Invocation;

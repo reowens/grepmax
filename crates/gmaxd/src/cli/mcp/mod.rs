@@ -11,13 +11,18 @@
 //! `mcp`: `GMAX_RUST_MCP=1` selects this server for testing.
 
 mod audit;
+mod context;
 mod exec;
+mod files;
+mod history;
+mod status;
 mod graph;
 mod impact;
 mod peek;
 mod reads;
 mod rpc;
 mod schema;
+mod summary;
 mod symbols;
 mod tools;
 mod trace;

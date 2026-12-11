@@ -151,6 +151,138 @@ for (const [state, extra] of edges) {
   }
 }
 if (!LIVE) sessions.push({ label: "[down] (repo) profile=bad", state: "down", cwd: repo, env: { GMAX_MCP_TOOL_PROFILE: "x" }, steps: [init()] });
+// summarize_directory, summarize_project and build_context, with good and bad
+// arguments; the [down] sessions go before the first [up] one.
+const summaries = [
+  init(), { notify: "notifications/initialized" },
+  call("summarize_directory", {}), call("summarize_directory", { path: "src" }), call("summarize_directory", { path: "../etc" }),
+  call("summarize_directory", { path: "/etc" }), call("summarize_directory", { path: "nope", limit: 3 }),
+  call("summarize_directory", { root: "scratch" }), call("summarize_directory", { root: "nosuch" }), call("summarize_directory", {}, progress),
+  call("summarize_project", {}), call("summarize_project", { root: "repo" }), call("summarize_project", { root: "scratch" }),
+  call("summarize_project", { root: "nosuch" }), call("summarize_project", { root: path.join(FIXTURE, "repo") }),
+  call("summarize_project", { root: neutral }), call("summarize_project", {}, progress),
+  call("build_context", { topic: query }), call("build_context", { topic: "" }), call("build_context", {}), call("build_context", { topic: 5 }),
+  call("build_context", { topic: "multiply two numbers", budget: 600 }), call("build_context", { topic: query, budget: 100 }),
+  call("build_context", { topic: query, budget: 0, limit: 1 }), call("build_context", { topic: query, limit: 99 }),
+  call("build_context", { topic: query, limit: 2.5, budget: 700.5 }), call("build_context", { topic: "src/math.ts" }),
+  call("build_context", { topic: "Calculator", root: "scratch" }), call("build_context", { topic: query, root: "nosuch" }),
+  call("build_context", { topic: query }, progress),
+];
+if (!LIVE) {
+  const mine = edges.flatMap(([state, extra]) => [repo, neutral].map((cwd) => ({
+    label: `[${state}] (${cwd === repo ? "repo" : "neutral"}) profile=full summaries`, state, cwd,
+    env: { ...extra, GMAX_MCP_TOOL_PROFILE: "full" }, steps: summaries,
+  })));
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
+}
+// related_files, find_tests, find_similar and surprising_connections, with
+// good and bad arguments; the [down] sessions go before the first [up] one.
+const files = [
+  init(), { notify: "notifications/initialized" },
+  call("find_tests", { target: "add" }), call("find_tests", { target: "src/math.ts" }), call("find_tests", { target: "multiply", depth: 3 }),
+  call("find_tests", { target: "add", depth: 0 }), call("find_tests", { target: "runApp", depth: 2.5 }), call("find_tests", { target: "nope" }),
+  call("find_tests", { target: "" }), call("find_tests", { target: "../etc/passwd" }), call("find_tests", { target: "Calculator", root: "scratch" }),
+  call("find_tests", { target: "add", root: "nosuch" }), call("find_tests", { target: "add" }, progress),
+  call("related_files", { file: "src/math.ts" }), call("related_files", { file: "src/app.ts", limit: 1 }),
+  call("related_files", { file: "tests/math.test.ts", limit: 99 }), call("related_files", { file: "README.md" }),
+  call("related_files", { file: "nope.ts" }), call("related_files", { file: "" }), call("related_files", { file: "../etc/passwd" }),
+  call("related_files", { file: path.join(FIXTURE, "repo", "src", "format.ts") }), call("related_files", { file: "util.ts", root: "scratch" }),
+  call("related_files", { file: "src/math.ts" }, progress),
+  call("find_similar", { target: "add" }), call("find_similar", { target: "src/math.ts" }), call("find_similar", { target: "computeTotal", limit: 2 }),
+  call("find_similar", { target: "multiply", limit: 2.5, threshold: 0.5 }), call("find_similar", { target: "add", limit: 99, threshold: -1 }),
+  call("find_similar", { target: "nope" }), call("find_similar", { target: "nope.ts" }), call("find_similar", { target: "x.y" }),
+  call("find_similar", { target: "a b.c" }), call("find_similar", { target: "" }), call("find_similar", { target: "../etc/passwd" }),
+  call("find_similar", { target: "Calculator", root: "scratch" }), call("find_similar", { target: "add" }, progress),
+  call("surprising_connections", { experimental: false }), call("surprising_connections", { experimental: true }),
+  call("surprising_connections", { experimental: true, top: 1, sample: 5, neighbors: 3, dir_depth: 1, min_similarity: 0.1, max_rows: 100 }),
+  call("surprising_connections", { experimental: true, in: "src", exclude: "tests", include_tests: true, include_eval: true, include_generated: true }),
+  call("surprising_connections", { experimental: true, top: 0, min_similarity: -1, dir_depth: 99 }),
+  call("surprising_connections", { experimental: true, root: "scratch" }), call("surprising_connections", { experimental: true, root: "nosuch" }),
+  call("surprising_connections", { experimental: true }, progress),
+];
+if (!LIVE) {
+  const mine = edges.flatMap(([state, extra]) => [repo, neutral].map((cwd) => ({
+    label: `[${state}] (${cwd === repo ? "repo" : "neutral"}) profile=full files`, state, cwd,
+    env: { ...extra, GMAX_MCP_TOOL_PROFILE: "full" }, steps: files,
+  })));
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
+}
+// recent_changes and diff_changes. diff_changes reads git, and the fixture
+// repo has none: a scratch history over the fixture's file names, one file
+// staged, that the sessions point at with GIT_DIR (the fixture as work tree).
+const gitWork = path.join(OUT, "mcp-git");
+const gitEnv = { GIT_DIR: path.join(gitWork, ".git") };
+if (!LIVE) {
+  const { spawnSync } = await import("node:child_process");
+  const git = (argv, extra = {}) => {
+    const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...argv], {
+      cwd: gitWork, env: { ...env, GIT_CONFIG_NOSYSTEM: "1", ...extra }, encoding: "utf8",
+    });
+    if (r.status !== 0) throw new Error(`git ${argv.join(" ")}: ${r.stderr}`);
+  };
+  const write = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(gitWork, rel)), { recursive: true });
+    fs.writeFileSync(path.join(gitWork, rel), text);
+  };
+  const commit = (date, subject) => {
+    const who = { GIT_AUTHOR_NAME: "A", GIT_AUTHOR_EMAIL: "a@example.com", GIT_COMMITTER_NAME: "A", GIT_COMMITTER_EMAIL: "a@example.com" };
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", subject], { ...who, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+  };
+  fs.mkdirSync(gitWork, { recursive: true });
+  git(["init", "-q"]);
+  write("README.md", "# repo\n");
+  write("src/math.ts", "export function add(a, b) {\n  return a + b;\n}\n");
+  write("src/gone.ts", "export const gone = 1;\n");
+  commit("2019-03-01T10:00:00Z", "Add math");
+  git(["tag", "v1"]);
+  write("src/app.ts", "export function runApp() {}\n");
+  write("tests/math.test.ts", fs.readFileSync(path.join(repo, "tests", "math.test.ts"), "utf8"));
+  commit("2019-06-01T10:00:00Z", "Add app and tests");
+  write("src/format.ts", "export function formatResult() {}\n");
+  git(["add", "src/format.ts"]);
+}
+const history = [
+  init(), { notify: "notifications/initialized" },
+  call("recent_changes", {}), call("recent_changes", { limit: 2 }), call("recent_changes", { limit: 0 }), call("recent_changes", { limit: 99 }),
+  call("recent_changes", { root: "repo" }), call("recent_changes", { root: "scratch", limit: 1 }), call("recent_changes", { root: "nosuch" }),
+  call("recent_changes", {}, progress),
+  call("diff_changes", {}), call("diff_changes", { ref: "v1" }), call("diff_changes", { ref: "HEAD~1", limit: 1 }), call("diff_changes", { ref: "" }),
+  call("diff_changes", { ref: "nosuchref" }), call("diff_changes", { root: "repo" }), call("diff_changes", { root: "scratch" }),
+  call("diff_changes", { root: "nosuch" }), call("diff_changes", { query: "" }),
+  call("diff_changes", { query: "add two numbers" }), call("diff_changes", { query: "add two numbers", role: "definition", limit: 1 }),
+  call("diff_changes", { query: "add two numbers", role: "orchestration" }), call("diff_changes", { query: "add two numbers", ref: "v1", limit: 2.5 }),
+  call("diff_changes", {}, progress),
+];
+const noGit = [init(), { notify: "notifications/initialized" }, call("diff_changes", {}), call("diff_changes", { ref: "v1" }), call("diff_changes", { root: "repo" })];
+if (!LIVE) {
+  const mine = edges.flatMap(([state, extra]) => [repo, neutral].flatMap((cwd) => {
+    const where = cwd === repo ? "repo" : "neutral";
+    const e = { ...extra, GMAX_MCP_TOOL_PROFILE: "full" };
+    return [
+      { label: `[${state}] (${where}) profile=full history`, state, cwd, env: { ...e, ...gitEnv }, steps: history },
+      { label: `[${state}] (${where}) profile=full history no-git`, state, cwd, env: e, steps: noGit },
+    ];
+  }));
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
+}
+// index_status, text and structuredContent, per selected root.
+const status = [
+  init(), { notify: "notifications/initialized" },
+  call("index_status", {}), call("index_status", { root: "repo" }), call("index_status", { root: "scratch" }),
+  call("index_status", { root: "nosuch" }), call("index_status", { root: path.join(FIXTURE, "repo", "src") }), call("index_status", {}, progress),
+];
+if (!LIVE) {
+  const mine = edges.flatMap(([state, extra]) => [repo, neutral].map((cwd) => ({
+    label: `[${state}] (${cwd === repo ? "repo" : "neutral"}) profile=full index-status`, state, cwd,
+    env: { ...extra, GMAX_MCP_TOOL_PROFILE: "full" }, steps: status,
+  })));
+  sessions.splice(sessions.findIndex((s) => s.state === "up"), 0, ...mine.filter((s) => s.state === "down"));
+  sessions.push(...mine.filter((s) => s.state === "up"));
+}
 // --only <text>: replay just the sessions whose label contains it.
 if (args.only) sessions.splice(0, sessions.length, ...sessions.filter((s) => s.label.includes(String(args.only))));
 

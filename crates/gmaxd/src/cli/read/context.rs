@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// `estimateTokens(text)`: `Math.ceil(text.length / 4)` in UTF-16 units.
-fn estimate_tokens(text: &str) -> f64 {
+pub(crate) fn estimate_tokens(text: &str) -> f64 {
     text.encode_utf16().count().div_ceil(4) as f64
 }
 
@@ -41,7 +41,7 @@ impl Budgeted {
 }
 
 /// `relPath(projectRoot, p)`.
-fn rel(root: &str, p: &str) -> String {
+pub(crate) fn rel(root: &str, p: &str) -> String {
     match p.strip_prefix(root).and_then(|rest| rest.strip_prefix('/')) {
         Some(rest) => rest.to_string(),
         None => p.to_string(),
@@ -116,7 +116,7 @@ fn is_path_within(root: &str, p: &str) -> bool {
 
 /// `arr.slice(start, end)` for a list `len` long, with JavaScript's integer
 /// conversion and negative offsets.
-fn slice_bounds(len: usize, start: f64, end: f64) -> (usize, usize) {
+pub(crate) fn slice_bounds(len: usize, start: f64, end: f64) -> (usize, usize) {
     let at = |v: f64| -> usize {
         let v = if v.is_nan() { 0.0 } else { v.trunc() };
         if v < 0.0 { (len as f64 + v).max(0.0) as usize } else { v.min(len as f64) as usize }

@@ -9,7 +9,7 @@ pub(crate) mod common;
 pub(crate) mod audit;
 mod dead;
 mod similar;
-mod surprises;
+pub(crate) mod surprises;
 mod extract;
 mod skeleton;
 mod symbols;
@@ -21,10 +21,10 @@ mod search_render;
 pub(crate) mod impact;
 mod trace;
 mod trace_evidence;
-mod log;
+pub(crate) mod log;
 mod test_find;
 mod related;
-mod context;
+pub(crate) mod context;
 
 use super::parse::Invocation;
 

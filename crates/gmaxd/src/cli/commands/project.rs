@@ -31,13 +31,13 @@ fn s(v: &Value) -> String {
 }
 
 /// `projectCounts(overview)`.
-fn counts(o: &Value) -> String {
+pub(crate) fn counts(o: &Value) -> String {
     let q = if truthy(o.get("sampled")) { "sampled " } else { "" };
     format!("{} {q}chunks • {} {q}files", s(&o["chunks"]), s(&o["files"]))
 }
 
 /// `projectCoverageNotice(overview)`.
-fn coverage(o: &Value) -> Option<String> {
+pub(crate) fn coverage(o: &Value) -> Option<String> {
     if !truthy(o.get("sampled")) {
         return None;
     }

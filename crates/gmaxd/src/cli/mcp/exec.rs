@@ -245,6 +245,18 @@ pub fn send_mcp_command(exec: &Exec, cmd: &Value, timeout_ms: u64) -> Value {
     ipc::send(cmd, Some(timeout_ms))
 }
 
+/// `searchStore`'s `inProcess` branch up to the embedder: the `Searcher`
+/// embeds in a worker, which a quarantined host refuses before anything
+/// loads, the refusal logged by each call's pool. `None` when nothing
+/// refuses and the embedder, not ported, would run.
+pub fn in_process_search_denied(exec: &Exec) -> Option<Failure> {
+    exec.stage("Reading selected local store");
+    let reason = crate::cli::ipc::daemon_start_denied_reason()?;
+    let denied = format!("Worker spawn denied: {reason}");
+    crate::cli::out::stderr(&format!("[pool] {denied}\n"));
+    Some(Failure::Error(denied))
+}
+
 /// `localStore(fn)`: the verb over the selected store, opened for this call.
 pub fn local_store(exec: &Exec, ctx: &StoreCtx, verb: &str, payload: &Map<String, Value>) -> Result<Value, Failure> {
     exec.stage("Reading selected local store");
@@ -377,18 +389,21 @@ fn launch_watcher(root: &str) -> Option<(i64, bool)> {
 
 // ---------- query-log.ts ----------
 
-/// `mcpLogQuery(name, args)` for the ported tools.
-fn log_query_text(args: &Map<String, Value>) -> String {
-    for key in ["query", "symbol", "target"] {
-        match args.get(key) {
-            None | Some(Value::Null) => continue,
-            Some(v) => {
-                let s = js_string(v);
-                return if s.is_empty() { String::new() } else { s };
-            }
-        }
+/// `mcpLogQuery(name, args)`: the first of query, symbol and target that is
+/// set (`??`) when its text is not empty, else surprising_connections' scope.
+fn log_query_text(name: &str, args: &Map<String, Value>) -> String {
+    let direct = ["query", "symbol", "target"].iter().find_map(|k| args.get(*k).filter(|v| !v.is_null()));
+    if let Some(s) = direct.map(js_string).filter(|s| !s.is_empty()) {
+        return s;
     }
-    String::new()
+    if name != "surprising_connections" {
+        return String::new();
+    }
+    let part = |key: &str| match args.get(key) {
+        Some(Value::String(v)) if !v.is_empty() => Some(format!("{key}={v}")),
+        _ => None,
+    };
+    std::iter::once(Some(name.to_string())).chain(["root", "in", "exclude"].map(part)).flatten().collect::<Vec<_>>().join(" ")
 }
 
 /// `logToolCall` -> `logQuery`: one line in `logs/queries.jsonl` when the
@@ -404,7 +419,7 @@ pub fn log_tool_call(name: &str, args: &Map<String, Value>, start: std::time::In
     entry.insert("ts".into(), json!(registry::iso_now()));
     entry.insert("source".into(), json!("mcp"));
     entry.insert("tool".into(), json!(name));
-    entry.insert("query".into(), json!(log_query_text(args)));
+    entry.insert("query".into(), json!(log_query_text(name, args)));
     entry.insert("project".into(), json!(root));
     entry.insert("results".into(), json!(lines));
     entry.insert("ms".into(), json!(start.elapsed().as_millis() as u64));

@@ -11,12 +11,12 @@ use crate::cli::store_access::{Failure, StoreRead, js_string, with_store_read};
 use serde_json::{Map, Value, json};
 
 /// `MAX_SURPRISE_ROWS` and `DEFAULT_SURPRISE_OPTIONS`.
-const MAX_SURPRISE_ROWS: f64 = 100_000.0;
-const DEFAULT_SAMPLE: f64 = 160.0;
-const DEFAULT_NEIGHBORS: f64 = 20.0;
-const DEFAULT_DIR_DEPTH: f64 = 3.0;
-const DEFAULT_MIN_SIMILARITY: f64 = 0.0;
-const DEFAULT_MAX_ROWS: f64 = 50_000.0;
+pub(crate) const MAX_SURPRISE_ROWS: f64 = 100_000.0;
+pub(crate) const DEFAULT_SAMPLE: f64 = 160.0;
+pub(crate) const DEFAULT_NEIGHBORS: f64 = 20.0;
+pub(crate) const DEFAULT_DIR_DEPTH: f64 = 3.0;
+pub(crate) const DEFAULT_MIN_SIMILARITY: f64 = 0.0;
+pub(crate) const DEFAULT_MAX_ROWS: f64 = 50_000.0;
 
 /// surprises.ts's styles; its `dim` closes with 39, as audit.ts's does.
 #[derive(Clone, Copy)]
@@ -51,15 +51,15 @@ fn parse_float_option(value: Option<&str>, fallback: f64) -> f64 {
     if parsed.is_finite() && parsed >= 0.0 { parsed } else { fallback }
 }
 
-fn at<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+pub(crate) fn at<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().try_fold(v, |v, k| v.get(*k))
 }
 
-fn text(v: &Value, keys: &[&str]) -> String {
+pub(crate) fn text(v: &Value, keys: &[&str]) -> String {
     s(at(v, keys))
 }
 
-fn fixed3(v: &Value, key: &str) -> String {
+pub(crate) fn fixed3(v: &Value, key: &str) -> String {
     to_fixed(num(v.get(key)), 3)
 }
 
@@ -89,12 +89,12 @@ fn directory_bucket(rel: &str, depth: f64) -> String {
 }
 
 /// `findingBucketLabel(finding, dirDepth)`.
-fn finding_bucket_label(f: &Value, dir_depth: f64) -> String {
+pub(crate) fn finding_bucket_label(f: &Value, dir_depth: f64) -> String {
     format!("{}<->{}", directory_bucket(&text(f, &["fileA"]), dir_depth), directory_bucket(&text(f, &["fileB"]), dir_depth))
 }
 
 /// `lineLabel(row)`.
-fn line_label(row: &Value) -> String {
+pub(crate) fn line_label(row: &Value) -> String {
     let first = row.get("definedSymbols").and_then(Value::as_array).and_then(|a| a.first());
     let sym = if crate::cli::footer::truthy(first) { format!(" {}", s(first)) } else { String::new() };
     format!("{}:{}{sym}", text(row, &["relPath"]), crate::cli::out::js_number(num(row.get("startLine")) + 1.0))
@@ -109,7 +109,7 @@ fn finding_examples(f: &Value) -> Vec<Value> {
 }
 
 /// `formatPenaltySummary(parts)`.
-fn format_penalty_summary(parts: Option<&Value>) -> String {
+pub(crate) fn format_penalty_summary(parts: Option<&Value>) -> String {
     let parts = parts.unwrap_or(&Value::Null);
     let entries: Vec<String> = [
         ("tiny", "tinyHelperPenalty"),
@@ -125,7 +125,7 @@ fn format_penalty_summary(parts: Option<&Value>) -> String {
 }
 
 /// `skeletonHint(finding)`.
-fn skeleton_hint(f: &Value) -> String {
+pub(crate) fn skeleton_hint(f: &Value) -> String {
     format!(
         "gmax skeleton {} | gmax skeleton {}",
         json_stringify(f.get("fileA").unwrap_or(&Value::Null)),
@@ -133,7 +133,7 @@ fn skeleton_hint(f: &Value) -> String {
     )
 }
 
-fn joined(v: Option<&Value>, sep: &str) -> String {
+pub(crate) fn joined(v: Option<&Value>, sep: &str) -> String {
     v.and_then(Value::as_array)
         .map(|a| a.iter().map(|x| if x.is_null() { String::new() } else { js_string(x) }).collect::<Vec<_>>().join(sep))
         .unwrap_or_default()

@@ -77,12 +77,13 @@ fn git_args(o: &HistoryOpts) -> Vec<String> {
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(10);
-const GIT_MAX_BUFFER: usize = 16 * 1024 * 1024;
+/// `getCommitHistory`'s `maxBuffer`.
+pub(crate) const GIT_MAX_BUFFER: usize = 16 * 1024 * 1024;
 
 /// `execFileSync("git", args, {cwd, encoding: "utf-8", timeout, maxBuffer})`:
 /// git's stderr reaches ours, and any failure (spawn, exit status, timeout,
 /// output past the buffer) is `None`.
-fn exec_git(args: &[String], dir: &str) -> Option<String> {
+pub(crate) fn exec_git(args: &[String], dir: &str, max_buffer: usize) -> Option<String> {
     let mut child = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -98,7 +99,7 @@ fn exec_git(args: &[String], dir: &str) -> Option<String> {
         loop {
             match stdout.read(&mut chunk) {
                 Ok(0) => return Some(buf),
-                Ok(n) if buf.len() + n > GIT_MAX_BUFFER => return None,
+                Ok(n) if buf.len() + n > max_buffer => return None,
                 Ok(n) => buf.extend_from_slice(&chunk[..n]),
                 Err(_) => return None,
             }
@@ -129,7 +130,7 @@ fn commit_history(o: &HistoryOpts, dir: &str) -> Vec<Commit> {
     if o.paths.is_empty() {
         return vec![];
     }
-    exec_git(&git_args(o), dir).map(|out| parse_log(&out)).unwrap_or_default()
+    exec_git(&git_args(o), dir, GIT_MAX_BUFFER).map(|out| parse_log(&out)).unwrap_or_default()
 }
 
 /// The record parsing half of `getCommitHistory`.

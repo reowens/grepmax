@@ -3,13 +3,17 @@
 
 use super::exec::{self, Exec, Project, StoreCtx, resolve_mcp_project};
 use super::{audit, graph, impact, peek, reads, symbols, trace};
+use super::{context, summary};
+use super::files;
+use super::history;
+use super::status;
 use crate::cli::home::global_root;
 use crate::cli::store_access::{Failure, js_string};
 use crate::walk::node_path;
 use serde_json::{Map, Value, json};
 
 /// The tools this server answers; every other one is not ported yet.
-pub const PORTED: [&str; 12] = [
+pub const PORTED: &[&str] = &[
     "list_projects",
     "code_skeleton",
     "extract_symbol",
@@ -22,6 +26,16 @@ pub const PORTED: [&str; 12] = [
     "dead",
     "audit",
     "impact_analysis",
+    "summarize_directory",
+    "summarize_project",
+    "build_context",
+    "find_tests",
+    "related_files",
+    "find_similar",
+    "surprising_connections",
+    "recent_changes",
+    "diff_changes",
+    "index_status",
 ];
 
 /// `ok(text, structuredContent)`.
@@ -104,6 +118,16 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
         "dead" => symbols::dead(exec, &ctx, &args),
         "audit" => audit::audit(exec, &ctx, &args),
         "impact_analysis" => impact::impact_analysis(exec, &ctx, &args),
+        "summarize_directory" => summary::summarize_directory(&ctx, &args),
+        "summarize_project" => summary::summarize_project(exec, &ctx, &args),
+        "build_context" => context::build_context(exec, &ctx, &args),
+        "find_tests" => files::find_tests(exec, &ctx, &args),
+        "related_files" => files::related_files(exec, &ctx, &args),
+        "find_similar" => files::find_similar(exec, &ctx, &args),
+        "surprising_connections" => files::surprising_connections(exec, &ctx, &args),
+        "recent_changes" => history::recent_changes(exec, &ctx, &args),
+        "diff_changes" => history::diff_changes(exec, &ctx, &args),
+        "index_status" => status::index_status(exec, &ctx, &args),
         other => unreachable!("{other} is not a ported tool"),
     };
     let result = result.unwrap_or_else(|f| tool_error("Tool failed", &f));

@@ -2,6 +2,7 @@
 //! `findTestsForSymbols` together, flat or as the CLI's agent rollup.
 
 use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
+use super::files::{contain_mcp_target, contained};
 use super::graph::str_arg;
 use super::tools::{err, ok, tool_error};
 use crate::cli::footer::truthy;
@@ -26,10 +27,6 @@ fn clamp(args: &Map<String, Value>, key: &str, fallback: f64, max: f64) -> f64 {
     args.get(key).and_then(Value::as_f64).filter(|n| *n != 0.0 && !n.is_nan()).unwrap_or(fallback).max(1.0).min(max)
 }
 
-fn contained(root: &str, target: &str) -> Result<String, Failure> {
-    crate::paths::resolve_contained_path(root, target, Default::default()).map_err(|e| Failure::Error(e.to_string()))
-}
-
 /// `handleImpactAnalysis`.
 pub fn impact_analysis(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> Result<Value, Failure> {
     exec::ensure_watcher(ctx, None);
@@ -47,12 +44,7 @@ fn impact(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, target: &str) 
     let Some(root) = resolve_mcp_project(None, &ctx.root, &ctx.projects).map(|p| p.root().to_string()) else {
         return Ok(err("Project not added to gmax yet."));
     };
-    // `containMcpTarget(root, target)`.
-    let scoped = if target.starts_with('/') || target.contains('/') || target.contains('\\') {
-        contained(&root, target)?
-    } else {
-        target.to_string()
-    };
+    let scoped = contain_mcp_target(&root, target)?;
     let mut payload = Map::new();
     payload.insert("target".into(), json!(scoped));
     let resolved = exec::graph_verb(exec, ctx, "graph.resolve", &root, payload)?;
@@ -61,7 +53,7 @@ fn impact(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, target: &str) 
     if symbols.is_empty() {
         return Ok(ok(&format!("No symbols found for: {target}"), None));
     }
-    let target_path = if resolved.get("resolvedAsFile") == Some(&Value::Bool(true)) { Some(contained(&root, &scoped)?) } else { None };
+    let target_path = if resolved.get("resolvedAsFile") == Some(&Value::Bool(true)) { Some(contained(&root, &scoped, false)?) } else { None };
 
     let mut dependents = Map::new();
     dependents.insert("symbols".into(), json!(symbols));
