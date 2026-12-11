@@ -24,7 +24,7 @@ mod trace_evidence;
 
 use super::parse::Invocation;
 
-pub const COMMANDS: &[&str] = &["peek", "dead", "audit", "similar", "surprises", "search", "trace", "impact", "extract", "skeleton", "symbols"];
+pub const COMMANDS: &[&str] = &["peek", "dead", "audit", "similar", "surprises", "search", "trace", "impact", "extract", "skeleton", "symbols", "diff", "recent"];
 
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
@@ -39,6 +39,13 @@ pub fn run(inv: &Invocation) -> i32 {
         "extract" => extract::run(inv),
         "skeleton" => skeleton::run(inv),
         "symbols" => symbols::run(inv),
+        "diff" | "recent" => deprecated(&inv.cmd.name),
         other => unreachable!("{other} is not a ported read command"),
     }
+}
+
+/// `diff.ts` and `recent.ts`: retired, each says so and exits 1.
+fn deprecated(name: &str) -> i32 {
+    super::out::error(&format!("gmax {name} is deprecated; use 'gmax log <path-or-symbol>' instead"));
+    1
 }

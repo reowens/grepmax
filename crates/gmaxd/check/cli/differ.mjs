@@ -78,6 +78,7 @@ const UNCAUGHT = [["status", "--cwd", "x"], ["list"], ["list", "--all"]];
 const uncaughtIn = (edge, argv) => UNCAUGHT.some((u) => u.join(" ") === argv.join(" ")) && (edge === "broken-registry" || argv[0] === "status");
 const commands = [
   ["help-agent"], ["list"], ["list", "--all"],
+  ["diff"], ["diff", "HEAD~1", "--stat", "x", "y"], ["diff", "--help"], ["recent"], ["recent", "--since", "1d", "z"], ["recent", "-h"],
   ["status"], ["status", "--agent"], ["status", "--json"],
   ["status", "--current"], ["status", "--current", "--json"], ["status", "--current", "--cwd", repo, "--json"],
   ["project"], ["project", "--agent"], ["project", "--root", "repo"], ["project", "--root", "scratch", "--agent"],
