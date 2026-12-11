@@ -497,7 +497,8 @@ command, option or help text changes) and prints Node's help and errors.
   `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
   (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
 - **Hand-offs:** a ported command whose path has no Rust equivalent yet (Node's first-run setup
-  and indexing, starting a daemon from `search`, the compaction rewrite) calls `cli::hand_off()`
+  and indexing, the compaction rewrite, a foreground `gmax review` once `llm-start` answers ok)
+  calls `cli::hand_off()`
   before printing anything, which runs Node with the command line as typed
   (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
 - **Searching with no daemon:** `search`, `context` and `skeleton` topics and MCP
@@ -506,8 +507,14 @@ command, option or help text changes) and prints Node's help and errors.
   `onnxruntime-node`), printing Node's `[pool]` lines; another tier, `embedMode`, or missing
   models hand off.
 - **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
-- **MCP** (`cli/mcp/`) answers only with `GMAX_RUST_MCP=1` until every tool is ported; an
-  unported tool returns a tool error naming it. The tool catalog is dumped from Node's server by
+- **Starting the daemon from `search`:** with no daemon and autostart on, `search` starts the
+  watcher itself (`cli::admin::add::launch_watcher`) and answers in Rust.
+- **MCP** (`cli/mcp/`) answers only with `GMAX_RUST_MCP=1` until every tool is ported, and the
+  same switch selects `gmax mcp --existing-index-only` (`documents.rs`); an unported tool returns
+  a tool error naming it. The server speaks both protocol eras (2025 and 2026-07-28, `era.rs`),
+  checks every message as the SDK's schemas do (`message.rs`), runs each tool call on its own
+  thread with its own cancel signal (`rpc.rs`), and answers `notifications/cancelled` for
+  running, queued, local and bridge calls (`ipc::send_until`). The tool catalog is dumped from Node's server by
   `check/cli/mcp/catalog.mjs` into `cli/mcp/catalog.json`; regenerate it whenever a tool,
   description or schema changes.
 - **Long store work stops on Ctrl-C as Node's does:** `gmax fts-refresh` leaves its attempt
