@@ -38,16 +38,19 @@ export interface RustDaemonPaths {
   lmdbPath: string;
 }
 
-/** `gmaxd serve`'s argv for this home, owning its control state. */
+/**
+ * `gmaxd serve`'s argv for this home, owning its control state. argv0 is
+ * `gmaxd` whatever the file is named: the binary picks the CLI when its
+ * argv0's basename is `gmax`, as a packaged binary's is.
+ */
 export function rustDaemonArgv(options: {
-  binary: string;
   version: string;
   ortLib: string;
   paths?: RustDaemonPaths;
 }): string[] {
   const paths = options.paths ?? PATHS;
   return [
-    options.binary,
+    "gmaxd",
     "serve",
     "--store",
     paths.lancedbDir,
@@ -104,7 +107,6 @@ export function execRustDaemonIfSwitched(options: {
   if (!fs.existsSync(ortLib))
     throw new Error(`${where}, but ONNX Runtime is missing at ${ortLib}`);
   const argv = rustDaemonArgv({
-    binary,
     version: options.version,
     ortLib,
     paths: options.paths,

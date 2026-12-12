@@ -101,9 +101,9 @@ fn serve_args(ort_lib: &str) -> Vec<String> {
 }
 
 /// `execRustDaemonIfSwitched({ version, readOnly })` once `gmaxd` is set:
-/// returns only with its refusal.
+/// returns only with its refusal. argv0 is `gmaxd` whatever the file is
+/// named, as in `exec_self`: one named `gmax` would otherwise run the CLI.
 fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infallible, String> {
-    use std::os::unix::process::CommandExt;
     let place = format!("config.json sets gmaxd to {binary}");
     if !cfg!(target_os = "linux") {
         return Err(format!("{place}, but gmaxd runs only on Linux"));
@@ -125,7 +125,9 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
     if !Path::new(&ort_lib).exists() {
         return Err(format!("{place}, but ONNX Runtime is missing at {ort_lib}"));
     }
-    let err = std::process::Command::new(binary).arg0(binary).args(serve_args(&ort_lib)).exec();
+    let mut cmd = std::process::Command::new(binary);
+    crate::sys::process::arg0(&mut cmd, "gmaxd");
+    let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib)));
     Err(err.to_string())
 }
 
@@ -133,13 +135,17 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
 /// cgroup, environment and stdio. Its argv0 is `gmaxd`, so a binary
 /// installed as `gmax` still runs `serve` rather than the CLI.
 fn exec_self() -> Result<std::convert::Infallible, String> {
-    use std::os::unix::process::CommandExt;
+    if cfg!(windows) {
+        return Err("the daemon starts in this process's place (exec), which Windows does not have".into());
+    }
     let ort_lib = onnx_runtime_library();
     if !Path::new(&ort_lib).exists() {
         return Err(format!("ONNX Runtime is missing at {ort_lib}"));
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this gmax binary: {e}"))?;
-    let err = std::process::Command::new(&exe).arg0("gmaxd").args(serve_args(&ort_lib)).exec();
+    let mut cmd = std::process::Command::new(&exe);
+    crate::sys::process::arg0(&mut cmd, "gmaxd");
+    let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib)));
     Err(format!("{}: {err}", exe.display()))
 }
 
@@ -193,8 +199,7 @@ fn background(read_only: bool) -> i32 {
             return 2;
         }
         log(&format!("Daemon version mismatch ({} → {cli_version}), restarting...", js_str(version)));
-        // SAFETY: getppid has no preconditions.
-        let ppid = unsafe { libc::getppid() };
+        let ppid = crate::sys::process::parent_pid();
         let shutdown = json!({
             "cmd": "shutdown",
             "reason": "version-mismatch",

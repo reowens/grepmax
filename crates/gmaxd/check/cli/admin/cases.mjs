@@ -472,6 +472,15 @@ function watchCases(ctx) {
     write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", gmaxd: value }));
   };
   const rustKey = () => write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", gmaxd: ctx.RUST }));
+  // The key names the binary as a package installs it, `gmax`, whose
+  // basename alone would pick the CLI.
+  const gmaxNamedKey = () => {
+    const named = path.join(ctx.W, "pkg", "gmax");
+    fs.mkdirSync(path.dirname(named), { recursive: true });
+    fs.rmSync(named, { force: true });
+    fs.symlinkSync(ctx.RUST, named);
+    write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", gmaxd: named }));
+  };
   // A live PID in daemon.pid with no socket: this harness's own process.
   const busy = () => write(path.join(ctx.data, "daemon.pid"), String(process.pid));
   const unit = () => write(path.join(ctx.home, ".config", "systemd", "user", "gmax.service"), "[Service]\nExecStart=gmax watch --daemon\n");
@@ -523,6 +532,7 @@ setTimeout(() => process.exit(0), 9000);`;
     // daemon.pid and the socket removed); with the key both run gmaxd.
     { name: "watch daemon foreground, no key", argv: ["watch", "--daemon"], foreground: true },
     { name: "watch daemon foreground, rust key", argv: ["watch", "--daemon"], setup: rustKey, foreground: true },
+    { name: "watch daemon foreground, key named gmax", argv: ["watch", "--daemon"], setup: gmaxNamedKey, foreground: true, expect: '"ready":true' },
     { name: "watch daemon bg, no key", argv: ["watch", "--daemon", "-b"], daemonFiles: true },
     { name: "watch daemon bg, rust key", argv: ["watch", "--daemon", "-b"], setup: rustKey, daemonFiles: true },
     { name: "watch daemon bg, same version", argv: ["watch", "--daemon", "-b"], daemon: true },

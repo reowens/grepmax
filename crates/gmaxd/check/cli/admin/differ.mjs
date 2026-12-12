@@ -424,9 +424,11 @@ for (const c of allCases(ctx)) {
     ? rust.stderr.split("\n").filter(Boolean).every((line) => node.stderr.split("\n").includes(line))
     : node.stderr === rust.stderr;
   const outSame = node.stdout === rust.stdout && stderrSame && node.code === rust.code;
-  const same = outSame && fileDiffs.length === 0 && unexpected.length === 0;
-  results.push({ label, same, outSame, filesSame: fileDiffs.length === 0, unexpected, fileDiffs, node: { ...node, files: undefined }, rust: { ...rust, files: undefined } });
-  const why = [!outSame && `out(exit node=${node.code} rust=${rust.code})`, fileDiffs.length && `files(${fileDiffs.map((d) => d.file).join(",")})`, unexpected.length && `node-handoff(${unexpected.join(" | ")})`].filter(Boolean).join(" ");
+  // A case's `expect` is text both sides' stdout must hold, for a bug both share.
+  const missed = c.expect ? Object.entries({ node, rust }).filter(([, r]) => !r.stdout.includes(c.expect)).map(([s]) => s) : [];
+  const same = outSame && fileDiffs.length === 0 && unexpected.length === 0 && missed.length === 0;
+  results.push({ label, same, outSame, filesSame: fileDiffs.length === 0, unexpected, missed, fileDiffs, node: { ...node, files: undefined }, rust: { ...rust, files: undefined } });
+  const why = [!outSame && `out(exit node=${node.code} rust=${rust.code})`, fileDiffs.length && `files(${fileDiffs.map((d) => d.file).join(",")})`, unexpected.length && `node-handoff(${unexpected.join(" | ")})`, missed.length && `expect(${missed.join(",")} lacks ${c.expect})`].filter(Boolean).join(" ");
   console.log(`${same ? "same" : "DIFF"}  ${label}${same ? "" : `  ${why}`}`);
 }
 fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);

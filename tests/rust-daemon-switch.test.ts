@@ -132,7 +132,7 @@ describe("the daemon switch, set", () => {
     expect(execve).toHaveBeenCalledWith(
       b,
       [
-        b,
+        "gmaxd",
         "serve",
         "--store",
         "/h/.gmax/lancedb",
@@ -152,9 +152,25 @@ describe("the daemon switch, set", () => {
       env,
     );
   });
+  it("passes argv0 gmaxd to a binary named gmax, which would otherwise run the CLI", () => {
+    const execve = vi.fn();
+    const b = path.join(dir, "gmax");
+    fs.writeFileSync(b, "#!/bin/sh\n");
+    fs.chmodSync(b, 0o755);
+    real.execRustDaemonIfSwitched({
+      version: "1",
+      config: { gmaxd: b },
+      paths,
+      ortLib: ortLib(),
+      platform: "linux",
+      execve: execve as never,
+    });
+    const [file, argv] = execve.mock.calls[0];
+    expect(file).toBe(b);
+    expect(argv.slice(0, 2)).toEqual(["gmaxd", "serve"]);
+  });
   it("defaults to PATHS and onnxruntime-node's library", () => {
     const argv = real.rustDaemonArgv({
-      binary: "/opt/gmaxd",
       version: "1",
       ortLib: real.onnxRuntimeLibrary(),
     });
