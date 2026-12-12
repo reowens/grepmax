@@ -10,18 +10,16 @@ use std::time::Duration;
 /// `isProcessRunning(pid)` of `watcher-store.ts`: `process.kill(pid, 0)`
 /// does not throw.
 pub fn is_process_running(pid: f64) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+    pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64 && crate::sys::process::kill(pid as i32, 0).is_ok()
 }
 
 fn signal(pid: f64, sig: i32) -> bool {
-    // SAFETY: sends a signal to a pid the caller read from a gmax record.
-    pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64 && unsafe { libc::kill(pid as libc::pid_t, sig) } == 0
+    pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64 && crate::sys::process::kill(pid as i32, sig).is_ok()
 }
 
 /// `killProcess(pid)`: SIGTERM, 3 s for it to go, then SIGKILL and 1 s more.
 pub fn kill_process(pid: f64) -> bool {
-    if !signal(pid, libc::SIGTERM) {
+    if !signal(pid, crate::sys::process::SIGTERM) {
         return false;
     }
     for _ in 0..30 {
@@ -30,7 +28,7 @@ pub fn kill_process(pid: f64) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    signal(pid, libc::SIGKILL);
+    signal(pid, crate::sys::process::SIGKILL);
     for _ in 0..10 {
         if !is_process_running(pid) {
             return true;

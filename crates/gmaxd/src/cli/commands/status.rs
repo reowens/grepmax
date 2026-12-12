@@ -61,8 +61,10 @@ pub(crate) fn is_locked() -> bool {
     if pid > i32::MAX as i64 {
         return true;
     }
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) }
+    match crate::sys::process::kill(pid as i32, 0) {
+        Ok(()) => true,
+        Err(e) => !crate::sys::process::no_such_process(&e),
+    }
 }
 
 /// `storeInventory()`.

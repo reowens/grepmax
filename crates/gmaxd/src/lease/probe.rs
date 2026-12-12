@@ -40,10 +40,8 @@ fn signal0(pid: f64) -> Result<(), Errno> {
     if pid.fract() != 0.0 || pid < i32::MIN as f64 || pid > i32::MAX as f64 {
         return Err(Errno::Other);
     }
-    if unsafe { libc::kill(pid as i32, 0) } == 0 {
-        return Ok(());
-    }
-    match std::io::Error::last_os_error().raw_os_error() {
+    let Err(e) = crate::sys::process::kill(pid as i32, 0) else { return Ok(()) };
+    match e.raw_os_error() {
         Some(libc::ESRCH) => Err(Errno::Esrch),
         Some(libc::EPERM) => Err(Errno::Eperm),
         _ => Err(Errno::Other),

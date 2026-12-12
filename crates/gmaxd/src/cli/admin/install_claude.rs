@@ -55,8 +55,7 @@ fn claude(args: &[&str], quiet: bool, cwd: Option<&str>) -> Result<String, JsErr
         });
     }
     if !out.status.success() {
-        use std::os::unix::process::ExitStatusExt;
-        let (code, signal) = match (out.status.code(), out.status.signal()) {
+        let (code, signal) = match (out.status.code(), crate::sys::process::exit_signal(&out.status)) {
             (Some(c), _) => (c.to_string(), "null".to_string()),
             (None, s) => ("null".to_string(), format!("'{}'", signal_name(s.unwrap_or(0)))),
         };
@@ -122,8 +121,7 @@ fn run_limited(command: &mut Command) -> std::io::Result<Limited> {
             break status;
         }
         if !killed && (std::time::Instant::now() >= deadline || overflow.lock().unwrap().is_some()) {
-            // SAFETY: signals the child this function spawned and still owns.
-            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            let _ = crate::sys::process::kill(child.id() as i32, crate::sys::process::SIGTERM);
             killed = true;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -136,11 +134,11 @@ fn run_limited(command: &mut Command) -> std::io::Result<Limited> {
 
 fn signal_name(sig: i32) -> &'static str {
     match sig {
-        libc::SIGTERM => "SIGTERM",
-        libc::SIGKILL => "SIGKILL",
-        libc::SIGINT => "SIGINT",
-        libc::SIGSEGV => "SIGSEGV",
-        libc::SIGABRT => "SIGABRT",
+        crate::sys::process::SIGTERM => "SIGTERM",
+        crate::sys::process::SIGKILL => "SIGKILL",
+        crate::sys::process::SIGINT => "SIGINT",
+        crate::sys::process::SIGSEGV => "SIGSEGV",
+        crate::sys::process::SIGABRT => "SIGABRT",
         _ => "SIGHUP",
     }
 }

@@ -12,7 +12,7 @@ use crate::daemon::commands::llm::js;
 use crate::maint::{fts, host};
 use crate::walk::node_path;
 use serde_json::{Value, json};
-use std::os::unix::fs::MetadataExt;
+use crate::sys::fs::MetadataExt;
 use std::path::Path;
 
 pub fn run(inv: &Invocation) -> i32 {

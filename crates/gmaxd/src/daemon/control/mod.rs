@@ -258,19 +258,18 @@ fn on_compromised(owned: &AtomicBool, compromised: &AtomicBool) {
 }
 
 fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    crate::sys::fs::set_mode(path, mode)
 }
 
 fn process_may_exist(pid: i64) -> Result<bool, io::Error> {
     if pid <= 0 || pid > i64::from(i32::MAX) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        return Ok(true);
+    match crate::sys::process::kill(pid as i32, 0) {
+        Ok(()) => Ok(true),
+        Err(e) if crate::sys::process::no_such_process(&e) => Ok(false),
+        Err(e) => Err(e),
     }
-    let e = io::Error::last_os_error();
-    if e.raw_os_error() == Some(libc::ESRCH) { Ok(false) } else { Err(e) }
 }
 
 /// `isDaemonDraining(pid)`: a marker naming that pid, at most 90 s old,
@@ -302,7 +301,7 @@ fn wait_for_exit(pid: i64) -> bool {
 
 /// `probeDaemonSocket() === "absent"`: no socket, or a refused connection.
 fn socket_absent(socket: &Path) -> bool {
-    match std::os::unix::net::UnixStream::connect(socket) {
+    match crate::sys::ipc::Stream::connect(socket) {
         Ok(_) => false,
         Err(e) => matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused),
     }

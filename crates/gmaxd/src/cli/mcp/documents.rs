@@ -15,7 +15,7 @@ use crate::daemon::commands::documents::contract::{self, Context, Fail};
 use crate::walk::node_path;
 use serde_json::{Map, Value, json};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::net::UnixStream;
+use crate::sys::ipc::Stream;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -136,7 +136,7 @@ fn send(socket: &str, cmd: &Value, until: &Until) -> Value {
     if cancelled() {
         return contract::failure("cancelled");
     }
-    let Ok(mut stream) = UnixStream::connect(socket) else { return contract::failure("daemon_unavailable") };
+    let Ok(mut stream) = Stream::connect(socket) else { return contract::failure("daemon_unavailable") };
     let _ = stream.set_write_timeout(Some(left));
     if let Err(e) = stream.write_all(format!("{}\n", out::json_stringify(cmd)).as_bytes()) {
         return contract::failure(if lapsed(&e) { "timeout" } else { "daemon_unavailable" });

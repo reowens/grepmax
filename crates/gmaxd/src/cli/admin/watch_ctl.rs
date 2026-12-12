@@ -155,8 +155,7 @@ fn status() -> i32 {
 
 /// `ps -o command= -p <ppid>`, trimmed, or `?`.
 fn parent_cmd() -> String {
-    // SAFETY: getppid has no preconditions.
-    let ppid = unsafe { libc::getppid() };
+    let ppid = crate::sys::process::parent_pid();
     match std::process::Command::new("ps").args(["-o", "command=", "-p", &ppid.to_string()]).stderr(std::process::Stdio::null()).output() {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
         _ => "?".into(),
@@ -165,8 +164,7 @@ fn parent_cmd() -> String {
 
 /// The `shutdown` command `watch stop` and `watch restart` send.
 fn shutdown_command(reason: &str) -> Value {
-    // SAFETY: getppid has no preconditions.
-    let ppid = unsafe { libc::getppid() };
+    let ppid = crate::sys::process::parent_pid();
     json!({
         "cmd": "shutdown",
         "reason": reason,

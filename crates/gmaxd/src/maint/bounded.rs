@@ -131,8 +131,8 @@ pub fn run(
     mut on_phase: impl FnMut(&str, &Value) -> Result<()>,
 ) -> Result<Value> {
     ensure!(expected_version >= 1, "invalid bounded cleanup before-version");
-    let mut child = Command::new(&runtime.executable)
-        .env_clear()
+    let mut cmd = Command::new(&runtime.executable);
+    cmd.env_clear()
         .envs(base_env())
         .envs([
             ("RAYON_NUM_THREADS", "1"),
@@ -143,8 +143,9 @@ pub fn run(
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    crate::sys::process::hide_window(&mut cmd);
+    let mut child = cmd.spawn()?;
     let pid = child.id() as i32;
     let finished = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -155,10 +156,10 @@ pub fn run(
             while !finished.load(Ordering::SeqCst) {
                 if start.elapsed() >= deadline {
                     timed_out.store(true, Ordering::SeqCst);
-                    unsafe { libc::kill(pid, libc::SIGTERM) };
+                    let _ = crate::sys::process::kill(pid, crate::sys::process::SIGTERM);
                     std::thread::sleep(Duration::from_secs(1));
                     if !finished.load(Ordering::SeqCst) {
-                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                        let _ = crate::sys::process::kill(pid, crate::sys::process::SIGKILL);
                     }
                     return;
                 }

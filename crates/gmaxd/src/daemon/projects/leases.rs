@@ -60,10 +60,7 @@ pub fn default_is_pid_alive(pid: f64) -> bool {
     if pid.fract() != 0.0 || pid < i32::MIN as f64 || pid > i32::MAX as f64 {
         return false;
     }
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    crate::sys::process::kill(pid as i32, 0).map_or_else(|e| e.raw_os_error() == Some(libc::EPERM), |()| true)
 }
 
 fn js_max(a: f64, b: f64) -> f64 {

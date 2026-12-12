@@ -11,8 +11,8 @@ use crate::walk::node_path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::os::unix::net::UnixStream;
+use crate::sys::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use crate::sys::ipc::Stream;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const SESSION_LEASE_TTL_MS: u64 = 4 * 60 * 60 * 1000;
@@ -219,7 +219,7 @@ impl Leases {
     fn send_once(&self, cmd: &Value, timeout_ms: u64) -> Result<Sent, Crash> {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let refused = |e: &std::io::Error| matches!(errno(e), Some(libc::ENOENT | libc::ECONNREFUSED));
-        let mut socket = match UnixStream::connect(self.socket()) {
+        let mut socket = match Stream::connect(self.socket()) {
             Ok(s) => s,
             Err(e) => return Ok(Sent::failed(refused(&e))),
         };
@@ -316,8 +316,7 @@ fn reclaim_dead_lock(lock: &str) {
     } else if owners.len() == 1 && !owners[0].is_empty() && owners[0].bytes().all(|b| b.is_ascii_digit()) {
         // `process.kill` throws ERR_INVALID_ARG_TYPE, not ESRCH, past int32.
         let Some(pid) = owners[0].parse::<f64>().ok().filter(|p| *p <= i32::MAX as f64) else { return };
-        // SAFETY: signal 0 only checks that the process exists.
-        let dead = unsafe { libc::kill(pid as i32, 0) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        let dead = crate::sys::process::kill(pid as i32, 0).is_err_and(|e| crate::sys::process::no_such_process(&e));
         if dead && std::fs::remove_file(node_path::join(lock, &owners[0])).is_ok() {
             let _ = std::fs::remove_dir(lock);
         }
@@ -364,7 +363,6 @@ fn is_within(root: &str, dir: &str) -> bool {
 /// cwd })` with `GMAX_DAEMON_START_ONLY=1`, not waited on. A failure to
 /// start is ignored, as the JS catches it.
 fn spawn_daemon(cwd: &str) {
-    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new("gmax");
     cmd.args(["watch", "--daemon", "-b"])
@@ -373,13 +371,7 @@ fn spawn_daemon(cwd: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: setsid only detaches the child into its own session, as Node's `detached` does.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    crate::sys::process::detach_session(&mut cmd);
     let _ = cmd.spawn();
 }
 

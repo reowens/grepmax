@@ -821,9 +821,10 @@ fn parse_int(s: &str) -> Option<i64> {
 /// `isProcessAlive`.
 fn is_process_alive(pid: Option<i64>) -> bool {
     let Some(pid) = pid.filter(|p| *p > 0) else { return false };
-    // SAFETY: signal 0 only probes the pid.
-    let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    match crate::sys::process::kill(pid as i32, 0) {
+        Ok(()) => true,
+        Err(e) => !crate::sys::process::no_such_process(&e),
+    }
 }
 
 fn status_of(p: &ProjectEntry, config: &Map<String, Value>) -> Result<ProjectStatus, String> {

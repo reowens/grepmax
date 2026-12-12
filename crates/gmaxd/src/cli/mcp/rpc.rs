@@ -268,17 +268,7 @@ fn read_stdin(max_buffer: usize, events: &mpsc::Sender<Input>) {
 /// first of either becomes an event. The handlers are installed before
 /// this returns; the bridge installs none, so a signal ends it as Node's.
 fn on_signal(events: mpsc::Sender<Input>) {
-    use tokio::signal::unix::{SignalKind, signal};
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let (int, term) = rt.block_on(async { (signal(SignalKind::interrupt()), signal(SignalKind::terminate())) });
-    let (Ok(mut int), Ok(mut term)) = (int, term) else { return };
-    std::thread::spawn(move || {
-        rt.block_on(async {
-            tokio::select! {
-                _ = int.recv() => {}
-                _ = term.recv() => {}
-            }
-        });
+    crate::sys::process::on_stop(move |_| {
         let _ = events.send(Input::Signal);
     });
 }

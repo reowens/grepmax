@@ -72,12 +72,12 @@ fn target_path(root: &str, target: &str) -> Result<String, Failure> {
 /// `readContainedTextFileSync(projectRoot, filePath)`.
 pub(super) fn read_contained_text(root: &str, file: &str) -> Result<String, Failure> {
     use std::io::Read;
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use crate::sys::fs::{MetadataExt, OpenOptionsExt};
     let err = |m: &str| Failure::Error(m.to_string());
     let resolved = resolve_contained_path(root, file, verify()).map_err(|e| Failure::Error(e.to_string()))?;
     let mut f = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
+        .custom_flags(crate::sys::fs::O_NOFOLLOW)
         .open(&resolved)
         .map_err(|e| Failure::Error(crate::cli::out::node_fs_error(&e, "open", &resolved, None)))?;
     let before = f.metadata().map_err(|e| Failure::Error(e.to_string()))?;

@@ -8,9 +8,7 @@
 //! mtime refresh never runs, and none is ported.
 
 use super::now_ms;
-use std::ffi::CString;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 pub const STALE_MS: i64 = 10_000;
@@ -90,7 +88,7 @@ pub(crate) fn acquire(lock: &Path, stale: i64) -> io::Result<bool> {
 
 /// `stat.mtime.getTime() < Date.now() - stale`, with the mtime in whole ms.
 fn is_stale(meta: &std::fs::Metadata, stale: i64) -> bool {
-    use std::os::unix::fs::MetadataExt;
+    use crate::sys::fs::MetadataExt;
     let mtime_ms = meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000;
     mtime_ms < now_ms() - stale
 }
@@ -101,13 +99,4 @@ fn probe_mtime(lock: &Path) -> io::Result<()> {
     set_times(lock, ms)
 }
 
-pub fn set_times(path: &Path, ms: i64) -> io::Result<()> {
-    let c = CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let ts = libc::timespec { tv_sec: ms.div_euclid(1000), tv_nsec: ms.rem_euclid(1000) * 1_000_000 };
-    let times = [ts, ts];
-    if unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), times.as_ptr(), 0) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
+pub use crate::sys::fs::set_times;

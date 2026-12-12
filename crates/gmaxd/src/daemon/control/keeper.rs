@@ -33,7 +33,7 @@ pub enum Step {
 }
 
 fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
-    use std::os::unix::fs::MetadataExt;
+    use crate::sys::fs::MetadataExt;
     meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000
 }
 

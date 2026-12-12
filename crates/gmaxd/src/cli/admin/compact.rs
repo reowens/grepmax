@@ -42,22 +42,18 @@ pub fn run(inv: &Invocation) -> i32 {
 }
 
 fn compact(store: &str, target: f64) -> Result<serde_json::Value, String> {
-    use tokio::signal::unix::{SignalKind, signal};
     let floor = super::doctor::gb_env_bytes("GMAX_DISK_CRITICAL_GB", 5.0);
     crate::cli::project::install_lance_log();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
     let abort = Arc::new(AtomicBool::new(false));
     rt.block_on(async {
-        let (mut int, mut term) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate()));
+        let stop = crate::sys::process::Stop::new();
         let flag = abort.clone();
         tokio::spawn(async move {
-            if let (Ok(int), Ok(term)) = (int.as_mut(), term.as_mut()) {
+            if let Ok(mut stop) = stop {
                 // `process.once`: the signal that fired gets its default
                 // action back, so a second one ends the process.
-                let fired = tokio::select! {
-                    _ = int.recv() => libc::SIGINT,
-                    _ = term.recv() => libc::SIGTERM,
-                };
+                let fired = stop.recv().await;
                 flag.store(true, Ordering::SeqCst);
                 unsafe { libc::signal(fired, libc::SIG_DFL) };
             }

@@ -6,7 +6,7 @@ use super::home::cwd;
 use crate::walk::node_path;
 use serde_json::{Map, Value, json};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use crate::sys::ipc::Stream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -211,7 +211,7 @@ pub fn read_repo_status(dir: Option<&str>) -> Map<String, Value> {
 fn probe_daemon(home: &str, root: &str) -> (&'static str, Option<Value>) {
     let deadline = Instant::now() + Duration::from_millis(400);
     let path = PathBuf::from(node_path::join(home, "daemon.sock"));
-    let mut socket = match UnixStream::connect(path) {
+    let mut socket = match Stream::connect(path) {
         Ok(s) => s,
         Err(e) => {
             return (

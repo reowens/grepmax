@@ -51,14 +51,9 @@ pub struct Request {
 
 /// Resolves on the first SIGINT or SIGTERM; never when not `enabled`.
 async fn interrupted(enabled: bool) {
-    use tokio::signal::unix::{signal, SignalKind};
-    if enabled {
-        if let (Ok(mut int), Ok(mut term)) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate())) {
-            tokio::select! {
-                _ = int.recv() => return,
-                _ = term.recv() => return,
-            }
-        }
+    if enabled && let Ok(mut stop) = crate::sys::process::Stop::new() {
+        stop.recv().await;
+        return;
     }
     std::future::pending().await
 }

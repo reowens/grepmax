@@ -51,13 +51,15 @@ fn pid_may_exist(pid: f64) -> bool {
     if !(pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64) {
         return true;
     }
-    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    match crate::sys::process::kill(pid as i32, 0) {
+        Ok(()) => true,
+        Err(e) => !crate::sys::process::no_such_process(&e),
+    }
 }
 
 /// `isProcessRunning(pid)`: `process.kill(pid, 0)` throws for any error.
 fn process_running(pid: f64) -> bool {
-    pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+    pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64 && crate::sys::process::kill(pid as i32, 0).is_ok()
 }
 
 /// 1 decoded entry: its key and its fields in stored order.

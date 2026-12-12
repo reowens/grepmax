@@ -114,7 +114,7 @@ impl CachedTarget {
     }
 
     pub fn get(&mut self) -> Result<Option<String>> {
-        use std::os::unix::fs::MetadataExt;
+        use crate::sys::fs::MetadataExt;
         let stamp = std::fs::metadata(self.generation.home.join("projects.json"))
             .ok()
             .map(|m| (m.ino(), m.mtime(), m.mtime_nsec(), m.size()));

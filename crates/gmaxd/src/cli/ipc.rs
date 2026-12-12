@@ -6,7 +6,7 @@ use super::home::{global_root, shared_root};
 use super::{out, store_access};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::net::UnixStream;
+use crate::sys::ipc::Stream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -65,7 +65,7 @@ pub fn send_until(cmd: &Value, timeout_ms: Option<u64>, aborted: Option<&dyn Fn(
     }
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS));
     let deadline = Instant::now() + timeout;
-    let mut socket = match UnixStream::connect(socket_path()) {
+    let mut socket = match Stream::connect(socket_path()) {
         Ok(s) => s,
         Err(e) => return fail(&errno_name(&e)),
     };
@@ -116,8 +116,7 @@ pub fn is_ready() -> bool {
 }
 
 fn process_alive(pid: i64) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    pid > 0 && pid <= i32::MAX as i64 && unsafe { libc::kill(pid as i32, 0) } == 0
+    pid > 0 && pid <= i32::MAX as i64 && crate::sys::process::kill(pid as i32, 0).is_ok()
 }
 
 /// `readDaemonPid`.
@@ -295,13 +294,12 @@ pub fn spawn_daemon() -> Result<Option<i64>, String> {
         std::fs::create_dir_all(&logs).map_err(|e| e.to_string())?;
         let log = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("daemon.log")).map_err(|e| e.to_string())?;
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut cmd = std::process::Command::new(exe);
-        std::os::unix::process::CommandExt::arg0(&mut cmd, "gmax");
+        let mut cmd = crate::sys::process::gmax_cli(exe);
         cmd.args(["watch", "--daemon", "-b"])
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)
             .stderr(log);
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+        crate::sys::process::detach_group(&mut cmd);
         let child = cmd.spawn().map_err(|e| e.to_string())?;
         Ok(child.id() as i64)
     };
@@ -348,7 +346,7 @@ pub fn ensure_daemon_running() -> Result<bool, String> {
 /// reset the watchdog, `done` ends it. `Err` carries Node's error message.
 pub fn send_streaming(cmd: &Value, mut on_progress: impl FnMut(&Value), timeout_ms: Option<u64>) -> Result<Value, String> {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(STREAMING_TIMEOUT_MS));
-    let socket = UnixStream::connect(socket_path()).map_err(|e| errno_name(&e))?;
+    let socket = Stream::connect(socket_path()).map_err(|e| errno_name(&e))?;
     (&socket).write_all(format!("{}\n", super::js_json::finish(cmd.to_string())).as_bytes()).map_err(|e| errno_name(&e))?;
     socket.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(&socket);

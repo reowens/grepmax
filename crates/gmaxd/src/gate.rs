@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
+use crate::sys::ipc::AsyncStream;
 
 fn read_json(path: &str) -> Result<Value> {
     serde_json::from_str(&std::fs::read_to_string(path).with_context(|| format!("read {path}"))?)
@@ -19,7 +19,7 @@ fn read_json(path: &str) -> Result<Value> {
 }
 
 pub async fn request(socket: &str, req: &Value) -> Result<Value> {
-    let mut conn = UnixStream::connect(socket).await.with_context(|| format!("connect {socket}"))?;
+    let mut conn = AsyncStream::connect(socket).await.with_context(|| format!("connect {socket}"))?;
     let mut line = serde_json::to_string(req)?;
     line.push('\n');
     conn.write_all(line.as_bytes()).await?;

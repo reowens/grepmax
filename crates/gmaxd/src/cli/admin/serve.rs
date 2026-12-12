@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -110,8 +110,7 @@ fn valid_pid(pid: Option<&Value>) -> Option<i32> {
 
 /// `isProcessRunning(pid)`: `process.kill(pid, 0)` succeeding.
 fn is_process_running(pid: Option<&Value>) -> bool {
-    // SAFETY: signal 0 only checks that the process exists.
-    valid_pid(pid).is_some_and(|n| unsafe { libc::kill(n, 0) == 0 })
+    valid_pid(pid).is_some_and(|n| crate::sys::process::kill(n, 0).is_ok())
 }
 
 fn pid_of(s: &Value) -> Option<&Value> {
@@ -176,12 +175,7 @@ fn status() -> i32 {
 /// `process.kill(pid, "SIGTERM")`; `Err` is its error's text.
 fn kill_term(pid: Option<&Value>) -> Result<(), String> {
     let Some(n) = valid_pid(pid) else { return Err("Error: kill EINVAL".into()) };
-    // SAFETY: SIGTERM to a positive pid the registry lists as live.
-    if unsafe { libc::kill(n, libc::SIGTERM) } == 0 {
-        Ok(())
-    } else {
-        Err(format!("Error: kill {}", ipc::errno_name(&std::io::Error::last_os_error())))
-    }
+    crate::sys::process::kill(n, crate::sys::process::SIGTERM).map_err(|e| format!("Error: kill {}", ipc::errno_name(&e)))
 }
 
 fn stop(inv: &Invocation) -> i32 {
@@ -301,29 +295,21 @@ fn open_rotated_log(file: &std::path::Path) -> std::io::Result<std::fs::File> {
 /// `--background`: the same command line, detached and marked with
 /// `GMAX_SERVE_CHILD`, its output appended to `logs/server-<name>.log`.
 fn background(root: &str, here: &str) -> i32 {
-    use std::os::unix::process::CommandExt;
     let args = original_argv();
     let log_file = global_root().join("logs").join(format!("server-{}.log", safe_name(root)));
     let spawned = (|| -> std::io::Result<u32> {
         let out_log = open_rotated_log(&log_file)?;
         let err_log = open_rotated_log(&log_file)?;
         let exe = std::env::current_exe()?;
-        let mut cmd = std::process::Command::new(exe);
-        cmd.arg0("gmax")
-            .args(&args)
+        let mut cmd = crate::sys::process::gmax_cli(exe);
+        cmd.args(&args)
             .current_dir(here)
             .env("GMAX_BACKGROUND", "true")
             .env(SERVE_CHILD_ENV, "1")
             .stdin(std::process::Stdio::null())
             .stdout(out_log)
             .stderr(err_log);
-        // SAFETY: setsid in the forked child, as `spawn({detached: true})`.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
+        crate::sys::process::detach_session(&mut cmd);
         Ok(cmd.spawn()?.id())
     })();
     match spawned {
@@ -363,11 +349,13 @@ struct Srv {
 
 static SERVER: OnceLock<Arc<Srv>> = OnceLock::new();
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
-static SIGNAL_FD: AtomicI32 = AtomicI32::new(-1);
+#[cfg(unix)]
+static SIGNAL_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 /// Startup is waiting on `ensure-project`, and has reported its abort.
 static ENSURING: AtomicBool = AtomicBool::new(false);
 static ENSURE_REPORTED: AtomicBool = AtomicBool::new(false);
 
+#[cfg(unix)]
 extern "C" fn on_signal(_: libc::c_int) {
     let fd = SIGNAL_FD.load(Ordering::Relaxed);
     if fd >= 0 {
@@ -380,6 +368,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 /// `process.once("SIGINT" | "SIGTERM", () => shutdown())`: each signal's
 /// first delivery starts the shutdown, and its handler then resets to the
 /// default, as a `once` listener leaves none behind.
+#[cfg(unix)]
 fn install_signals() {
     let mut fds = [0; 2];
     // SAFETY: pipe2 fills `fds`; sigaction installs a handler that only
@@ -402,6 +391,15 @@ fn install_signals() {
         let mut b = 0u8;
         // SAFETY: a blocking 1-byte read from the pipe's read end.
         while unsafe { libc::read(read_fd, (&mut b as *mut u8).cast(), 1) } < 0 {}
+        shutdown(0);
+    });
+}
+
+/// Ctrl+C, the one Node raises SIGINT for on Windows, starts the shutdown;
+/// a second one ends the process.
+#[cfg(windows)]
+fn install_signals() {
+    crate::sys::process::on_stop(|_| {
         shutdown(0);
     });
 }

@@ -107,8 +107,7 @@ fn available_parallelism(mut rc: i64, slurp: &dyn Fn(&[u8], usize) -> Option<Vec
 /// string.
 fn slurp(file: &[u8], len: usize) -> Option<Vec<u8>> {
     use std::io::Read;
-    use std::os::unix::ffi::OsStrExt;
-    let mut f = std::fs::File::open(std::ffi::OsStr::from_bytes(file)).ok()?;
+    let mut f = std::fs::File::open(crate::sys::fs::path_from_bytes(file)?).ok()?;
     let mut buf = vec![0u8; len - 1];
     let n = loop {
         match f.read(&mut buf) {
@@ -417,7 +416,7 @@ pub fn skipped_compaction(reason: &str, now_ms: i64) -> Value {
 /// receipt, else write a fresh one; any failure still answers disabled.
 pub fn record_maintenance_containment(store_dir: &Path) -> String {
     let recorded = (|| -> anyhow::Result<()> {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        use crate::sys::fs::DirBuilderExt;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(store_dir)?;
         let identity = mhost::realpath(store_dir)?;
         let id = mhost::identity_string(&identity);
@@ -430,7 +429,7 @@ pub fn record_maintenance_containment(store_dir: &Path) -> String {
                 && previous["cleanupPending"].is_boolean()
                 && previous["reason"] == FULL_TABLE_MAINTENANCE_DISABLED_REASON;
             if kept {
-                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+                crate::sys::fs::set_mode(&target, 0o600)?;
                 return Ok(());
             }
         }

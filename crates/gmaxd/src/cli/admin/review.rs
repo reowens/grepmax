@@ -368,7 +368,7 @@ fn install(inv: &Invocation) -> i32 {
 /// to a new file.
 fn install_hook(target: &str, hooks: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use crate::sys::fs::OpenOptionsExt;
     let hook = node_path::join(hooks, "post-commit");
     if std::path::Path::new(&hook).exists() {
         let existing = std::fs::read(&hook).map_err(|e| match e.raw_os_error() {

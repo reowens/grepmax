@@ -44,15 +44,11 @@ fn now_ms() -> u64 {
 
 /// `process.kill(pid, 0)` succeeding.
 fn is_alive(pid: i32) -> bool {
-    // SAFETY: kill with signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid, 0) == 0 }
+    crate::sys::process::kill(pid, 0).is_ok()
 }
 
 fn signal(pid: i32, sig: i32) {
-    // SAFETY: sending a signal to a pid this server started or recorded.
-    unsafe {
-        libc::kill(pid, sig);
-    }
+    let _ = crate::sys::process::kill(pid, sig);
 }
 
 impl LlmServer {
@@ -187,7 +183,7 @@ impl LlmServer {
                 return Ok(());
             }
         }
-        signal(pid, libc::SIGKILL);
+        signal(pid, crate::sys::process::SIGKILL);
         let _ = std::fs::remove_file(self.pid_file());
         bail!(
             "llama-server startup timed out after {}s — check {}",
@@ -204,7 +200,7 @@ impl LlmServer {
             self.cleanup_pid_file();
             return;
         }
-        signal(pid, libc::SIGTERM);
+        signal(pid, crate::sys::process::SIGTERM);
         let deadline = now_ms() + STOP_GRACE_MS;
         while now_ms() < deadline {
             tokio::time::sleep(POLL_INTERVAL).await;
@@ -214,7 +210,7 @@ impl LlmServer {
                 return;
             }
         }
-        signal(pid, libc::SIGKILL);
+        signal(pid, crate::sys::process::SIGKILL);
         self.cleanup_pid_file();
         eprintln!("[llm] Server force-killed (PID: {pid})");
     }
@@ -342,16 +338,9 @@ fn open_rotated_log(path: &Path) -> Result<std::fs::File> {
 /// `spawn(binary, args, { detached: true, stdio: ["ignore", log, log] })`:
 /// its own session, so its group outlives this process.
 fn spawn_detached(binary: &str, args: &[String], log: std::fs::File) -> std::io::Result<std::process::Child> {
-    use std::os::unix::process::CommandExt;
     let err = log.try_clone()?;
     let mut cmd = std::process::Command::new(binary);
     cmd.args(args).stdin(std::process::Stdio::null()).stdout(log).stderr(err);
-    // SAFETY: setsid is async-signal-safe and runs in the child before exec.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    crate::sys::process::detach_session(&mut cmd);
     cmd.spawn()
 }

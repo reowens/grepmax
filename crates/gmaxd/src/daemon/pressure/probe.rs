@@ -158,7 +158,7 @@ pub fn run_bounded_with(command: &str, args: &[&str], timeout_ms: u64, max_buffe
             Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() >= deadline => {
                 code = Some("ETIMEDOUT".to_string());
-                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+                let _ = crate::sys::process::kill(child.id() as i32, crate::sys::process::SIGTERM);
                 break child.wait().ok();
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(5)),
@@ -169,7 +169,7 @@ pub fn run_bounded_with(command: &str, args: &[&str], timeout_ms: u64, max_buffe
     if code.is_none() && buf.len() > max_buffer {
         code = Some("ENOBUFS".to_string());
     }
-    let signal = status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)).map(signal_name);
+    let signal = status.and_then(|s| crate::sys::process::exit_signal(&s)).map(signal_name);
     let exit = status.and_then(|s| s.code());
     let text = String::from_utf8_lossy(&buf[..buf.len().min(max_buffer)]).into_owned();
     if code.is_some() || signal.is_some() || exit != Some(0) {
@@ -195,10 +195,10 @@ fn errno_code(e: &std::io::Error) -> String {
 
 fn signal_name(n: i32) -> String {
     match n {
-        libc::SIGTERM => "SIGTERM",
-        libc::SIGKILL => "SIGKILL",
-        libc::SIGABRT => "SIGABRT",
-        libc::SIGSEGV => "SIGSEGV",
+        crate::sys::process::SIGTERM => "SIGTERM",
+        crate::sys::process::SIGKILL => "SIGKILL",
+        crate::sys::process::SIGABRT => "SIGABRT",
+        crate::sys::process::SIGSEGV => "SIGSEGV",
         _ => "OTHER",
     }
     .to_string()

@@ -314,7 +314,7 @@ impl Line {
                 "e" => self.cursor = len,
                 "b" => self.cursor = cur.saturating_sub(1),
                 "f" => self.cursor = (cur + 1).min(len),
-                "z" => self.suspend = true,
+                "z" if cfg!(unix) => self.suspend = true,
                 "w" | "backspace" => self.delete(cur - self.word_left(), cur),
                 "delete" => {
                     let n = self.word_right();
@@ -873,8 +873,7 @@ impl Keys {
             }
             if prompt.line.suspend {
                 prompt.line.suspend = false;
-                // SAFETY: the process stops itself as Node's readline does.
-                unsafe { libc::raise(libc::SIGTSTP) };
+                crate::sys::process::suspend_self();
                 prompt.line.closed = true;
             }
             let paused = prompt.line.closed || self.ended;

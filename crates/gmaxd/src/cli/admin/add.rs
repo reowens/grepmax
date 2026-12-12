@@ -60,8 +60,7 @@ fn log_blocked_attempt(reason: &str, attempted: &str, extra: Option<(&str, Value
     entry.insert("attempted".into(), json!(attempted));
     entry.insert("cwd".into(), json!(cwd()));
     entry.insert("pid".into(), json!(std::process::id()));
-    // SAFETY: getppid has no preconditions.
-    entry.insert("ppid".into(), json!(unsafe { libc::getppid() }));
+    entry.insert("ppid".into(), json!(crate::sys::process::parent_pid()));
     entry.insert("argv".into(), json!(std::env::args().collect::<Vec<_>>()));
     entry.insert("env_claude_session".into(), env("CLAUDE_SESSION_ID"));
     entry.insert("env_claude_project_dir".into(), env("CLAUDE_PROJECT_DIR"));
@@ -156,8 +155,7 @@ fn add(inv: &Invocation) -> Result<i32, String> {
         error(&format!(
             "Refusing to add {root}: this path is blocked from indexing.\n(Blocked: {BLOCKED_ROOTS_DESCRIPTION}.)\nPick a specific project subdirectory instead.\nDiagnostic logged to ~/.gmax/logs/blocked-add.log (cwd={} ppid={}).",
             cwd(),
-            // SAFETY: getppid has no preconditions.
-            unsafe { libc::getppid() }
+            crate::sys::process::parent_pid()
         ));
         return Ok(1);
     }
@@ -193,8 +191,7 @@ fn add(inv: &Invocation) -> Result<i32, String> {
             children.len(),
             lines.join("\n"),
             cwd(),
-            // SAFETY: getppid has no preconditions.
-            unsafe { libc::getppid() }
+            crate::sys::process::parent_pid()
         ));
         return Ok(1);
     }
@@ -350,10 +347,9 @@ pub fn launch_watcher(root: &str) -> Launch {
         Ok(None) => {}
     }
     let Ok(exe) = std::env::current_exe() else { return Launch::SpawnFailed(format!("Spawn returned no PID for {root}")) };
-    let mut cmd = std::process::Command::new(exe);
-    std::os::unix::process::CommandExt::arg0(&mut cmd, "gmax");
+    let mut cmd = crate::sys::process::gmax_cli(exe);
     cmd.args(["watch", "--path", root, "-b"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    crate::sys::process::detach_group(&mut cmd);
     match cmd.spawn() {
         Ok(child) => Launch::Started(child.id() as f64),
         Err(e) => Launch::SpawnFailed(e.to_string()),

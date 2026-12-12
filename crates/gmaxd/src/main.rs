@@ -36,6 +36,7 @@ mod seed;
 mod serve_watch;
 mod stamp;
 mod store;
+mod sys;
 mod verbs;
 mod walk;
 mod write;
@@ -46,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use sys::ipc::{AsyncStream, Listener};
 
 const USAGE: &str = "usage:
   gmaxd serve --store <dir with chunks.lance> --socket <path>
@@ -251,12 +252,12 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // Startup step 6: the model server is made, not started.
     daemon::commands::llm::init(home.clone())?;
     if socket.exists() {
-        if UnixStream::connect(&socket).await.is_ok() {
+        if AsyncStream::connect(&socket).await.is_ok() {
             bail!("socket {} is in use", socket.display());
         }
         std::fs::remove_file(&socket)?;
     }
-    let listener = UnixListener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
+    let listener = Listener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
     if let Some(c) = &control {
         c.listening()?;
     }
@@ -458,7 +459,7 @@ fn process_usage() -> String {
     format!("usage peak_rss={} rss={} user_cpu_s={:.2} sys_cpu_s={:.2}", field("VmHWM:"), field("VmRSS:"), ticks(11), ticks(12))
 }
 
-async fn handle_conn(server: Arc<Server>, conn: UnixStream, stop: tokio::sync::mpsc::Sender<()>) -> Result<()> {
+async fn handle_conn(server: Arc<Server>, conn: AsyncStream, stop: tokio::sync::mpsc::Sender<()>) -> Result<()> {
     let (read, mut write) = conn.into_split();
     let mut reader = BufReader::new(tokio::io::AsyncReadExt::take(read, 1_000_000));
     let mut line = String::new();

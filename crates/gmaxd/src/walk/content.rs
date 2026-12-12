@@ -7,7 +7,7 @@
 use super::patterns::MAX_FILE_SIZE_BYTES;
 use regex::Regex;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use crate::sys::fs::{MetadataExt, OpenOptionsExt};
 use std::sync::LazyLock;
 
 pub fn has_null_byte(buffer: &[u8]) -> bool {
@@ -81,7 +81,7 @@ fn read_snapshot(
     };
     let mut file = std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc_o_nofollow())
+        .custom_flags(crate::sys::fs::O_NOFOLLOW)
         .open(&resolved)
         .map_err(SnapshotError::Io)?;
     let before = file.metadata().map_err(SnapshotError::Io)?;
@@ -117,11 +117,6 @@ fn read_snapshot(
         }
     }
     Ok(Snapshot { buffer, mtime: (after.mtime(), after.mtime_nsec()), size: after.len() })
-}
-
-fn libc_o_nofollow() -> i32 {
-    // O_NOFOLLOW: 0o400000 on Linux, 0x0100 on macOS and the BSDs.
-    if cfg!(target_os = "linux") { 0o400000 } else { 0x0100 }
 }
 
 static STRONG_GENERATED_MARKER: LazyLock<Regex> = LazyLock::new(|| {

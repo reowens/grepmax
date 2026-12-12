@@ -131,8 +131,7 @@ fn index(inv: &Invocation) -> Result<i32, String> {
         let key = super::procs::list_watchers().into_iter().find(|i| i.pid() == Some(w.pid)).map(|i| i.key).unwrap_or_default();
         log(&format!("Stopping watcher (PID: {}) for {}...", js_number(w.pid), basename(&key)));
         if w.pid.fract() == 0.0 && w.pid > 0.0 {
-            // SAFETY: SIGTERM to the pid the watcher store recorded.
-            unsafe { libc::kill(w.pid as libc::pid_t, libc::SIGTERM) };
+            let _ = crate::sys::process::kill(w.pid as i32, crate::sys::process::SIGTERM);
         }
         for _ in 0..50 {
             if !is_process_running(w.pid) {

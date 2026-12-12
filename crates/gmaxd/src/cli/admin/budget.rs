@@ -117,11 +117,7 @@ fn monotonic_ms() -> f64 {
 }
 
 fn kill0(pid: i64) -> Result<(), i32> {
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
-    }
+    crate::sys::process::kill(pid as i32, 0).map_err(|e| e.raw_os_error().unwrap_or(0))
 }
 
 impl Sampler {
@@ -534,21 +530,21 @@ impl Budget {
     /// `withLock`: the ledger folder checked, then `proper-lockfile` on its
     /// `admission` file, refusing at once when another session holds it.
     fn with_lock<T>(&self, f: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        use crate::sys::fs::{DirBuilderExt, OpenOptionsExt};
         let root = &self.root;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| Self::fs_err(e, "mkdir", root))?;
         let stat = std::fs::symlink_metadata(root).map_err(|e| Self::fs_err(e, "lstat", root))?;
         if !stat.is_dir() {
             return Err(refuse("unverified resource budget directory"));
         }
-        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).map_err(|e| Self::fs_err(e, "chmod", root))?;
+        crate::sys::fs::set_mode(root, 0o700).map_err(|e| Self::fs_err(e, "chmod", root))?;
         let file = root.join("admission");
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(crate::sys::fs::O_NOFOLLOW)
             .open(&file)
             .map_err(|e| Self::fs_err(e, "open", &file))?;
         let lock = crate::lease::lock::lock_path(&file);
@@ -669,7 +665,7 @@ impl Budget {
 
     fn persist(&self, r: &Record) -> Result<(), Refusal> {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use crate::sys::fs::OpenOptionsExt;
         let file = self.root.join(format!("{}.json", r.nonce));
         let temp = self.root.join(format!("{}.json.tmp", r.nonce));
         let body = crate::cli::out::json_stringify(&json!({

@@ -375,12 +375,12 @@ fn latched(root: &Path) -> bool {
 /// replaces one already there.
 pub fn latch_safety_stop(root: &Path, reason: &str) -> anyhow::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    use crate::sys::fs::{DirBuilderExt, OpenOptionsExt};
     if latched(root) {
         return Ok(());
     }
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
-    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    crate::sys::fs::set_mode(root, 0o700)?;
     let file = root.join("safety-stop.json");
     let temporary = root.join(format!(".safety-stop-{}.tmp", uuid::Uuid::new_v4()));
     let cleaned = clean_reason(reason);

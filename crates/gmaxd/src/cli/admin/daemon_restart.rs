@@ -21,11 +21,10 @@ pub fn may_exist(pid: f64) -> bool {
     if !(pid.fract() == 0.0 && pid > 0.0 && pid <= i32::MAX as f64) {
         return true;
     }
-    // SAFETY: signal 0 only checks that the process exists.
-    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-        return true;
+    match crate::sys::process::kill(pid as i32, 0) {
+        Ok(()) => true,
+        Err(e) => !crate::sys::process::no_such_process(&e),
     }
-    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 fn now_ms() -> f64 {
@@ -44,8 +43,7 @@ pub fn is_draining(pid: i64) -> bool {
         Some(ts) if now_ms() - ts <= DRAIN_GRACE_MS => {}
         _ => return false,
     }
-    // SAFETY: signal 0 only checks that the process exists.
-    pid > 0 && pid <= i32::MAX as i64 && unsafe { libc::kill(pid as libc::pid_t, 0) } == 0
+    pid > 0 && pid <= i32::MAX as i64 && crate::sys::process::kill(pid as i32, 0).is_ok()
 }
 
 /// A systemd unit whose main process is the daemon.
@@ -104,7 +102,6 @@ pub struct Started {
 /// this binary's `gmax watch --daemon` detached in its own session, its
 /// output in `logs/daemon.log`. `Err` is the message Node throws.
 pub fn spawn_daemon_process(read_only: bool) -> Result<Started, String> {
-    use std::os::unix::process::CommandExt;
     if ipc::gemma2_profile() {
         return Err("Gemma profiles run in-process; daemon startup is disabled".into());
     }
@@ -123,8 +120,8 @@ pub fn spawn_daemon_process(read_only: bool) -> Result<Started, String> {
     }
     let out = open_rotated_log(&log_file).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut cmd = std::process::Command::new(exe);
-    cmd.arg0("gmax").args(["watch", "--daemon"]);
+    let mut cmd = crate::sys::process::gmax_cli(exe);
+    cmd.args(["watch", "--daemon"]);
     if read_only {
         cmd.arg("--read-only");
     }
@@ -132,13 +129,7 @@ pub fn spawn_daemon_process(read_only: bool) -> Result<Started, String> {
         .stdin(std::process::Stdio::null())
         .stdout(out.try_clone().map_err(|e| e.to_string())?)
         .stderr(out);
-    // SAFETY: setsid only detaches the child into its own session, as Node's `detached` does.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    crate::sys::process::detach_session(&mut cmd);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
     Ok(Started { pid: child.id() as f64, log_file, service: None })
 }

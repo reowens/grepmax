@@ -1,0 +1,275 @@
+//! Process ids, signals and child-process options, with Windows doing what
+//! Node's `process.kill`, `process.ppid`, `process.on("SIGINT")` and
+//! `spawn({ detached, windowsHide })` do there (libuv's `uv_kill`,
+//! `uv_os_getppid` and process flags).
+
+use std::io;
+use std::process::Command;
+
+#[cfg(unix)]
+pub use libc::{SIGABRT, SIGINT, SIGKILL, SIGSEGV, SIGTERM};
+#[cfg(windows)]
+pub use libc::{SIGABRT, SIGINT, SIGSEGV, SIGTERM};
+/// Node's number for SIGKILL on Windows, which the C runtime does not define.
+#[cfg(windows)]
+pub const SIGKILL: i32 = 9;
+
+/// `kill(2)`: `Err` carries the errno, so `raw_os_error()` is `ESRCH` or
+/// `EPERM` on both systems. On Windows, as libuv: signal 0 checks that the
+/// process has not exited, and SIGTERM, SIGKILL and SIGINT terminate it.
+#[cfg(unix)]
+pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
+    // SAFETY: kill(2) has no memory preconditions.
+    if unsafe { libc::kill(pid, sig) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
+#[cfg(windows)]
+pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+    };
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let errno = |e: u32| match e {
+        ERROR_INVALID_PARAMETER => io::Error::from_raw_os_error(libc::ESRCH),
+        ERROR_ACCESS_DENIED => io::Error::from_raw_os_error(libc::EPERM),
+        _ => io::Error::from_raw_os_error(e as i32),
+    };
+    if ![0, SIGINT, SIGTERM, SIGKILL].contains(&sig) {
+        return Err(io::Error::from_raw_os_error(libc::ENOSYS));
+    }
+    // SAFETY: a handle this function opens and closes; the out pointer is a local.
+    unsafe {
+        let handle = if pid == 0 {
+            GetCurrentProcess()
+        } else {
+            OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE, 0, pid as u32)
+        };
+        if handle.is_null() {
+            return Err(errno(GetLastError()));
+        }
+        let mut status = 0u32;
+        let result = if sig == 0 {
+            if GetExitCodeProcess(handle, &mut status) == 0 {
+                Err(errno(GetLastError()))
+            } else if status as i32 != STILL_ACTIVE {
+                Err(io::Error::from_raw_os_error(libc::ESRCH))
+            } else {
+                Ok(())
+            }
+        } else if TerminateProcess(handle, 1) != 0 {
+            Ok(())
+        } else {
+            let e = GetLastError();
+            if e == ERROR_ACCESS_DENIED && GetExitCodeProcess(handle, &mut status) != 0 && status as i32 != STILL_ACTIVE {
+                Err(io::Error::from_raw_os_error(libc::ESRCH))
+            } else {
+                Err(errno(e))
+            }
+        };
+        CloseHandle(handle);
+        result
+    }
+}
+
+/// `kill` failed because no such process exists.
+pub fn no_such_process(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// `process.ppid`.
+#[cfg(unix)]
+pub fn parent_pid() -> i32 {
+    // SAFETY: getppid has no preconditions.
+    unsafe { libc::getppid() }
+}
+
+/// `process.ppid`: the parent this process's snapshot entry names, or 0.
+#[cfg(windows)]
+pub fn parent_pid() -> i32 {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let me = std::process::id();
+    // SAFETY: a snapshot handle this function opens and closes; `entry` is
+    // a local with its size set, as Process32FirstW requires.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ppid = 0;
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more {
+            if entry.th32ProcessID == me {
+                ppid = entry.th32ParentProcessID as i32;
+                break;
+            }
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+        ppid
+    }
+}
+
+/// The signal that ended a child, if one did.
+#[cfg(unix)]
+pub fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+/// Never on Windows, where no signal ends a process.
+#[cfg(windows)]
+pub fn exit_signal(_: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+#[cfg(windows)]
+fn detached_flags(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+    cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+}
+
+/// `spawn({ detached: true })`: the child in its own session (`setsid`).
+pub fn detach_session(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and runs in the child before exec.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    detached_flags(cmd);
+}
+
+/// The child in a new process group of its own; on Windows, Node's
+/// `detached`.
+pub fn detach_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
+    #[cfg(windows)]
+    detached_flags(cmd);
+}
+
+/// `spawn({ windowsHide: true })`: no console window for the child.
+pub fn hide_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    let _ = cmd;
+}
+
+/// This binary run as the `gmax` CLI: argv0 `gmax` on Unix, and on
+/// Windows, where argv0 cannot be set, the `gmax` subcommand first.
+pub fn gmax_cli(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(exe);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut cmd, "gmax");
+    #[cfg(windows)]
+    cmd.arg("gmax");
+    cmd
+}
+
+/// Sets argv0 on Unix; Windows has no argv0 apart from the program.
+pub fn arg0(cmd: &mut Command, name: impl AsRef<std::ffi::OsStr>) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(cmd, name);
+    #[cfg(windows)]
+    let _ = (cmd, name);
+}
+
+/// `exec`: returns only with the error that kept the command from
+/// replacing this process.
+#[cfg(unix)]
+pub fn exec(cmd: &mut Command) -> io::Error {
+    std::os::unix::process::CommandExt::exec(cmd)
+}
+
+/// Windows has no exec: the child runs to its end, and this process exits
+/// with its code.
+#[cfg(windows)]
+pub fn exec(cmd: &mut Command) -> io::Error {
+    match cmd.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(e) => e,
+    }
+}
+
+/// SIGINT and SIGTERM listeners, registered when this is made; on Windows
+/// Ctrl+C, the one Node raises SIGINT for (it never raises SIGTERM there).
+/// Dropping it gives Ctrl+C its default action back on Windows.
+pub struct Stop {
+    #[cfg(unix)]
+    int: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    term: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    int: tokio::signal::windows::CtrlC,
+}
+
+#[cfg(unix)]
+impl Stop {
+    /// Inside a Tokio runtime.
+    pub fn new() -> io::Result<Stop> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (int, term) = (signal(SignalKind::interrupt()), signal(SignalKind::terminate()));
+        Ok(Stop { int: int?, term: term? })
+    }
+
+    /// The next signal: SIGINT or SIGTERM.
+    pub async fn recv(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.int.recv() => SIGINT,
+            _ = self.term.recv() => SIGTERM,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Stop {
+    /// Inside a Tokio runtime.
+    pub fn new() -> io::Result<Stop> {
+        Ok(Stop { int: tokio::signal::windows::ctrl_c()? })
+    }
+
+    /// The next Ctrl+C, as SIGINT.
+    pub async fn recv(&mut self) -> i32 {
+        self.int.recv().await;
+        SIGINT
+    }
+}
+
+/// Registers [`Stop`] before it returns, then on a thread of its own runs
+/// `then` with the first signal. `false` when the listeners could not be
+/// registered.
+pub fn on_stop(then: impl FnOnce(i32) + Send + 'static) -> bool {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+    let Ok(mut stop) = rt.block_on(async { Stop::new() }) else { return false };
+    std::thread::spawn(move || {
+        let fired = rt.block_on(stop.recv());
+        drop(stop);
+        then(fired);
+    });
+    true
+}
+
+/// Readline's Ctrl+Z: the process stops itself (SIGTSTP). Node's readline
+/// ignores Ctrl+Z on Windows, so nothing asks for this there.
+pub fn suspend_self() {
+    // SAFETY: raise has no memory preconditions.
+    #[cfg(unix)]
+    unsafe {
+        libc::raise(libc::SIGTSTP);
+    }
+}

@@ -25,7 +25,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use crate::sys::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -681,7 +681,7 @@ fn live_readers(ctx: &Context) -> Vec<Owner> {
 }
 
 fn quarantine_invalid_marker(ctx: &Context, name: &str, marker: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
+    use crate::sys::fs::MetadataExt;
     let Ok(stat) = fs::symlink_metadata(marker) else { return true };
     let mtime_ms = stat.mtime() as f64 * 1000.0 + stat.mtime_nsec() as f64 / 1e6;
     if !stat.is_file() || (now_ms() as f64) - mtime_ms < INVALID_MARKER_GRACE_MS as f64 {

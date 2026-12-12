@@ -4,7 +4,7 @@
 
 use super::node_path::{is_path_within, join, relative, resolve};
 use super::policy::{DirStatus, FileStatus, ProjectFilePolicy};
-use std::os::unix::ffi::OsStrExt;
+use crate::sys::fs::OsStrExt;
 
 #[derive(Debug)]
 pub struct WalkState {
