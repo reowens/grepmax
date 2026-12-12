@@ -397,13 +397,9 @@ fn assess(table_dir: &Path) -> Assessment {
 
 /// `stamp(now)`: local `YYYYMMDD-HHMMSS`.
 fn stamp() -> String {
-    // SAFETY: localtime_r writes the broken-down local time into `tm`.
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        format!("{}{:02}{:02}-{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
-    }
+    // SAFETY: an all-zero tm is valid; it stands when the time cannot be read.
+    let tm = crate::sys::host::local_now().unwrap_or_else(|| unsafe { std::mem::zeroed() });
+    format!("{}{:02}{:02}-{:02}{:02}{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 
 fn fsync_path(p: &Path) {

@@ -116,10 +116,13 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
     if !binary.starts_with('/') {
         return Err(format!("{place}, which is not an absolute path"));
     }
-    let c = std::ffi::CString::new(binary).map_err(|e| e.to_string())?;
-    // SAFETY: access(2) on a NUL-terminated path.
-    if unsafe { libc::access(c.as_ptr(), libc::X_OK) } != 0 {
-        return Err(format!("{place}, which is not an executable file"));
+    #[cfg(unix)]
+    {
+        let c = std::ffi::CString::new(binary).map_err(|e| e.to_string())?;
+        // SAFETY: access(2) on a NUL-terminated path.
+        if unsafe { libc::access(c.as_ptr(), libc::X_OK) } != 0 {
+            return Err(format!("{place}, which is not an executable file"));
+        }
     }
     let ort_lib = onnx_runtime_library();
     if !Path::new(&ort_lib).exists() {

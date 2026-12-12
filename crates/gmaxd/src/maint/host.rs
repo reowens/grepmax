@@ -25,14 +25,22 @@ pub fn now_ms() -> i64 {
 pub fn available_disk_bytes(dir: &Path) -> Option<u64> {
     let mut existing = dir.to_path_buf();
     loop {
-        let c = std::ffi::CString::new(existing.as_os_str().as_encoded_bytes()).ok()?;
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0 {
-            return Some(stat.f_bavail as u64 * stat.f_frsize as u64);
-        }
-        let err = std::io::Error::last_os_error();
+        #[cfg(unix)]
+        let err = {
+            let c = std::ffi::CString::new(existing.as_os_str().as_encoded_bytes()).ok()?;
+            let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0 {
+                return Some(stat.f_bavail as u64 * stat.f_frsize as u64);
+            }
+            std::io::Error::last_os_error()
+        };
+        #[cfg(windows)]
+        let err = match crate::sys::host::disk_available(&existing) {
+            Ok(free) => return Some(free),
+            Err(e) => e,
+        };
         let parent = existing.parent()?.to_path_buf();
-        if err.raw_os_error() != Some(libc::ENOENT) || parent == existing {
+        if err.kind() != std::io::ErrorKind::NotFound || parent == existing {
             return None;
         }
         existing = parent;
@@ -237,16 +245,19 @@ pub fn apply_limits(fts: bool) -> Result<()> {
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
     }
-    let mut limits = vec![(libc::RLIMIT_CPU, 90, 91), (libc::RLIMIT_NOFILE, 256, 256)];
-    if fts {
-        limits.push((libc::RLIMIT_FSIZE, 512 * MIB, 512 * MIB));
-    }
-    #[cfg(target_os = "linux")]
-    limits.push((libc::RLIMIT_AS, 2 * 1024 * MIB, 2 * 1024 * MIB));
-    for (kind, soft, hard) in limits {
-        let limit = libc::rlimit { rlim_cur: soft as libc::rlim_t, rlim_max: hard as libc::rlim_t };
-        if unsafe { libc::setrlimit(kind, &limit) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
+    #[cfg(unix)]
+    {
+        let mut limits = vec![(libc::RLIMIT_CPU, 90, 91), (libc::RLIMIT_NOFILE, 256, 256)];
+        if fts {
+            limits.push((libc::RLIMIT_FSIZE, 512 * MIB, 512 * MIB));
+        }
+        #[cfg(target_os = "linux")]
+        limits.push((libc::RLIMIT_AS, 2 * 1024 * MIB, 2 * 1024 * MIB));
+        for (kind, soft, hard) in limits {
+            let limit = libc::rlimit { rlim_cur: soft as libc::rlim_t, rlim_max: hard as libc::rlim_t };
+            if unsafe { libc::setrlimit(kind, &limit) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
         }
     }
     #[cfg(target_os = "linux")]
@@ -266,6 +277,11 @@ pub fn apply_limits(fts: bool) -> Result<()> {
                 libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &keep);
             }
         }
+    }
+    // The helpers set these with Python's `resource` module, which Windows
+    // does not have, so they fail there before any work.
+    if cfg!(windows) {
+        bail!("the maintenance helpers' process limits (setrlimit) do not exist on Windows");
     }
     Ok(())
 }

@@ -33,14 +33,22 @@ fn disk_critical_bytes() -> f64 {
 fn available_disk_bytes(dir: &Path) -> Option<u64> {
     let mut existing = dir.to_path_buf();
     loop {
-        let c = std::ffi::CString::new(existing.as_os_str().as_encoded_bytes()).ok()?;
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0 {
-            return Some(stat.f_bavail as u64 * stat.f_frsize as u64);
-        }
-        let err = std::io::Error::last_os_error();
+        #[cfg(unix)]
+        let err = {
+            let c = std::ffi::CString::new(existing.as_os_str().as_encoded_bytes()).ok()?;
+            let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(c.as_ptr(), &mut stat) } == 0 {
+                return Some(stat.f_bavail as u64 * stat.f_frsize as u64);
+            }
+            std::io::Error::last_os_error()
+        };
+        #[cfg(windows)]
+        let err = match crate::sys::host::disk_available(&existing) {
+            Ok(free) => return Some(free),
+            Err(e) => e,
+        };
         let parent = existing.parent()?.to_path_buf();
-        if err.raw_os_error() != Some(libc::ENOENT) || parent == existing {
+        if err.kind() != std::io::ErrorKind::NotFound || parent == existing {
             return None;
         }
         existing = parent;

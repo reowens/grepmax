@@ -397,47 +397,10 @@ pub struct Ui {
 
 /// stdout's rows when it is a terminal.
 fn terminal_rows() -> Option<usize> {
-    // SAFETY: TIOCGWINSZ fills a winsize.
-    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-    let ok = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size) } == 0;
-    (ok && size.ws_row > 0).then_some(size.ws_row as usize)
+    crate::sys::term::window_size(1).and_then(|(_, rows)| (rows > 0).then_some(rows))
 }
 
-/// Stdin in raw mode while a prompt reads keys, as `setRawMode(true)` sets
-/// it (libuv's raw mode, output processing kept); restored on drop.
-pub struct RawMode(Option<libc::termios>);
-
-impl RawMode {
-    pub fn enable() -> RawMode {
-        if !crate::cli::out::is_tty(0) {
-            return RawMode(None);
-        }
-        // SAFETY: tcgetattr fills a termios for a terminal fd.
-        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
-            return RawMode(None);
-        }
-        let mut raw = saved;
-        raw.c_iflag &= !(libc::BRKINT | libc::ICRNL | libc::INPCK | libc::ISTRIP | libc::IXON);
-        raw.c_oflag |= libc::ONLCR;
-        raw.c_cflag |= libc::CS8;
-        raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN | libc::ISIG);
-        raw.c_cc[libc::VMIN] = 1;
-        raw.c_cc[libc::VTIME] = 0;
-        // SAFETY: a termios copied from tcgetattr.
-        unsafe { libc::tcsetattr(0, libc::TCSADRAIN, &raw) };
-        RawMode(Some(saved))
-    }
-}
-
-impl Drop for RawMode {
-    fn drop(&mut self) {
-        if let Some(saved) = self.0 {
-            // SAFETY: the termios tcgetattr gave.
-            unsafe { libc::tcsetattr(0, libc::TCSADRAIN, &saved) };
-        }
-    }
-}
+pub use crate::sys::term::RawMode;
 
 pub enum Sym {
     Active,
@@ -911,18 +874,14 @@ pub struct Stdin;
 
 impl Source for Stdin {
     fn read(&mut self, wait: Option<Duration>) -> Read {
-        if let Some(w) = wait {
-            let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-            // SAFETY: one valid pollfd.
-            let n = unsafe { libc::poll(&mut fd, 1, w.as_millis() as i32) };
-            if n == 0 {
-                return Read::Timeout;
-            }
+        if let Some(w) = wait
+            && crate::sys::term::poll_stdin(w.as_millis() as i32) == 0
+        {
+            return Read::Timeout;
         }
         let mut buf = vec![0u8; 65536];
         loop {
-            // SAFETY: reads into a buffer of its length.
-            let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+            let n = crate::sys::term::read_stdin(&mut buf);
             if n > 0 {
                 buf.truncate(n as usize);
                 return Read::Data(buf);

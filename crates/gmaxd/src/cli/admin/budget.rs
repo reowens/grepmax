@@ -125,7 +125,7 @@ impl Sampler {
         Sampler {
             platform: (if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }).to_string(),
             pid: std::process::id() as i64,
-            uid: unsafe { libc::getuid() } as i64,
+            uid: crate::sys::host::uid(),
             now: Box::new(|| crate::maint::host::now_ms() as f64),
             monotonic: Box::new(monotonic_ms),
             free_bytes: Box::new(free_memory_bytes),
@@ -306,6 +306,13 @@ fn js_number(s: &str) -> Option<f64> {
 }
 
 /// `os.freemem()`.
+#[cfg(windows)]
+fn free_memory_bytes() -> Option<f64> {
+    crate::sys::host::free_memory_bytes()
+}
+
+/// `os.freemem()`.
+#[cfg(unix)]
 fn free_memory_bytes() -> Option<f64> {
     if cfg!(target_os = "macos") {
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };

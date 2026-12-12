@@ -41,13 +41,10 @@ fn drain_keys(ui: &mut Ui) {
     let mut buf = [0u8; 65536];
     let mut first = None;
     loop {
-        let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-        // SAFETY: one valid pollfd, no timeout.
-        if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 {
+        if crate::sys::term::poll_stdin(0) <= 0 {
             break;
         }
-        // SAFETY: buf is valid for its length.
-        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+        let n = crate::sys::term::read_stdin(&mut buf);
         if n <= 0 {
             break;
         }

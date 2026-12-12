@@ -52,22 +52,14 @@ pub fn warn(s: &str) {
 
 /// The terminal's columns when `fd` is a TTY.
 pub fn columns(fd: i32) -> Option<usize> {
-    // SAFETY: isatty and TIOCGWINSZ only read the descriptor's state into `ws`.
-    unsafe {
-        if libc::isatty(fd) != 1 {
-            return None;
-        }
-        let mut ws: libc::winsize = std::mem::zeroed();
-        if libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0 {
-            return Some(ws.ws_col as usize);
-        }
+    if !is_tty(fd) {
+        return None;
     }
-    None
+    crate::sys::term::window_size(fd).and_then(|(cols, _)| (cols > 0).then_some(cols))
 }
 
 pub fn is_tty(fd: i32) -> bool {
-    // SAFETY: isatty reads only the descriptor's state.
-    unsafe { libc::isatty(fd) == 1 }
+    crate::sys::term::is_tty(fd)
 }
 
 /// commander's help width: the stream's columns on a TTY, else 80.

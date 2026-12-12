@@ -276,11 +276,7 @@ fn compact_pretty(hits: &[CompactHit], root: &str, query: &str, term_width: usiz
 /// `process.stdout.columns` on a TTY: the window's width, 0 included, or
 /// `undefined` when the size cannot be read.
 fn stdout_columns() -> Option<usize> {
-    // SAFETY: TIOCGWINSZ only reads the descriptor's window size into `ws`.
-    unsafe {
-        let mut ws: libc::winsize = std::mem::zeroed();
-        (libc::ioctl(1, libc::TIOCGWINSZ, &mut ws) == 0).then_some(ws.ws_col as usize)
-    }
+    crate::sys::term::window_size(1).map(|(cols, _)| cols)
 }
 
 /// `formatCompactTable(hits, root, query, {isTTY, plain})`.

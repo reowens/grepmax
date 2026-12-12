@@ -618,6 +618,13 @@ pub(super) fn gb_env_bytes(name: &str, fallback: f64) -> f64 {
 }
 
 /// `fs.statfsSync(dir)`: `bavail * bsize`.
+#[cfg(windows)]
+fn available_bytes(dir: &str) -> Option<f64> {
+    crate::sys::host::disk_available(Path::new(dir)).ok().map(|b| b as f64)
+}
+
+/// `fs.statfsSync(dir)`: `bavail * bsize`.
+#[cfg(unix)]
 fn available_bytes(dir: &str) -> Option<f64> {
     let c = std::ffi::CString::new(dir).ok()?;
     // SAFETY: statfs fills `buf` for a NUL-terminated path; the result is checked.

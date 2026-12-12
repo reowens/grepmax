@@ -8,8 +8,11 @@
 //! may open a file in between, so it opens the file and `dup2`s it onto 1
 //! and onto 2 (each its own open, as Node's are); the result is the same.
 
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
+type RawFd = i32;
 
 /// `MAX_LOG_BYTES`.
 pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
@@ -37,14 +40,34 @@ pub(super) fn rotate_onto(log: &Path, max_bytes: u64, fds: [RawFd; 2]) -> bool {
     for fd in fds {
         // `fs.openSync(logPath, "a")`: append, create, mode 0666.
         let Ok(file) = std::fs::OpenOptions::new().append(true).create(true).open(log) else { return false };
+        #[cfg(unix)]
         if unsafe { libc::dup2(file.as_raw_fd(), fd) } < 0 {
+            return false;
+        }
+        #[cfg(windows)]
+        if !set_std_handle(file, fd) {
             return false;
         }
     }
     true
 }
 
-#[cfg(test)]
+/// Windows has no `dup2` onto the handles the standard library writes:
+/// stdout or stderr becomes the file's handle, kept open from then on.
+#[cfg(windows)]
+fn set_std_handle(file: std::fs::File, fd: RawFd) -> bool {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    let which = match fd {
+        1 => STD_OUTPUT_HANDLE,
+        2 => STD_ERROR_HANDLE,
+        _ => return false,
+    };
+    // SAFETY: a handle this process owns, given up to stay open.
+    unsafe { SetStdHandle(which, file.into_raw_handle()) != 0 }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Write;

@@ -84,7 +84,14 @@ pub fn affinity_cpus() -> Option<usize> {
     Some(available_parallelism(affinity_count(), &slurp))
 }
 
+/// libuv's count on Windows, where no cgroup lowers it.
+#[cfg(windows)]
+fn affinity_count() -> i64 {
+    crate::sys::host::cpu_count()
+}
+
 /// `sched_getaffinity`'s count, or `sysconf(_SC_NPROCESSORS_ONLN)`.
+#[cfg(unix)]
 fn affinity_count() -> i64 {
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } == 0 {

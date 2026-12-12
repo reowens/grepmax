@@ -22,11 +22,11 @@ use crate::cli::read::search_libs::format_search_warnings;
 use crate::cli::store_access::js_string;
 use crate::cli::{ipc, js_json, original_argv};
 use crate::paths::{ContainOptions, resolve_contained_path};
+use crate::sys::net::peer_closed;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -424,8 +424,7 @@ fn shutdown(code: i32) -> ! {
         }
         let listening = srv.listener.lock().unwrap().take();
         if let Some(listener) = listening {
-            // SAFETY: shutting the listening socket wakes the accept loop.
-            unsafe { libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR) };
+            crate::sys::net::wake_accept(&listener);
             drop(listener);
             for c in srv.conns.lock().unwrap().values() {
                 if !c.busy.load(Ordering::SeqCst) {
@@ -570,7 +569,7 @@ fn listen_on_loopback(start: u16, attempts: u32) -> Result<(TcpListener, u16), S
                 let actual = l.local_addr().map(|a| a.port()).unwrap_or(port as u16);
                 return Ok((l, actual));
             }
-            Err(e) if e.raw_os_error() == Some(libc::EADDRINUSE) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
             Err(e) => {
                 let code = ipc::errno_name(&e);
                 let text = match e.raw_os_error() {
@@ -837,14 +836,6 @@ impl Wire {
 
 }
 
-/// Whether the client has closed its side of `fd` (`res` `close` before finish).
-fn peer_closed(fd: std::os::fd::RawFd) -> bool {
-    let mut b = 0u8;
-    // SAFETY: a non-blocking 1-byte peek on the connection's socket.
-    let n = unsafe { libc::recv(fd, (&mut b as *mut u8).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
-    n == 0
-}
-
 /// The request body as it arrives: `Ok(None)` once it has ended.
 struct BodyReader {
     framing: Body,
@@ -1096,7 +1087,8 @@ fn response_ok(resp: &Value) -> Result<bool, (u16, Value)> {
 
 /// The routes after `/health`. `Err(())` when the request was aborted.
 fn route(srv: &Arc<Srv>, wire: &mut Wire, req: &Request, body: &mut BodyReader, abort: &Arc<AtomicBool>) -> Result<(u16, Value), ()> {
-    let fd = wire.stream.as_raw_fd();
+    let fd = crate::sys::net::sock(&wire.stream);
+    // Whether the client has closed its side (`res` `close` before finish).
     let aborted = || abort.load(Ordering::SeqCst) || peer_closed(fd);
     if req.method == "GET" && req.url == "/stats" {
         let resp = js_order(ipc::send_until(&json!({"cmd": "project-stats", "root": srv.root}), Some(10_000), Some(&aborted)));

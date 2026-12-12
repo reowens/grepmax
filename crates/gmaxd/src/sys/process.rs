@@ -170,14 +170,31 @@ pub fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Whether argv0 runs the `gmax` CLI: its basename `gmax` on Unix, and on
+/// Windows its file stem in any case (`gmax`, `gmax.exe`, `GMAX.EXE`).
+pub fn named_gmax(argv0: impl AsRef<std::path::Path>) -> bool {
+    let p = argv0.as_ref();
+    #[cfg(unix)]
+    {
+        p.file_name().is_some_and(|n| n == "gmax")
+    }
+    #[cfg(windows)]
+    {
+        p.file_stem().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("gmax"))
+    }
+}
+
 /// This binary run as the `gmax` CLI: argv0 `gmax` on Unix, and on
-/// Windows, where argv0 cannot be set, the `gmax` subcommand first.
+/// Windows, where argv0 cannot be set, the `gmax` subcommand first unless
+/// the file is itself named `gmax`.
 pub fn gmax_cli(exe: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(&exe);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut cmd, "gmax");
     #[cfg(windows)]
-    cmd.arg("gmax");
+    if !named_gmax(exe.as_ref()) {
+        cmd.arg("gmax");
+    }
     cmd
 }
 

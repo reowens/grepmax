@@ -111,7 +111,7 @@ fn main() -> Result<()> {
     unsafe { std::env::set_var("ORT_DISABLE_TELEMETRY", "1") };
     let argv0 = std::env::args().next().unwrap_or_default();
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if std::path::Path::new(&argv0).file_name().is_some_and(|n| n == "gmax") {
+    if sys::process::named_gmax(&argv0) {
         std::process::exit(cli::main(argv));
     }
     let Some(sub) = argv.first() else { bail!("{USAGE}") };

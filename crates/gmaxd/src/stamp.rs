@@ -20,6 +20,7 @@ static ERR: Mutex<bool> = Mutex::new(true);
 /// `installTimestampedOutput()`.
 pub fn install() {
     unsafe extern "C" {
+        #[cfg_attr(windows, link_name = "_tzset")]
         fn tzset();
     }
     unsafe { tzset() };
@@ -28,11 +29,9 @@ pub fn install() {
 
 /// Local time, `YYYY-MM-DDTHH:MM:SS`.
 fn timestamp() -> String {
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+    let Some(tm) = crate::sys::host::local_now() else {
         return "1970-01-01T00:00:00".into();
-    }
+    };
     format!(
         "{}-{:02}-{:02}T{:02}:{:02}:{:02}",
         tm.tm_year + 1900,

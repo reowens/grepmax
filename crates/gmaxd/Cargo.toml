@@ -86,9 +86,10 @@ tree-sitter-swift = "=0.7.4"
 tree-sitter-typescript = "=0.23.2"
 
 # Already in the lock through tokio: process ids, signals and process
-# flags on Windows (src/sys/process.rs).
+# flags (src/sys/process.rs), the console (src/sys/term.rs), disk space and
+# free memory (src/sys/host.rs) and sockets (src/sys/net.rs) on Windows.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Pipes", "Win32_Networking_WinSock"] }
 
 [profile.release]
 debug = 0
