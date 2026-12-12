@@ -18,9 +18,6 @@
     "destructiveHint": false,
     "idempotentHint": true,
     "openWorldHint": false
-   },
-   "_meta": {
-    "anthropic/alwaysLoad": true
    }
   },
   {
@@ -32,11 +29,11 @@
     "properties": {
      "root": {
       "type": "string",
-      "description": "Registered project name or exact root"
+      "description": "Project name or root"
      },
      "query": {
       "type": "string",
-      "description": "Natural language query (5+ words recommended)"
+      "description": "Plain-words query, 5+ words"
      },
      "limit": {
       "type": "number",
@@ -44,15 +41,15 @@
      },
      "path": {
       "type": "string",
-      "description": "Path prefix filter (e.g. 'src/auth/')"
+      "description": "Path prefix, e.g. 'src/auth/'"
      },
      "detail": {
       "type": "string",
-      "description": "'pointer' (default), 'code', or 'full'"
+      "description": "pointer (default), code or full"
      },
      "min_score": {
       "type": "number",
-      "description": "Min score 0-1 (default 0)"
+      "description": "Min score 0-1"
      },
      "max_per_file": {
       "type": "number",
@@ -60,59 +57,59 @@
      },
      "file": {
       "type": "string",
-      "description": "Filename filter (e.g. 'syncer.ts')"
+      "description": "File name, e.g. 'syncer.ts'"
      },
      "exclude": {
       "type": "string",
-      "description": "Exclude path prefix (e.g. 'tests/')"
+      "description": "Path prefix to skip"
      },
      "language": {
       "type": "string",
-      "description": "Extension filter (e.g. 'ts', 'py')"
+      "description": "File extension, e.g. 'ts'"
      },
      "role": {
       "type": "string",
-      "description": "'ORCHESTRATION', 'DEFINITION', or 'IMPLEMENTATION'"
+      "description": "ORCHESTRATION, DEFINITION or IMPLEMENTATION"
      },
      "context_lines": {
       "type": "number",
-      "description": "Lines before/after chunk (max 20)"
+      "description": "Lines around each chunk (max 20)"
      },
      "mode": {
       "type": "string",
-      "description": "'default' or 'symbol' (appends call graph)"
+      "description": "symbol appends the call graph"
      },
      "include_imports": {
       "type": "boolean",
-      "description": "Prepend file imports to results"
+      "description": "Prepend file imports"
      },
      "name_pattern": {
       "type": "string",
-      "description": "Regex filter on symbol name"
+      "description": "Symbol name regex"
      },
      "scope": {
       "type": "string",
-      "description": "'project' (default) or 'all' (search everything)"
+      "description": "all searches every project"
      },
      "projects": {
       "type": "string",
-      "description": "Project names to include (comma-separated)"
+      "description": "Projects to search, comma-separated"
      },
      "exclude_projects": {
       "type": "string",
-      "description": "Project names to exclude (comma-separated)"
+      "description": "Projects to skip, comma-separated"
      },
      "seed_files": {
       "type": "string",
-      "description": "Bias results toward your working context: comma-separated paths you have open (e.g. 'src/lib/llm/server.ts'). On-topic chunks in these files get lifted; off-topic ones are not."
+      "description": "Comma-separated paths you have open; lifts on-topic chunks in them"
      },
      "seed_symbols": {
       "type": "string",
-      "description": "Bias results toward identifiers you're working with: comma-separated symbol names. Chunks defining a seeded symbol are preferred over mere callers."
+      "description": "Comma-separated symbols you work with; prefers their definitions"
      },
      "history": {
       "type": "boolean",
-      "description": "Rank archived docs as current docs (they stay labelled)"
+      "description": "Rank archived docs as current ones"
      }
     },
     "required": [
@@ -127,103 +124,6 @@
    },
    "_meta": {
     "anthropic/alwaysLoad": true
-   },
-   "outputSchema": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "properties": {
-     "schemaVersion": {
-      "type": "number",
-      "const": 1
-     },
-     "query": {
-      "type": "string"
-     },
-     "roots": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "warnings": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "matches": {
-      "maxItems": 50,
-      "type": "array",
-      "items": {
-       "type": "object",
-       "properties": {
-        "path": {
-         "type": "string"
-        },
-        "startLine": {
-         "type": "integer",
-         "exclusiveMinimum": 0,
-         "maximum": 9007199254740991
-        },
-        "endLine": {
-         "type": "integer",
-         "exclusiveMinimum": 0,
-         "maximum": 9007199254740991
-        },
-        "symbols": {
-         "type": "array",
-         "items": {
-          "type": "string"
-         }
-        },
-        "role": {
-         "type": "string"
-        },
-        "docStatus": {
-         "anyOf": [
-          {
-           "type": "string",
-           "enum": [
-            "archived",
-            "deprecated",
-            "outdated"
-           ]
-          },
-          {
-           "type": "null"
-          }
-         ],
-         "description": "Set for a retired doc, which ranks lower; null otherwise"
-        },
-        "score": {
-         "description": "Search score; null when unavailable",
-         "type": [
-          "number",
-          "null"
-         ]
-        }
-       },
-       "required": [
-        "path",
-        "startLine",
-        "endLine",
-        "symbols",
-        "role",
-        "docStatus",
-        "score"
-       ],
-       "additionalProperties": false
-      }
-     }
-    },
-    "required": [
-     "schemaVersion",
-     "query",
-     "roots",
-     "warnings",
-     "matches"
-    ],
-    "additionalProperties": false
    }
   },
   {
@@ -1256,907 +1156,119 @@
        },
        "stages": {
         "type": "object",
-        "properties": {
-         "center_candidates": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
+        "propertyNames": {
+         "type": "string",
+         "enum": [
+          "center_candidates",
+          "caller_rows",
+          "callee_spellings",
+          "callee_candidates",
+          "importer_files",
+          "caller_expansion",
+          "display_callees",
+          "display_importers",
+          "display_callers"
+         ]
+        },
+        "additionalProperties": {
+         "type": "object",
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "complete",
+            "partial",
+            "unknown"
+           ]
+          },
+          "operations": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "observed": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "retained": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "filteredByPolicy": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "duplicateRows": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "limit": {
+           "anyOf": [
+            {
+             "type": "integer",
+             "minimum": 0,
+             "maximum": 9007199254740991
             },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "limitedOperations": {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          "reasons": {
+           "type": "array",
+           "items": {
+            "type": "string"
            }
           },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
+          "omitted": {
+           "type": "object",
+           "properties": {
+            "exact": {
+             "anyOf": [
+              {
+               "type": "integer",
+               "minimum": 0,
+               "maximum": 9007199254740991
+              },
+              {
+               "type": "null"
+              }
+             ]
+            },
+            "lowerBound": {
+             "type": "integer",
+             "minimum": 0,
+             "maximum": 9007199254740991
+            }
+           },
+           "required": [
+            "exact",
+            "lowerBound"
+           ],
+           "additionalProperties": false
+          }
          },
-         "caller_rows": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         },
-         "callee_spellings": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         },
-         "callee_candidates": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         },
-         "importer_files": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         },
-         "caller_expansion": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         },
-         "display_callees": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         },
-         "display_importers": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         },
-         "display_callers": {
-          "type": "object",
-          "properties": {
-           "status": {
-            "type": "string",
-            "enum": [
-             "complete",
-             "partial",
-             "unknown"
-            ]
-           },
-           "operations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "observed": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "retained": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "filteredByPolicy": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "duplicateRows": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "limit": {
-            "anyOf": [
-             {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             },
-             {
-              "type": "null"
-             }
-            ]
-           },
-           "limitedOperations": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-           },
-           "reasons": {
-            "type": "array",
-            "items": {
-             "type": "string"
-            }
-           },
-           "omitted": {
-            "type": "object",
-            "properties": {
-             "exact": {
-              "anyOf": [
-               {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-               },
-               {
-                "type": "null"
-               }
-              ]
-             },
-             "lowerBound": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-             }
-            },
-            "required": [
-             "exact",
-             "lowerBound"
-            ],
-            "additionalProperties": false
-           }
-          },
-          "required": [
-           "status",
-           "operations",
-           "observed",
-           "retained",
-           "filteredByPolicy",
-           "limit",
-           "limitedOperations",
-           "reasons",
-           "omitted"
-          ],
-          "additionalProperties": false
-         }
+         "required": [
+          "status",
+          "operations",
+          "observed",
+          "retained",
+          "filteredByPolicy",
+          "limit",
+          "limitedOperations",
+          "reasons",
+          "omitted"
+         ],
+         "additionalProperties": false
         },
         "required": [
          "center_candidates",
@@ -2168,8 +1280,7 @@
          "display_callees",
          "display_importers",
          "display_callers"
-        ],
-        "additionalProperties": false
+        ]
        }
       },
       "required": [
@@ -2642,9 +1753,6 @@
     "idempotentHint": false,
     "openWorldHint": false
    },
-   "_meta": {
-    "anthropic/alwaysLoad": true
-   },
    "outputSchema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
@@ -2952,9 +2060,6 @@
     "destructiveHint": false,
     "idempotentHint": false,
     "openWorldHint": false
-   },
-   "_meta": {
-    "anthropic/alwaysLoad": true
    }
   },
   {

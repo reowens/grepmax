@@ -1237,29 +1237,8 @@ export const mcp = new Command("mcp")
           );
         });
 
-        const structuredSearch = (matches: ChunkType[]) => ({
-          schemaVersion: 1,
-          query,
-          roots: allowedRoots,
-          warnings: (result.warnings ?? []).filter(Boolean),
-          matches: matches.map((r: any) => {
-            const startLine = searchResultStartLine(r);
-            return {
-              path: chunkAbsPath(r),
-              startLine: startLine + 1,
-              endLine: searchResultEndLine(r, startLine) + 1,
-              symbols: chunkSymbols(r),
-              role: String(r.role ?? "IMPLEMENTATION"),
-              // An older daemon sends no docStatus at all.
-              docStatus: r.docStatus ?? null,
-              score:
-                typeof r.score === "number" && Number.isFinite(r.score)
-                  ? r.score
-                  : null,
-            };
-          }),
-        });
-
+        // Text only: clients that show structuredContent in place of the
+        // text would hand the agent the longer JSON.
         // Prepend any searcher warnings to whatever body we return.
         const prefixNotes = (body: string): string => {
           const notes = (result.warnings ?? []).filter(Boolean);
@@ -1271,7 +1250,6 @@ export const mcp = new Command("mcp")
             prefixNotes(
               "No matches found. Try broadening your query, using fewer keywords, or check `gmax status` to verify the project is indexed.",
             ),
-            structuredSearch([]),
           );
         }
 
@@ -1309,16 +1287,7 @@ export const mcp = new Command("mcp")
               query,
             },
           );
-          return ok(
-            prefixNotes(output),
-            structuredSearch(
-              filterMcpSearchResults(result.data, {
-                minScore,
-                maxPerFile,
-                namePattern,
-              }),
-            ),
-          );
+          return ok(prefixNotes(output));
         }
 
         let results = result.data.map((r: any) => {
@@ -1409,7 +1378,6 @@ export const mcp = new Command("mcp")
           }
 
           return {
-            row: r as ChunkType,
             absPath,
             text,
             score: typeof r.score === "number" ? r.score : 0,
@@ -1498,10 +1466,7 @@ export const mcp = new Command("mcp")
           }
         }
 
-        return ok(
-          prefixNotes(output),
-          structuredSearch(results.map((r) => r.row)),
-        );
+        return ok(prefixNotes(output));
       } catch (e) {
         return toolError("Search failed", e);
       }
@@ -3582,19 +3547,17 @@ export const mcp = new Command("mcp")
             tools: {},
           },
           instructions:
-            formatRepoContext(readRepoStatus(process.cwd())) +
-            "\n" +
-            "Use repo_status for bounded current-repo setup/status, including unregistered roots; " +
-            "it does not open the index or start services. " +
             "gmax is a local semantic code-search index over one or more projects. " +
-            "By default tools operate on the project at the server's working directory. " +
-            "If you are NOT inside a specific repo, or want a different one: call " +
-            '`list_projects` to see what\'s indexed, then pass `projects:"name"` (or ' +
-            '`scope:"all"`) to `semantic_search`. When the working directory isn\'t an ' +
-            "indexed project, `semantic_search` errors instead of searching everything " +
-            "implicitly. Prefer `semantic_search` (detail:'pointer') for discovery, then " +
-            "`extract_symbol`/`code_skeleton` to read, and " +
-            "`trace_calls`/`impact_analysis` for call-graph questions. " +
+            "For questions about where or how something happens when you do not know the exact name, " +
+            "search with `semantic_search` first, then Read the file:line pointers it returns; " +
+            "use Grep for exact names and rg for literal text/files. " +
+            "Tools act on the project at the server's working directory, and `semantic_search` " +
+            "errors outside an indexed project instead of searching everything. " +
+            'For another project, `list_projects` names the indexed ones to pass as `projects:"name"`, ' +
+            'or pass `scope:"all"`. ' +
+            "Read with `extract_symbol`/`code_skeleton`, and use `trace_calls`/`impact_analysis` " +
+            "for call-graph questions. `repo_status` reports current-repo setup, including " +
+            "unregistered roots, without opening the index or starting services. " +
             (profile === "full"
               ? "Use `peek_symbol` for compact reads, `find_tests` for test discovery, `audit` and experimental `surprising_connections` for orientation. "
               : "Core profile: use list_symbols for symbol discovery. ") +
@@ -3733,8 +3696,7 @@ export const mcp = new Command("mcp")
           "repo_status",
           {
             description:
-              "Current-repo Gmax setup: registered root, cached index state and bounded daemon ping. No search, store/model access, leases or startup. Accepts unregistered repos. " +
-              `Launch repo index state: ${readRepoStatus(process.cwd()).indexState}.`,
+              "Current-repo Gmax setup: registered root, cached index state and bounded daemon ping. No search, store/model access, leases or startup. Accepts unregistered repos.",
             inputSchema: z.object({
               cwd: z
                 .string()
@@ -3742,7 +3704,6 @@ export const mcp = new Command("mcp")
                 .optional(),
             }),
             annotations: mcpToolAnnotations("repo_status"),
-            _meta: { "anthropic/alwaysLoad": true },
           },
           async (args) => {
             const status = await getRepoStatus(args.cwd ?? process.cwd());
@@ -3757,94 +3718,72 @@ export const mcp = new Command("mcp")
           description:
             "Search code by meaning in the current registered repo. Use first for where/how questions (where is X, how does Y happen, what handles Z) when you do not know the exact name; keep literal text/file lookup with rg. Cross-project search requires explicit scope:'all'. Archived docs rank lower and are labelled [ARCHIVED]; pass history:true when looking for old plans or decisions.",
           inputSchema: {
-            query: z
-              .string()
-              .describe("Natural language query (5+ words recommended)"),
+            query: z.string().describe("Plain-words query, 5+ words"),
             limit: z
               .number()
               .describe("Max results (default 3, max 50)")
               .optional(),
-            root: z
-              .string()
-              .describe("Registered project name or exact root")
-              .optional(),
+            root: z.string().describe("Project name or root").optional(),
             path: z
               .string()
-              .describe("Path prefix filter (e.g. 'src/auth/')")
+              .describe("Path prefix, e.g. 'src/auth/'")
               .optional(),
             detail: z
               .string()
-              .describe("'pointer' (default), 'code', or 'full'")
+              .describe("pointer (default), code or full")
               .optional(),
-            min_score: z
-              .number()
-              .describe("Min score 0-1 (default 0)")
-              .optional(),
+            min_score: z.number().describe("Min score 0-1").optional(),
             max_per_file: z
               .number()
               .describe("Max results per file")
               .optional(),
-            file: z
-              .string()
-              .describe("Filename filter (e.g. 'syncer.ts')")
-              .optional(),
-            exclude: z
-              .string()
-              .describe("Exclude path prefix (e.g. 'tests/')")
-              .optional(),
+            file: z.string().describe("File name, e.g. 'syncer.ts'").optional(),
+            exclude: z.string().describe("Path prefix to skip").optional(),
             language: z
               .string()
-              .describe("Extension filter (e.g. 'ts', 'py')")
+              .describe("File extension, e.g. 'ts'")
               .optional(),
             role: z
               .string()
-              .describe("'ORCHESTRATION', 'DEFINITION', or 'IMPLEMENTATION'")
+              .describe("ORCHESTRATION, DEFINITION or IMPLEMENTATION")
               .optional(),
             context_lines: z
               .number()
-              .describe("Lines before/after chunk (max 20)")
+              .describe("Lines around each chunk (max 20)")
               .optional(),
             mode: z
               .string()
-              .describe("'default' or 'symbol' (appends call graph)")
+              .describe("symbol appends the call graph")
               .optional(),
             include_imports: z
               .boolean()
-              .describe("Prepend file imports to results")
+              .describe("Prepend file imports")
               .optional(),
-            name_pattern: z
-              .string()
-              .describe("Regex filter on symbol name")
-              .optional(),
-            scope: z
-              .string()
-              .describe("'project' (default) or 'all' (search everything)")
-              .optional(),
+            name_pattern: z.string().describe("Symbol name regex").optional(),
+            scope: z.string().describe("all searches every project").optional(),
             projects: z
               .string()
-              .describe("Project names to include (comma-separated)")
+              .describe("Projects to search, comma-separated")
               .optional(),
             exclude_projects: z
               .string()
-              .describe("Project names to exclude (comma-separated)")
+              .describe("Projects to skip, comma-separated")
               .optional(),
             seed_files: z
               .string()
               .describe(
-                "Bias results toward your working context: comma-separated paths you have open (e.g. 'src/lib/llm/server.ts'). On-topic chunks in these files get lifted; off-topic ones are not.",
+                "Comma-separated paths you have open; lifts on-topic chunks in them",
               )
               .optional(),
             seed_symbols: z
               .string()
               .describe(
-                "Bias results toward identifiers you're working with: comma-separated symbol names. Chunks defining a seeded symbol are preferred over mere callers.",
+                "Comma-separated symbols you work with; prefers their definitions",
               )
               .optional(),
             history: z
               .boolean()
-              .describe(
-                "Rank archived docs as current docs (they stay labelled)",
-              )
+              .describe("Rank archived docs as current ones")
               .optional(),
           },
           _meta: { "anthropic/alwaysLoad": true },
@@ -4123,7 +4062,6 @@ export const mcp = new Command("mcp")
           description:
             "All-project index health: chunks, files, projects, watcher status. For lightweight current-repo setup use repo_status.",
           inputSchema: {},
-          _meta: { "anthropic/alwaysLoad": true },
         },
         handleIndexStatus,
       );
@@ -4134,7 +4072,6 @@ export const mcp = new Command("mcp")
           description:
             "List every gmax-indexed project (name, root, status, chunk count). Use this to pick a search scope when you're not inside a specific repo: feed a name into semantic_search's projects: param, or use scope:'all'. The working-directory project is marked (current).",
           inputSchema: {},
-          _meta: { "anthropic/alwaysLoad": true },
         },
         handleListProjects,
       );

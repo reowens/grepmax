@@ -9,7 +9,7 @@ use crate::cli::ipc;
 use crate::cli::out::{json_stringify, log, to_fixed, warn};
 use crate::cli::parse::Invocation;
 use crate::cli::project::{find_project_root, list_projects, list_raw, pad_end};
-use crate::cli::repo_status::{format_repo_context, get_repo_status, read_repo_status};
+use crate::cli::repo_status::{Audience, format_repo_context, get_repo_status, read_repo_status};
 use crate::cli::store_access::{Failure, StoreRead, js_string, report_refusal, with_store_read};
 use crate::generation::config::read_global_config;
 use crate::generation::registry::ProjectEntry;
@@ -37,7 +37,7 @@ struct Project {
 pub fn run(inv: &Invocation) -> i32 {
     if flag(inv, "current") {
         let st = get_repo_status(opt_str(inv, "cwd"));
-        log(&if flag(inv, "json") { json_stringify(&Value::Object(st)) } else { format_repo_context(&st, false) });
+        log(&if flag(inv, "json") { json_stringify(&Value::Object(st)) } else { format_repo_context(&st, Audience::Full) });
         return 0;
     }
     if truthy(inv.opts.get("cwd")) {
@@ -480,7 +480,7 @@ fn status(inv: &Invocation) -> anyhow::Result<i32> {
         }
     }
 
-    log(&format_repo_context(&current, false));
+    log(&format_repo_context(&current, Audience::Full));
 
     let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
     let service = d_get(&view, "service");

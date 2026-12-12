@@ -349,12 +349,38 @@ describe("min-score filtering", () => {
 
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
+    await (search as Command).parseAsync(
+      ["query", "--min-score", "0.9", "--plain"],
+      { from: "user" },
+    );
+
+    const output = consoleSpy.mock.calls.map((c) => c[0]).join("\n");
+    expect(output).toContain("No matches found");
+
+    consoleSpy.mockRestore();
+  });
+
+  it("prints the --agent view when piped with no view option", async () => {
+    mockSearcher.search.mockResolvedValueOnce({
+      data: [
+        {
+          metadata: { path: "/repo/low.ts" },
+          score: 0.3,
+          type: "text",
+          generated_metadata: { start_line: 1 },
+        },
+      ],
+    });
+
+    const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect(process.stdout.isTTY).toBeFalsy();
     await (search as Command).parseAsync(["query", "--min-score", "0.9"], {
       from: "user",
     });
 
     const output = consoleSpy.mock.calls.map((c) => c[0]).join("\n");
-    expect(output).toContain("No matches found");
+    expect(output).toBe("(none)");
 
     consoleSpy.mockRestore();
   });

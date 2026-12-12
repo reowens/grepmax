@@ -7,7 +7,7 @@ mod lease;
 mod pre_grep;
 
 use super::footer::truthy;
-use super::repo_status::{format_repo_context, get_repo_status};
+use super::repo_status::{Audience, format_repo_context, get_repo_status};
 use input::{Crash, Dir, field, read_hook_input};
 use lease::Leases;
 use serde_json::{Map, Value, json};
@@ -63,7 +63,7 @@ fn start() -> Result<(), Crash> {
         (leased, status)
     });
     let leased = leased.transpose()?;
-    let mut context = format_repo_context(&status?, false);
+    let mut context = format_repo_context(&status?, Audience::Session);
     if leased == Some(false) && truthy(input.get("session_id")) && !leases.autostart_disabled() {
         context.push_str("\nGmax has not confirmed this session's watch lease yet (daemon offline, starting or slow to answer); later activity retries it.");
     }
@@ -94,14 +94,14 @@ fn cwd_changed() -> Result<(), Crash> {
         }
     }
     leases.ensure(&input, &new_cwd, true, false)?;
-    emit("CwdChanged", &format_repo_context(&repo_status(&new_cwd)?, false));
+    emit("CwdChanged", &format_repo_context(&repo_status(&new_cwd)?, Audience::Session));
     Ok(())
 }
 
 const SKIP_AGENT_TYPES: [&str; 2] = ["grepmax:semantic-explore", "statusline-setup"];
 
-/// `subagent-start.js`: the repo text without the ask, which only the main
-/// session can put to the person.
+/// `subagent-start.js`: the status line alone (and, for a repo with no index,
+/// not to index it); the MCP server instructions carry the search advice.
 fn subagent_start() -> Result<(), Crash> {
     let input = read_hook_input(1000);
     let agent_type = field(&input, "agent_type")?.filter(|v| truthy(Some(*v)));
@@ -115,7 +115,7 @@ fn subagent_start() -> Result<(), Crash> {
         return Ok(());
     }
     let cwd = Dir::first_truthy(&[input.get("cwd")]);
-    emit("SubagentStart", &format_repo_context(&repo_status(&cwd)?, true));
+    emit("SubagentStart", &format_repo_context(&repo_status(&cwd)?, Audience::Subagent));
     Ok(())
 }
 

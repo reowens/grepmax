@@ -315,7 +315,7 @@ describe("MCP read tools go through the daemon read verbs", () => {
   });
 
   it.each(["pointer", "code", "full"])(
-    "search %s structured matches follow scope and display filters",
+    "search %s text follows scope and display filters, with no structured copy",
     async (detail) => {
       const row = (file: string, symbol: string, score: number, line = 0) => ({
         metadata: { path: file },
@@ -350,23 +350,9 @@ describe("MCP read tools go through the daemon read verbs", () => {
         max_per_file: 1,
         name_pattern: "handle",
       });
-      expect(result.structuredContent).toEqual({
-        schemaVersion: 1,
-        query: "auth handling",
-        roots: [projectRoot],
-        warnings: ["Index incomplete"],
-        matches: [
-          {
-            path: sourceFile,
-            startLine: 4,
-            endLine: 6,
-            symbols: ["handleAuth"],
-            role: "IMPLEMENTATION",
-            docStatus: null,
-            score: 0.9,
-          },
-        ],
-      });
+      // Clients that show structuredContent in place of the text would hand
+      // the agent the longer JSON, so search answers in text alone.
+      expect(result.structuredContent).toBeUndefined();
       const text = result.content[0].text;
       expect(text).toContain("handleAuth");
       expect(text).not.toContain("handleOther");
@@ -377,7 +363,7 @@ describe("MCP read tools go through the daemon read verbs", () => {
   );
 
   it.each(["project", "all"])(
-    "search scope %s returns an empty contract when no rows survive",
+    "search scope %s says so when no rows survive",
     async (scope) => {
       respond({
         search: { ok: true, warnings: ["Pending files"], data: [] },
@@ -387,14 +373,9 @@ describe("MCP read tools go through the daemon read verbs", () => {
         query: "auth handling",
         scope,
       });
-      expect(result.structuredContent).toMatchObject({
-        schemaVersion: 1,
-        query: "auth handling",
-        warnings: ["Pending files"],
-        matches: [],
-      });
+      expect(result.structuredContent).toBeUndefined();
+      expect(result.content[0].text).toContain("Pending files");
       expect(result.content[0].text).toContain("No matches found");
-      expect(result.structuredContent?.roots).toEqual([projectRoot]);
     },
   );
 
@@ -422,17 +403,6 @@ describe("MCP read tools go through the daemon read verbs", () => {
         query: "auth handling",
         detail,
       });
-      expect(result.structuredContent?.matches).toEqual([
-        {
-          path: sourceFile,
-          startLine: 8,
-          endLine: 10,
-          symbols: ["handleAuth"],
-          role: "IMPLEMENTATION",
-          docStatus: null,
-          score: null,
-        },
-      ]);
       expect(result.content[0].text).toContain("src/auth.ts:8");
     }
   });
@@ -448,7 +418,8 @@ describe("MCP read tools go through the daemon read verbs", () => {
       query: "auth handling",
       name_pattern: "handle",
     });
-    expect(empty.structuredContent?.matches).toEqual([]);
+    expect(empty.isError).toBeUndefined();
+    expect(empty.content[0].text).not.toContain("src/auth.ts");
     const failure = await callRaw("semantic_search", { query: "" });
     expect(failure.isError).toBe(true);
     expect(failure.structuredContent).toBeUndefined();

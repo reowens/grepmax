@@ -26,6 +26,18 @@ import { reportStoreAccessRefusal } from "../lib/utils/store-access";
 import { executeServerSearch, renderSearchOutput } from "./search-output";
 import { runSearch, type SearchOptions } from "./search-run";
 
+// The options that choose a view. Piped output with none of them gets
+// --agent's view, since the reader is most likely an agent.
+const SEARCH_VIEW_FLAGS = [
+  "agent",
+  "compact",
+  "plain",
+  "content",
+  "scores",
+  "contextForLlm",
+  "skeleton",
+] as const;
+
 export const search: Command = new CommanderCommand("search")
   .description("Search code by meaning (default command)")
   .option(
@@ -159,6 +171,8 @@ Examples:
   )
   .action(async (pattern, exec_path, _options, cmd) => {
     const options: SearchOptions = cmd.optsWithGlobals();
+    if (!process.stdout.isTTY && !SEARCH_VIEW_FLAGS.some((f) => options[f]))
+      options.agent = true;
     try {
       parseCliPerFile(options.perFile);
     } catch (error) {

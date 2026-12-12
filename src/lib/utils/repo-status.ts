@@ -50,7 +50,7 @@ const implementation = require(
   getRepoStatus(dir?: string): Promise<RepoStatus>;
   formatRepoContext(
     status: RepoStatus,
-    options?: { subagent?: boolean },
+    options?: { subagent?: boolean; session?: boolean },
   ): string;
   recordDeclined(dir?: string): { root: string; home: string };
   clearDeclined(dir: string, home?: string): number;

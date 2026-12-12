@@ -6,9 +6,8 @@
 //
 //   node crates/gmaxd/check/cli/mcp/catalog.mjs
 //
-// The full profile's tools/list is taken in an empty scratch home, so the
-// only per-launch text, repo_status's "Launch repo index state: ..." tail,
-// is cut off; Rust appends it at startup. The document-search bridge's
+// The full profile's tools/list is taken in an empty scratch home; no tool
+// text depends on the launch directory. The document-search bridge's
 // tools/list is stored as `documents`.
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -52,10 +51,6 @@ function toolsList(args) {
 }
 
 const full = await toolsList(["mcp"]);
-const status = full.find((t) => t.name === "repo_status");
-const cut = status.description.indexOf(" Launch repo index state: ");
-if (cut < 0) throw new Error("repo_status description changed shape");
-status.description = status.description.slice(0, cut);
 const documents = await toolsList(["mcp", "--existing-index-only"]);
 fs.writeFileSync(OUT, `${JSON.stringify({ full, documents }, null, 1)}\n`);
 fs.rmSync(scratch, { recursive: true, force: true });

@@ -235,6 +235,14 @@ it("core is exactly eight, fixed across factory reuse and tool calls", async () 
   expect(server.tools.get("semantic_search").config._meta).toEqual({
     "anthropic/alwaysLoad": true,
   });
+  // Only search: every other tool stays deferred.
+  for (const name of coreNames.filter((n) => n !== "semantic_search"))
+    expect(server.tools.get(name).config._meta).toBeUndefined();
+  // Nothing in the catalog or instructions depends on the launch directory.
+  expect(server.tools.get("repo_status").config.description).not.toContain(
+    "Launch repo",
+  );
+  expect(server.options.instructions).not.toContain("Gmax current repo");
   expect(server.options.instructions).not.toMatch(
     /peek_symbol|find_tests|surprising_connections/,
   );
@@ -290,7 +298,10 @@ it("annotations describe setup, watch and additive effects independently of outp
       idempotentHint: false,
       openWorldHint: false,
     });
-  expect(server.tools.get("semantic_search").config.outputSchema).toBeDefined();
+  expect(server.tools.get("trace_calls").config.outputSchema).toBeDefined();
+  expect(
+    server.tools.get("semantic_search").config.outputSchema,
+  ).toBeUndefined();
   expect(
     server.tools.get("extract_symbol").config.outputSchema,
   ).toBeUndefined();

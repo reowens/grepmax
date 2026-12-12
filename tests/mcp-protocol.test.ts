@@ -145,12 +145,12 @@ describe("MCP protocol", () => {
       expect(tool.inputSchema.properties.in.type).toBe("string");
       expect(tool.inputSchema.properties.exclude.type).toBe("string");
 
-      for (const name of [
-        "semantic_search",
-        "trace_calls",
-        "dead",
-        "index_status",
-      ]) {
+      // Search answers in text alone, so it declares no output schema.
+      expect(
+        tools.find((entry: any) => entry.name === "semantic_search")
+          .outputSchema,
+      ).toBeUndefined();
+      for (const name of ["trace_calls", "dead", "index_status"]) {
         const readTool = tools.find((entry: any) => entry.name === name);
         expect(readTool.outputSchema.type).toBe("object");
         expect(readTool.outputSchema.required).toContain("schemaVersion");

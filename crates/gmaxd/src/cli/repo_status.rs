@@ -332,7 +332,21 @@ fn hint(st: &Map<String, Value>) -> Option<String> {
     st.get("cliHint").and_then(Value::as_str).map(|h| h.replacen("<concept>", "<question in plain words>", 1))
 }
 
-fn format_house_context(st: &Map<String, Value>) -> String {
+/// Which hook or reader the repo text is for. The hooks carry the status and
+/// the MCP server instructions (which main sessions and subagents both get)
+/// carry the semantic-index advice, so each agent reads each once.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// `gmax status --current` and the `repo_status` tool: all of it.
+    Full,
+    /// SessionStart and CwdChanged (`{ session: true }`): no semantic-index advice.
+    Session,
+    /// SubagentStart (`{ subagent: true }`): the status line alone, plus, for
+    /// a repo with no index, the line telling it not to index.
+    Subagent,
+}
+
+fn format_house_context(st: &Map<String, Value>, audience: Audience) -> String {
     let mut lines = vec![header(st)];
     match s(st, "indexState") {
         "not_registered" => lines.push("Gmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization.".into()),
@@ -346,24 +360,31 @@ fn format_house_context(st: &Map<String, Value>) -> String {
     if matches!(daemon_state(st), "offline" | "paused" | "initializing") {
         lines.push("Daemon state does not establish query readiness. Do not start services or load models as part of discovery/status.".into());
     }
-    if let Some(h) = hint(st) {
+    if let Some(h) = hint(st).filter(|_| audience != Audience::Session) {
         lines.push(format!("This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run {h} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation."));
     }
     lines.join("\n")
 }
 
-/// `formatRepoContext(status, { subagent })`.
-pub fn format_repo_context(st: &Map<String, Value>, subagent: bool) -> String {
-    if st.get("houseRules") == Some(&Value::Bool(true)) {
-        return format_house_context(st);
+/// `formatRepoContext(status, { subagent, session })`.
+pub fn format_repo_context(st: &Map<String, Value>, audience: Audience) -> String {
+    let house = st.get("houseRules") == Some(&Value::Bool(true));
+    if audience == Audience::Subagent {
+        let line = match (s(st, "indexState"), house) {
+            ("not_registered", true) => "\nGmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization.",
+            ("not_registered", false) => "\ngmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, asked in the main session.",
+            _ => "",
+        };
+        return format!("{}{line}", header(st));
+    }
+    if house {
+        return format_house_context(st, audience);
     }
     let mut lines = vec![header(st)];
     let root = format!("'{}'", s(st, "repoRoot").replace('\'', "'\\''"));
     match s(st, "indexState") {
         "not_registered" => {
-            if subagent {
-                lines.push("gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, asked in the main session.".into());
-            } else if st.get("declined") == Some(&Value::Bool(true)) {
+            if st.get("declined") == Some(&Value::Bool(true)) {
                 lines.push("gmax (search code by meaning) has not indexed this repo, and the person chose not to index it. Use Grep and rg. Do not offer to index it again unless they ask.".into());
             } else {
                 lines.push(format!("gmax has not indexed this repo. gmax searches code by meaning, which answers \"where is X\" or \"how does Y happen\" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add {root} (if the gmax command is missing, install it first with npm install -g grepmax). If they say no, run gmax decline {root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg."));
@@ -379,7 +400,7 @@ pub fn format_repo_context(st: &Map<String, Value>, subagent: bool) -> String {
     if matches!(daemon, "offline" | "paused" | "initializing") {
         lines.push(format!("Daemon state does not establish query readiness: the gmax daemon is {daemon}, so a search may be slow or fail until it is running."));
     }
-    if let Some(h) = hint(st) {
+    if let Some(h) = hint(st).filter(|_| audience != Audience::Session) {
         lines.push(format!("This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, search it first with the gmax semantic_search tool if it is in your tool list, otherwise run {h}. Then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation."));
     }
     lines.join("\n")
@@ -405,7 +426,7 @@ pub fn run_status_cli(args: &[String]) -> i32 {
         i += 1;
     }
     let st = get_repo_status(dir.as_deref());
-    let text = if json_out { super::out::json_stringify(&Value::Object(st)) } else { format_repo_context(&st, false) };
+    let text = if json_out { super::out::json_stringify(&Value::Object(st)) } else { format_repo_context(&st, Audience::Full) };
     super::out::stdout(&format!("{text}\n"));
     0
 }

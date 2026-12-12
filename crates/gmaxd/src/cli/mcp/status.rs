@@ -7,7 +7,7 @@ use super::tools::{ok, tool_error};
 use crate::cli::footer::{format_index_state_footer, format_watch_queue, truthy};
 use crate::cli::home::global_root;
 use crate::cli::out::js_number;
-use crate::cli::repo_status::{format_repo_context, read_repo_status};
+use crate::cli::repo_status::{Audience, format_repo_context, read_repo_status};
 use crate::cli::store_access::{Failure, js_string};
 use crate::daemon::commands::documents::contract::js_number as num;
 use crate::lease::{Options, StoreLease};
@@ -80,7 +80,7 @@ fn status(exec: &Exec, ctx: &StoreCtx) -> Result<Value, Failure> {
     let embed_mode = js_string(&crate::cli::commands::embed_mode(&ctx.config));
     let last_indexed = current.and_then(|p| p.raw.get("lastIndexed")).filter(|v| truthy(Some(v))).map(|v| format!("Last indexed: {}", js_string(v)));
     let lines: Vec<String> = [
-        Some(format_repo_context(&read_repo_status(Some(&ctx.root)), false)),
+        Some(format_repo_context(&read_repo_status(Some(&ctx.root)), Audience::Full)),
         Some(format!("Index: {} ({} chunks, {} files)", ctx.lancedb_dir, js_number(chunks), js_number(files))),
         Some(format!("Configured embedding: {} ({embed_mode})", label(&identity.configured))),
         Some(match &identity.built {

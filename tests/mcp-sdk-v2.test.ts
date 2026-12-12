@@ -107,26 +107,14 @@ it.each(["legacy", "modern", "auto"])(
       )!;
       expect(search.inputSchema.properties?.query).toMatchObject({
         type: "string",
-        description: "Natural language query (5+ words recommended)",
+        description: "Plain-words query, 5+ words",
       });
-      expect(search.outputSchema?.required).toContain("schemaVersion");
+      expect(search.outputSchema).toBeUndefined();
       expect(search.inputSchema.properties?.history).toMatchObject({
         type: "boolean",
       });
-      const properties = search.outputSchema?.properties as
-        | Record<
-            string,
-            {
-              items?: {
-                properties?: Record<string, unknown>;
-                required?: string[];
-              };
-            }
-          >
-        | undefined;
-      const match = properties?.matches?.items;
-      expect(match?.properties?.docStatus).toBeDefined();
-      expect(match?.required).toContain("docStatus");
+      const trace = catalog.tools.find((tool) => tool.name === "trace_calls")!;
+      expect(trace.outputSchema?.required).toContain("schemaVersion");
       expect(search.annotations?.readOnlyHint).toBe(false);
       expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual(
         catalog.tools.map((tool) => tool.name),

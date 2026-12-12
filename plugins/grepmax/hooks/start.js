@@ -16,7 +16,7 @@ async function main() {
     ? ensureSessionLease(input, cwd, { allowStart: true })
     : null;
   const [leased, status] = await Promise.all([leasing, getRepoStatus(cwd)]);
-  let context = formatRepoContext(status);
+  let context = formatRepoContext(status, { session: true });
   if (leasing && !leased && input.session_id && !isAutostartDisabled())
     context +=
       "\nGmax has not confirmed this session's watch lease yet (daemon offline, starting or slow to answer); later activity retries it.";

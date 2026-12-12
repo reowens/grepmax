@@ -1,7 +1,7 @@
 ---
 
 name: semantic-explore
-description: "Semantic code explorer — finds code by meaning, traces call graphs, and maps codebase architecture. Use when the question is conceptual ('how does auth work?', 'where is the payment flow?', 'explain the indexing pipeline') rather than a simple file/pattern lookup. Faster and more accurate than grep for understanding code intent and structure."
+description: "Finds code by meaning with gmax, traces call graphs and maps architecture. Use for conceptual questions ('how does auth work?') rather than a file or pattern lookup."
 tools: "Bash, Read, Glob, Grep"
 disallowedTools: "Edit, Write, NotebookEdit, Agent"
 model: inherit

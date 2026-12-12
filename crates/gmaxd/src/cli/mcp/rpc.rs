@@ -35,7 +35,7 @@ const MAX_SUBSCRIPTIONS: usize = 1024;
 const CORE_TOOLS: [&str; 8] =
     ["semantic_search", "repo_status", "list_projects", "list_symbols", "extract_symbol", "code_skeleton", "trace_calls", "impact_analysis"];
 
-const INSTRUCTIONS: &str = "Use repo_status for bounded current-repo setup/status, including unregistered roots; it does not open the index or start services. gmax is a local semantic code-search index over one or more projects. By default tools operate on the project at the server's working directory. If you are NOT inside a specific repo, or want a different one: call `list_projects` to see what's indexed, then pass `projects:\"name\"` (or `scope:\"all\"`) to `semantic_search`. When the working directory isn't an indexed project, `semantic_search` errors instead of searching everything implicitly. Prefer `semantic_search` (detail:'pointer') for discovery, then `extract_symbol`/`code_skeleton` to read, and `trace_calls`/`impact_analysis` for call-graph questions. ";
+const INSTRUCTIONS: &str = "gmax is a local semantic code-search index over one or more projects. For questions about where or how something happens when you do not know the exact name, search with `semantic_search` first, then Read the file:line pointers it returns; use Grep for exact names and rg for literal text/files. Tools act on the project at the server's working directory, and `semantic_search` errors outside an indexed project instead of searching everything. For another project, `list_projects` names the indexed ones to pass as `projects:\"name\"`, or pass `scope:\"all\"`. Read with `extract_symbol`/`code_skeleton`, and use `trace_calls`/`impact_analysis` for call-graph questions. `repo_status` reports current-repo setup, including unregistered roots, without opening the index or starting services. ";
 const INSTRUCTIONS_FULL: &str = "Use `peek_symbol` for compact reads, `find_tests` for test discovery, `audit` and experimental `surprising_connections` for orientation. ";
 const INSTRUCTIONS_CORE: &str = "Core profile: use list_symbols for symbol discovery. ";
 const INSTRUCTIONS_END: &str =
@@ -68,23 +68,18 @@ impl Server {
     }
 
     /// `createServer()`: the catalog dumped from Node (`catalog.json`) for the
-    /// profile, with repo_status's launch-time index state.
+    /// profile. Nothing in it or in the instructions depends on the launch
+    /// directory, so every session's tool list is the same.
     fn new(core: bool) -> Server {
         let catalog: Value = serde_json::from_str(include_str!("catalog.json")).expect("catalog.json");
-        let mut full: Vec<Value> = catalog["full"].as_array().cloned().unwrap_or_default();
-        let launch = repo_status::read_repo_status(None);
-        let state = crate::cli::store_access::js_string(launch.get("indexState").unwrap_or(&Value::Null));
-        for t in full.iter_mut().filter(|t| t["name"] == "repo_status") {
-            let d = format!("{} Launch repo index state: {state}.", t["description"].as_str().unwrap_or(""));
-            t["description"] = Value::String(d);
-        }
+        let full: Vec<Value> = catalog["full"].as_array().cloned().unwrap_or_default();
         let tools = if core {
             CORE_TOOLS.iter().filter_map(|n| full.iter().find(|t| t["name"] == *n).cloned()).collect()
         } else {
             full
         };
         let profile = if core { INSTRUCTIONS_CORE } else { INSTRUCTIONS_FULL };
-        let instructions = format!("{}\n{INSTRUCTIONS}{profile}{INSTRUCTIONS_END}", repo_status::format_repo_context(&launch, false));
+        let instructions = format!("{INSTRUCTIONS}{profile}{INSTRUCTIONS_END}");
         Server { tools, instructions: Some(instructions), name: "gmax", version: table::version(), max_buffer: MAX_BUFFER, report_errors: true, answer: None, exits_on_signal: true }
     }
 }
@@ -670,6 +665,6 @@ fn tool_error(text: &str) -> Value {
 /// The `repo_status` tool: `getRepoStatus(args.cwd ?? process.cwd())`.
 fn repo_status_tool(args: &Map<String, Value>) -> Value {
     let status = repo_status::get_repo_status(args.get("cwd").and_then(Value::as_str));
-    let text = repo_status::format_repo_context(&status, false);
+    let text = repo_status::format_repo_context(&status, repo_status::Audience::Full);
     json!({"content": [{"type": "text", "text": text}], "structuredContent": status})
 }

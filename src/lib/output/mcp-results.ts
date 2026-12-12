@@ -89,17 +89,22 @@ const traceCoverage = z.object({
   effectiveDepth: z.number().int().positive(),
   scope: z.literal("indexed"),
   depthSemantics: z.literal("requested_boundary"),
-  stages: z.object({
-    center_candidates: coverageSummary,
-    caller_rows: coverageSummary,
-    callee_spellings: coverageSummary,
-    callee_candidates: coverageSummary,
-    importer_files: coverageSummary,
-    caller_expansion: coverageSummary,
-    display_callees: coverageSummary,
-    display_importers: coverageSummary,
-    display_callers: coverageSummary,
-  }),
+  // A record over the stage names states the summary's shape once in the
+  // JSON Schema instead of 9 times; every stage is still required.
+  stages: z.record(
+    z.enum([
+      "center_candidates",
+      "caller_rows",
+      "callee_spellings",
+      "callee_candidates",
+      "importer_files",
+      "caller_expansion",
+      "display_callees",
+      "display_importers",
+      "display_callers",
+    ]),
+    coverageSummary,
+  ),
 });
 const graphNode = z.object({
   symbol: z.string(),
@@ -120,32 +125,6 @@ const graphNode = z.object({
     ),
   evidence: edgeEvidence.nullable().optional(),
 });
-const search = {
-  schemaVersion: z.literal(1),
-  query: z.string(),
-  roots: z.array(z.string()),
-  warnings: z.array(z.string()),
-  matches: z
-    .array(
-      z.object({
-        path: z.string(),
-        startLine: z.number().int().positive(),
-        endLine: z.number().int().positive(),
-        symbols: z.array(z.string()),
-        role: z.string(),
-        docStatus: z
-          .enum(["archived", "deprecated", "outdated"])
-          .nullable()
-          .describe("Set for a retired doc, which ranks lower; null otherwise"),
-        score: z
-          .number()
-          .nullable()
-          .describe("Search score; null when unavailable"),
-      }),
-    )
-    .max(50),
-};
-
 export const compactionSchema = z.object({
   status: z.enum(["completed", "skipped", "failed"]),
   at: z.number(),
@@ -170,7 +149,6 @@ const embedding = z.object({
 
 /** Only tools with a complete success contract advertise an output schema. */
 export const MCP_READ_OUTPUT_SCHEMAS: Record<string, z.ZodRawShape> = {
-  semantic_search: search,
   trace_calls: {
     schemaVersion: z.literal(1),
     symbol: z.string(),

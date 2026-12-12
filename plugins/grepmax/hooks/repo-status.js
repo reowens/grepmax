@@ -291,10 +291,12 @@ async function getRepoStatus(dir = process.cwd()) {
   return status;
 }
 
-function formatHouseContext(status) {
-  const lines = [
-    `Gmax current repo: ${JSON.stringify(status.repoRoot)}; index=${status.indexState}; matchedRoot=${JSON.stringify(status.matchedRoot)}; daemon=${status.daemon.state}.`,
-  ];
+function statusLine(status) {
+  return `Gmax current repo: ${JSON.stringify(status.repoRoot)}; index=${status.indexState}; matchedRoot=${JSON.stringify(status.matchedRoot)}; daemon=${status.daemon.state}.`;
+}
+
+function formatHouseContext(status, options) {
+  const lines = [statusLine(status)];
   if (status.indexState === "not_registered")
     lines.push(
       "Gmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization.",
@@ -319,7 +321,7 @@ function formatHouseContext(status) {
     lines.push(
       "Daemon state does not establish query readiness. Do not start services or load models as part of discovery/status.",
     );
-  if (status.cliHint)
+  if (status.cliHint && !options.session)
     lines.push(
       `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run ${status.cliHint.replace("<concept>", "<question in plain words>")} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation.`,
     );
@@ -339,20 +341,27 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
 
-// `subagent` drops the ask: only the main session can put a question to the
-// person, so a subagent is told not to index instead.
+// The hooks and the MCP server instructions split the text so each agent
+// reads it once: the hooks carry this status, and the instructions (which
+// main sessions and subagents both get) carry the semantic-index advice.
+// `session` (SessionStart, CwdChanged) leaves that advice out. `subagent`
+// is the status line alone, plus, for a repo with no index, the line telling
+// it not to index: only the main session can put that question to the person.
 function formatRepoContext(status, options = {}) {
-  if (status.houseRules) return formatHouseContext(status);
-  const lines = [
-    `Gmax current repo: ${JSON.stringify(status.repoRoot)}; index=${status.indexState}; matchedRoot=${JSON.stringify(status.matchedRoot)}; daemon=${status.daemon.state}.`,
-  ];
+  if (options.subagent) {
+    const line =
+      status.indexState !== "not_registered"
+        ? null
+        : status.houseRules
+          ? "Gmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization."
+          : "gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, asked in the main session.";
+    return line ? `${statusLine(status)}\n${line}` : statusLine(status);
+  }
+  if (status.houseRules) return formatHouseContext(status, options);
+  const lines = [statusLine(status)];
   const root = shellQuote(status.repoRoot);
   if (status.indexState === "not_registered") {
-    if (options.subagent)
-      lines.push(
-        "gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, asked in the main session.",
-      );
-    else if (status.declined)
+    if (status.declined)
       lines.push(
         "gmax (search code by meaning) has not indexed this repo, and the person chose not to index it. Use Grep and rg. Do not offer to index it again unless they ask.",
       );
@@ -377,7 +386,7 @@ function formatRepoContext(status, options = {}) {
     lines.push(
       `Daemon state does not establish query readiness: the gmax daemon is ${status.daemon.state}, so a search may be slow or fail until it is running.`,
     );
-  if (status.cliHint)
+  if (status.cliHint && !options.session)
     lines.push(
       `This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, search it first with the gmax semantic_search tool if it is in your tool list, otherwise run ${status.cliHint.replace("<concept>", "<question in plain words>")}. Then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation.`,
     );

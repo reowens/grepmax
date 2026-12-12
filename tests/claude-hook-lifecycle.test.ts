@@ -386,7 +386,7 @@ function repoContext(
   daemonState = "unobserved",
   cliHint: string | null = null,
   extra: Record<string, unknown> = {},
-  options?: { subagent?: boolean },
+  options?: { subagent?: boolean; session?: boolean },
 ) {
   // Loading the formatter must not access metadata, sockets or the live home.
   const context = {
@@ -407,7 +407,7 @@ function repoContext(
   return (
     context.module.exports.formatRepoContext as (
       status: unknown,
-      options?: { subagent?: boolean },
+      options?: { subagent?: boolean; session?: boolean },
     ) => string
   )(
     {
@@ -556,6 +556,38 @@ describe("Claude semantic discovery guidance", () => {
     );
     expect(subagent).not.toContain("Ask the person");
     expect(subagent).toContain("Do not run gmax add");
+  });
+
+  it("leaves the search advice to the MCP instructions in the hooks", () => {
+    const hint = "gmax \"<concept>\" --root '/project' --agent";
+    const session = repoContext(
+      "indexed",
+      "offline",
+      hint,
+      {},
+      { session: true },
+    );
+    expect(session).toContain("Registry reports indexed (12 cached chunks)");
+    expect(session).toContain("the gmax daemon is offline");
+    expect(session).not.toContain("This repo has a semantic index");
+    const subagent = repoContext(
+      "indexed",
+      "offline",
+      hint,
+      {},
+      { subagent: true },
+    );
+    expect(subagent).toBe(
+      'Gmax current repo: "/project"; index=indexed; matchedRoot="/project"; daemon=offline.',
+    );
+    const house = repoContext(
+      "indexed",
+      "ready",
+      hint,
+      { houseRules: true },
+      { subagent: true },
+    );
+    expect(house.split("\n")).toHaveLength(1);
   });
 
   it("states offline daemons without the house startup rule", () => {

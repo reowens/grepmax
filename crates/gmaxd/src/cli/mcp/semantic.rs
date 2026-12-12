@@ -1,7 +1,8 @@
 //! `handleSemanticSearch` in `src/commands/mcp.ts`: the daemon's `search`
 //! (or `search-v2` across projects), else searched in this process
-//! (`exec::local_search`), then MCP's pointer or detail text with the
-//! `structuredContent` matches. Node's worker stands in only where
+//! (`exec::local_search`), then MCP's pointer or detail text, with no
+//! `structuredContent`: clients that show it in place of the text would hand
+//! the agent the longer JSON. Node's worker stands in only where
 //! `embed_local` cannot embed with no daemon, and a `name_pattern`
 //! fancy-regex cannot say as JavaScript reads it (`cli::js_regex`) is not
 //! ported either.
@@ -255,14 +256,13 @@ fn search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, query: &str, a
         })
         .collect();
     let notes: Vec<&String> = warnings.iter().filter(|w| !w.is_empty()).collect();
-    let structured = |matches: &[&Value]| structured_search(query, &allowed, &notes, matches);
     let prefix_notes = |body: &str| {
         if notes.is_empty() { body.to_string() } else { format!("{}\n\n{body}", notes.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n")) }
     };
     if data.is_empty() {
         return Ok(ok(
             &prefix_notes("No matches found. Try broadening your query, using fewer keywords, or check `gmax status` to verify the project is indexed."),
-            Some(structured(&[])),
+            None,
         ));
     }
 
@@ -308,7 +308,7 @@ fn search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, query: &str, a
         let rows: Vec<Value> = kept.iter().map(|r| (*r).clone()).collect();
         let hook: Option<&mut dyn FnMut(&str) -> String> = if include_imports { Some(&mut imports_for) } else { None };
         let output = format_agent_search_results(&rows, root, query, false, hook);
-        return Ok(ok(&prefix_notes(&output), Some(structured(&kept))));
+        return Ok(ok(&prefix_notes(&output), None));
     }
 
     let context_n = args.get("context_lines").and_then(Value::as_f64).map_or(0.0, |n| n.clamp(0.0, 20.0));
@@ -343,8 +343,7 @@ fn search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, query: &str, a
     {
         output.push_str(&format!("\n{graph}"));
     }
-    let rows: Vec<&Value> = results.iter().map(|r| r.0).collect();
-    Ok(ok(&prefix_notes(&output), Some(structured(&rows))))
+    Ok(ok(&prefix_notes(&output), None))
 }
 
 /// One result's text in the `code`, `full` and symbol views.
@@ -421,26 +420,6 @@ fn result_text(
         }
     }
     text
-}
-
-/// `structuredSearch(matches)`.
-fn structured_search(query: &str, roots: &[String], warnings: &[&String], matches: &[&Value]) -> Value {
-    let matches: Vec<Value> = matches
-        .iter()
-        .map(|r| {
-            let start = start_line(r);
-            json!({
-                "path": chunk_abs_path(r),
-                "startLine": wire(start + 1.0),
-                "endLine": wire(end_line(r, start) + 1.0),
-                "symbols": chunk_symbols(r),
-                "role": r.get("role").filter(|v| !v.is_null()).map_or_else(|| "IMPLEMENTATION".to_string(), js_string),
-                "docStatus": r.get("docStatus").filter(|v| !v.is_null()).cloned().unwrap_or(Value::Null),
-                "score": r.get("score").and_then(Value::as_f64).filter(|s| s.is_finite()).map_or(Value::Null, wire),
-            })
-        })
-        .collect();
-    json!({"schemaVersion": 1, "query": query, "roots": roots, "warnings": warnings, "matches": matches})
 }
 
 /// Symbol mode's `--- Call graph ---` block over `peekSymbolGraph(root,

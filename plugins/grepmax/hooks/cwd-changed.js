@@ -25,7 +25,9 @@ async function main() {
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: "CwdChanged",
-        additionalContext: formatRepoContext(await getRepoStatus(newCwd)),
+        additionalContext: formatRepoContext(await getRepoStatus(newCwd), {
+          session: true,
+        }),
       },
     }),
   );
