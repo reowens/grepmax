@@ -999,7 +999,9 @@ reads (not `npm view`'s full document, which can go live first) and installs wit
 Note that `postrelease.sh` ends with a real `npm install -g`, which **replaces an `npm link`
 symlink**. If the global `gmax` is linked to this working tree, re-run `npm link` afterward — and
 be aware that while it is linked, any dependency change plus a daemon restart reaches the live
-shared store.
+shared store. When `gmax.service` runs `<prefix>/bin/gmax` linked to the native binary, the script
+installs into that prefix, points the link back at the binary after the install, and confirms the
+restarted daemon against the binary's own `--version`, since the release does not replace it.
 
 #### Checking which lance binary the daemon actually loaded
 

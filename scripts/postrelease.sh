@@ -11,33 +11,67 @@ TAG="v${VERSION}"
 # build where that unit loads it from, which need not be `npm prefix -g`, and the
 # handover must go through systemd so the daemon stays inside the unit's cgroup
 # and limits. Hosts without systemd, a user bus or the unit keep the plain path.
+# The unit runs either node on `<prefix>/lib/node_modules/grepmax/dist/bin.js` or
+# `<prefix>/bin/gmax` itself, a link to the native gmaxd binary that is the CLI
+# under the name gmax. npm's global install points that link back at dist/bin.js,
+# so a native link is put back after it.
 UNIT=""
 UNIT_ACTIVE=""
 UNIT_PREFIX=""
 UNIT_NODE_DIR=""
 UNIT_NPM="npm"
+UNIT_NATIVE_LINK=""
+UNIT_NATIVE_TARGET=""
 unit_prop() {
   systemctl --user show gmax.service -p "$1" --value 2>/dev/null || true
+}
+is_elf() {
+  [ -f "$1" ] && [ -x "$1" ] && [ "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "7f454c46" ]
 }
 detect_unit() {
   command -v systemctl >/dev/null 2>&1 || return 0
   [ "$(unit_prop LoadState)" = "loaded" ] || return 0
   UNIT_ACTIVE="$(unit_prop ActiveState)"
-  local file_state exec_start entry node
+  local file_state exec_start entry program node dir
   file_state="$(unit_prop UnitFileState)"
   [ "${UNIT_ACTIVE}" = "active" ] || [ "${file_state}" = "enabled" ] || return 0
   UNIT="gmax.service"
   exec_start="$(unit_prop ExecStart)"
+  program="$(printf '%s\n' "${exec_start}" | sed -nE 's/.*path=([^ ;]+).*/\1/p' | head -n 1 || true)"
   entry="$(printf '%s\n' "${exec_start}" | grep -oE '[^ ;"=]*/lib/node_modules/grepmax/dist/bin\.js' | head -n 1 || true)"
-  if [ -z "${entry}" ]; then
-    echo "WARN: cannot find grepmax/dist/bin.js in ${UNIT} ExecStart; installing into the default prefix." >&2
+  if [ -n "${entry}" ]; then
+    UNIT_PREFIX="${entry%/lib/node_modules/grepmax/dist/bin.js}"
+    node="${program}"
+  elif [ "${program#/}" != "${program}" ] && [ "${program##*/}" = "gmax" ] && [ "$(basename "$(dirname "${program}")")" = "bin" ] \
+    && [ -d "$(dirname "$(dirname "${program}")")/lib/node_modules/grepmax" ]; then
+    UNIT_PREFIX="$(dirname "$(dirname "${program}")")"
+    if [ -L "${program}" ] && is_elf "$(readlink -f "${program}")"; then
+      UNIT_NATIVE_LINK="${program}"
+      UNIT_NATIVE_TARGET="$(readlink "${program}")"
+    fi
+    # No node in this ExecStart: take npm from the first directory on the
+    # unit's PATH that has one, which the unit writer puts node's first.
+    for dir in $(unit_prop Environment | tr ' ' '\n' | sed -nE 's/^"?PATH=([^"]*)"?$/\1/p' | head -n 1 | tr ':' ' '); do
+      if [ -x "${dir}/npm" ]; then node="${dir}/node"; break; fi
+    done
+  else
+    echo "WARN: cannot find grepmax/dist/bin.js or <prefix>/bin/gmax with grepmax installed beside it in ${UNIT} ExecStart; installing into the default prefix." >&2
     return 0
   fi
-  UNIT_PREFIX="${entry%/lib/node_modules/grepmax/dist/bin.js}"
-  node="$(printf '%s\n' "${exec_start}" | sed -nE 's/.*path=([^ ;]+).*/\1/p' | head -n 1 || true)"
-  if [ -n "${node}" ] && [ -x "$(dirname "${node}")/npm" ]; then
+  if [ -n "${node:-}" ] && [ -x "$(dirname "${node}")/npm" ]; then
     UNIT_NODE_DIR="$(dirname "${node}")"
     UNIT_NPM="${UNIT_NODE_DIR}/npm"
+  fi
+}
+
+# Put the unit's gmax link back on the native binary after npm repointed it.
+restore_native_link() {
+  [ -n "${UNIT_NATIVE_LINK}" ] || return 0
+  [ "$(readlink "${UNIT_NATIVE_LINK}" 2>/dev/null || true)" = "${UNIT_NATIVE_TARGET}" ] && return 0
+  if ln -sfn "${UNIT_NATIVE_TARGET}" "${UNIT_NATIVE_LINK}.postrelease" && mv -Tf "${UNIT_NATIVE_LINK}.postrelease" "${UNIT_NATIVE_LINK}"; then
+    echo "    ${UNIT_NATIVE_LINK} points at the native gmax again (${UNIT_NATIVE_TARGET})"
+  else
+    echo "WARN: ${UNIT_NATIVE_LINK} no longer points at the native gmax; relink it: ln -sfn ${UNIT_NATIVE_TARGET} ${UNIT_NATIVE_LINK}" >&2
   fi
 }
 
@@ -68,6 +102,7 @@ case "${1:-}" in
       PATH="${UNIT_NODE_DIR:+${UNIT_NODE_DIR}:}${PATH}" "${UNIT_NPM}" pack --min-release-age=0 --prefer-online \
         --pack-destination "${PACK_DIR}" "grepmax@${VERSION}" >/dev/null
       PATH="${UNIT_NODE_DIR:+${UNIT_NODE_DIR}:}${PATH}" "${UNIT_NPM}" install -g --prefix "${UNIT_PREFIX}" "${ARCHIVE}"
+      restore_native_link
     else
       npm pack --min-release-age=0 --prefer-online --pack-destination "${PACK_DIR}" "grepmax@${VERSION}" >/dev/null
       npm install -g "${ARCHIVE}"
@@ -136,15 +171,23 @@ NODE
 # Under the systemd unit the handover is `systemctl --user restart`, which stops
 # the daemon within the unit's TimeoutStopSec and starts the new build with the
 # unit's limits. An enabled unit that is not running was stopped on purpose.
+# A native daemon answers the version built into the binary, which this release
+# does not replace, so it is confirmed against the binary's own `--version`.
+EXPECTED="${VERSION}"
+if [ -n "${UNIT_NATIVE_LINK}" ]; then
+  EXPECTED="$("${UNIT_NATIVE_LINK}" --version 2>/dev/null || true)"
+  EXPECTED="${EXPECTED:-${VERSION}}"
+fi
 confirm_version() {
   for i in $(seq 1 30); do
     RUNNING="$(daemon_version || true)"
-    if [ "${RUNNING}" = "${VERSION}" ]; then
-      echo "    daemon serving ${VERSION} (confirmed over IPC)"
+    if [ "${RUNNING}" = "${EXPECTED}" ]; then
+      echo "    daemon serving ${EXPECTED} (confirmed over IPC)"
+      [ "${EXPECTED}" = "${VERSION}" ] || echo "    the native gmax is ${EXPECTED}; this release installed Node's ${VERSION} beside it"
       return 0
     fi
     if [ "${i}" -eq 30 ]; then
-      echo "WARN: daemon reports '${RUNNING:-no response}', expected ${VERSION}." >&2
+      echo "WARN: daemon reports '${RUNNING:-no response}', expected ${EXPECTED}." >&2
       echo "      Restart manually: $1" >&2
     fi
     sleep 1
