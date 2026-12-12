@@ -6,8 +6,11 @@
 //!
 //! Callers decide before printing anything: [`can_embed`] is false wherever
 //! Node's worker would do something this process does not (download models,
-//! run MLX or another model tier), and [`top_k`] is `None` for a limit the
-//! port cannot carry; both mean a hand-off to Node. [`spawn_denied`] is the
+//! run another model tier), and [`top_k`] is `None` for a limit the port
+//! cannot carry; both mean a hand-off to Node. An embed mode other than
+//! `cpu` asks the MLX sidecar for the dense vector first, as the worker does
+//! ([`dense_backend`], `crate::embed::mlx`), on the shared pool's worker
+//! state ([`WORKER`]) or, for a pool of its own, a fresh one. [`spawn_denied`] is the
 //! pool's quarantine refusal. The `[pool]` lines Node's pool writes come back
 //! in [`Searched::log`] for the caller to print in Node's order.
 
@@ -53,8 +56,9 @@ fn embed_mode(config: &Map<String, Value>) -> String {
 
 /// Whether this process embeds a query as the pool's worker would for
 /// `config` (the global config, or a secondary store's): the models are in
-/// place, ONNX Runtime is found, the mode is `cpu` and the configured
-/// generation is the one `crate::embed` runs (`embeddingEnv` in `pool.ts`).
+/// place, ONNX Runtime is found and the configured generation is the one
+/// `crate::embed` runs (`embeddingEnv` in `pool.ts`), with MLX in front of
+/// it for a mode other than `cpu`.
 pub fn can_embed(config: &Map<String, Value>) -> bool {
     setup_ready() && could_embed(config)
 }
@@ -62,9 +66,38 @@ pub fn can_embed(config: &Map<String, Value>) -> bool {
 /// [`can_embed`] once first-run setup has downloaded the models.
 pub fn could_embed(config: &Map<String, Value>) -> bool {
     let configured = crate::generation::resolve_generation(config).ok().map(|g| g.fingerprint);
-    Path::new(&onnx_runtime_library()).is_file()
-        && embed_mode(config) == "cpu"
-        && configured == Some(crate::generation::embedder_generation().fingerprint)
+    Path::new(&onnx_runtime_library()).is_file() && configured == Some(crate::generation::embedder_generation().fingerprint)
+}
+
+/// The pool's worker's dense backend for `config`: its embed mode and the
+/// configured generation's MLX model (`mlxEmbed`'s options); `None` for
+/// `cpu`, which never calls the sidecar.
+pub fn dense_backend(config: &Map<String, Value>) -> Option<crate::embed::mlx::Backend> {
+    let mode = embed_mode(config);
+    if mode == "cpu" {
+        return None;
+    }
+    let g = crate::generation::resolve_generation(config).ok()?;
+    let gemma = g.identity.mlx_model == crate::generation::GEMMA2.model;
+    Some(crate::embed::mlx::Backend {
+        mode,
+        model: g.identity.mlx_model.to_string(),
+        dim: g.identity.vector_dim as u64,
+        contract: gemma.then(|| crate::generation::GEMMA2.digest.to_string()),
+    })
+}
+
+/// The global config's [`dense_backend`].
+pub fn global_dense_backend() -> Option<crate::embed::mlx::Backend> {
+    dense_backend(&crate::generation::config::read_global_config(&global_root()))
+}
+
+/// The MLX state of the process's shared pool's worker.
+pub static WORKER: crate::embed::mlx::Client = crate::embed::mlx::Client::new();
+
+/// `pool.encodeQuery(query)` on the worker whose MLX state is `client`.
+fn embed_on(encoder: &Encoder, query: &str, client: &crate::embed::mlx::Client, backend: Option<&crate::embed::mlx::Backend>) -> anyhow::Result<crate::search::Embedded> {
+    crate::search::embed_on(encoder, query, backend.map(|b| (client, b)))
 }
 
 /// `top_k` as `Searcher.search` uses it, which reads it only as
@@ -207,7 +240,8 @@ pub fn encode_only(query: &str) -> Searched<()> {
         Err(e) => return Searched { response: Err(e), log },
     };
     let started = Instant::now();
-    let response = encoder.encode_query(query).map(drop).map_err(|e| anyhow::anyhow!("query embedding failed: {e}"));
+    let (response, held) = crate::embed::mlx::captured(|| embed_on(&encoder, query, &WORKER, global_dense_backend().as_ref()).map(drop));
+    log.extend(held);
     if response.is_ok() {
         log.push(format!("[pool] encodeQuery waited {waited}ms, encoded {}ms", load_ms + started.elapsed().as_millis()));
     }
@@ -216,13 +250,16 @@ pub fn encode_only(query: &str) -> Searched<()> {
 
 /// `pool.encodeQuery(query)` as `Searcher.search` runs it, before its first
 /// lookup takes the store's lease: the spawn line, then the encode, whose
-/// line is written when it ends, as the pool writes it.
-pub fn embed_query(query: &str, own_pool: bool) -> anyhow::Result<crate::search::Embedded> {
+/// line is written when it ends, as the pool writes it. `backend` is the
+/// pool's dense backend ([`dense_backend`]); a pool of its own has a fresh
+/// worker, so fresh MLX state.
+pub fn embed_query(query: &str, own_pool: bool, backend: Option<&crate::embed::mlx::Backend>) -> anyhow::Result<crate::search::Embedded> {
     if own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
         crate::cli::out::stderr(&format!("{}\n", spawn_line()));
     }
     let Loaded { encoder, waited, load_ms } = encoder()?;
-    let embedded = crate::search::embed(&encoder, query)?;
+    let fresh = crate::embed::mlx::Client::new();
+    let embedded = embed_on(&encoder, query, if own_pool { &fresh } else { &WORKER }, backend)?;
     crate::cli::out::stderr(&format!("[pool] encodeQuery waited {waited}ms, encoded {}ms\n", load_ms + embedded.encode_ms));
     Ok(embedded)
 }
@@ -245,13 +282,17 @@ pub async fn search_at(store: &crate::store::Store, req: Request<'_>, top_k: f64
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
-    let response = match crate::search::embed(&encoder, req.query) {
+    let fresh = crate::embed::mlx::Client::new();
+    let client = if req.own_pool { &fresh } else { &WORKER };
+    let (embedded, held) = crate::embed::mlx::captured(|| embed_on(&encoder, req.query, client, global_dense_backend().as_ref()));
+    log.extend(held);
+    let response = match embedded {
         Ok(embedded) => crate::search::search_embedded(store, embedded, req.query, Some(top_k), &req.opts, req.filters, req.path_prefix).await,
         Err(e) => Err(e),
     };
     let encoded = match &response {
         Ok(r) => Some(load_ms + r.timings.encode_ms),
-        Err(e) if e.to_string().starts_with("query embedding failed") => None,
+        Err(e) if e.to_string() == crate::search::QUERY_EMBEDDING_FAILED => None,
         Err(_) => Some(load_ms),
     };
     if let Some(encoded) = encoded {
@@ -282,7 +323,7 @@ pub fn search_project(project_root: &str, query: &str, limit: f64, rerank: bool)
         if let Some(denied) = spawn_denied() {
             return Err(Failure::Error(denied));
         }
-        let embedded = embed_query(query, false)?;
+        let embedded = embed_query(query, false, global_dense_backend().as_ref())?;
         return with_new_table(&lancedb_dir, async |store| {
             let response = crate::search::search_embedded(store, embedded, query, Some(limit), &opts, Some(&filters), Some(&prefix)).await?;
             Ok(Some(response.data))

@@ -117,18 +117,26 @@ impl Worker for EmbedWorker {
         reusable_keys: Option<&HashSet<String>>,
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
-        let (hash, mtime_ms, size, rows) = read_and_chunk(abs_path, project_root)?;
-        let Some(rows) = rows else {
-            return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: Vec::new(), reused: Vec::new() });
-        };
-        let embedded =
-            embed_rows_until(&self.embedder, &rows, reusable_keys, stop).map_err(|e| WorkerError::Failed(format!("{e:#}")))?;
-        let mut records = prepare_records(abs_path, &hash, rows);
-        for (r, e) in records.iter_mut().zip(embedded.embeddings) {
-            if let Some(e) = e {
-                r.embedding = e.into();
-            }
-        }
-        Ok(FileResult { hash, mtime_ms, size, should_delete: false, records, reused: embedded.reused })
+        process_with(abs_path, project_root, |rows| embed_rows_until(&self.embedder, rows, reusable_keys, stop))
     }
+}
+
+/// `processFile` with the rows embedded by `embed`.
+pub fn process_with(
+    abs_path: &str,
+    project_root: &str,
+    embed: impl FnOnce(&[crate::chunk::chunker::PreparedRow]) -> anyhow::Result<crate::embed::EmbeddedRows>,
+) -> Result<FileResult, WorkerError> {
+    let (hash, mtime_ms, size, rows) = read_and_chunk(abs_path, project_root)?;
+    let Some(rows) = rows else {
+        return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: Vec::new(), reused: Vec::new() });
+    };
+    let embedded = embed(&rows).map_err(|e| WorkerError::Failed(format!("{e:#}")))?;
+    let mut records = prepare_records(abs_path, &hash, rows);
+    for (r, e) in records.iter_mut().zip(embedded.embeddings) {
+        if let Some(e) = e {
+            r.embedding = e.into();
+        }
+    }
+    Ok(FileResult { hash, mtime_ms, size, should_delete: false, records, reused: embedded.reused })
 }

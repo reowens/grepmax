@@ -4,8 +4,9 @@
 //! `-v` trace and a store opened at the first lookup a tool makes.
 //!
 //! Hand-off to Node: an embedding setup this process cannot embed a
-//! `search` for (a tier other than CPU, another `embedMode`, missing
-//! models), decided after `llm-start` and before anything prints.
+//! `search` for (a model tier other than the small one, missing models),
+//! decided after `llm-start` and before anything prints. An embed mode
+//! other than `cpu` embeds through the MLX sidecar (`embed_local`).
 
 use super::{js_str, opt, opt_arg};
 use crate::cli::embed_local;

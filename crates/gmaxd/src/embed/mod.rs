@@ -7,8 +7,11 @@
 //! Ported from `prototypes/rust-identity` (`tokens.rs`, `vectors.rs`), whose
 //! bytes equal Node's (P4-2), with R6-0c's `[SEP]` on full dense rows.
 //!
-//! Not ported: the MLX dense path (Macs, R6-5), the gemma2 tier (its title
+//! The MLX dense path (`computeHybrid`'s `mlxEmbed`) is [`embed_rows_mlx`]
+//! on the sidecar client in [`mlx`]. Not ported: the gemma2 tier (its title
 //! prefix, and no reuse) and `remoteEmbedding` (chunk without embedding).
+
+pub mod mlx;
 
 use anyhow::{Context, Result, anyhow};
 use ort::session::Session;
@@ -314,6 +317,12 @@ impl Embedder {
     /// Both models for 1 chunk's text (the row's `content`).
     pub fn embed(&self, text: &str) -> Result<DocEmbedding> {
         let vector = self.dense(text)?;
+        self.embed_with(text, vector)
+    }
+
+    /// The ColBERT half for `text`, beside a dense `vector` made elsewhere
+    /// (`colbert.runBatch(texts, denseVectors)`).
+    pub fn embed_with(&self, text: &str, vector: Vec<f32>) -> Result<DocEmbedding> {
         let (colbert, colbert_scale, pooled_colbert_48d, doc_token_ids) = self.colbert(text)?;
         Ok(DocEmbedding { vector, colbert, colbert_scale, pooled_colbert_48d, doc_token_ids })
     }
@@ -368,6 +377,71 @@ pub fn embed_rows_until(
             anyhow::bail!("The operation was aborted");
         }
         embeddings.push(Some(embedder.embed(&row.content)?));
+    }
+    Ok(EmbeddedRows { embeddings, reused })
+}
+
+/// `computeHybrid`'s request size for MLX: `GMAX_WORKER_BATCH_SIZE` held to
+/// 4..16, else 16.
+fn mlx_batch_size() -> usize {
+    let n = crate::cli::read::common::parse_int(&std::env::var("GMAX_WORKER_BATCH_SIZE").unwrap_or_default());
+    if n.is_finite() && n > 0.0 { n.clamp(4.0, 16.0) as usize } else { 16 }
+}
+
+/// [`embed_rows_until`] as the worker runs it with an embed mode other than
+/// `cpu` (`computeHybrid`): the rows to embed go to the sidecar in batches;
+/// a batch it does not answer falls back to the ONNX dense model, logged
+/// once per worker through `warned`, and the rest of the file stays there.
+/// MLX failing after it answered earlier in the file fails the file.
+pub fn embed_rows_mlx(
+    embedder: &Embedder,
+    rows: &[crate::chunk::chunker::PreparedRow],
+    reusable_keys: Option<&std::collections::HashSet<String>>,
+    stop: &dyn Fn() -> bool,
+    client: &mlx::Client,
+    backend: &mlx::Backend,
+    warned: &std::sync::atomic::AtomicBool,
+) -> Result<EmbeddedRows> {
+    use std::sync::atomic::Ordering;
+    let mut embeddings: Vec<Option<DocEmbedding>> = rows.iter().map(|_| None).collect();
+    let mut reused = Vec::new();
+    let mut to_embed = Vec::new();
+    for (idx, row) in rows.iter().enumerate() {
+        if let Some(keys) = reusable_keys.filter(|k| !k.is_empty()) {
+            let key = reuse_key(&row.content);
+            if keys.contains(&key) {
+                reused.push((idx, key));
+                continue;
+            }
+        }
+        to_embed.push(idx);
+    }
+    let mut onnx = None;
+    for batch in to_embed.chunks(mlx_batch_size()) {
+        if stop() {
+            anyhow::bail!("The operation was aborted");
+        }
+        let texts: Vec<&str> = batch.iter().map(|&i| rows[i].content.as_str()).collect();
+        let dense = if onnx == Some(true) { None } else { client.embed(&texts, backend)? };
+        if dense.is_none() && onnx == Some(false) {
+            anyhow::bail!("MLX embedding model {} became unavailable during this embedding operation", backend.model);
+        }
+        if dense.is_none() && !warned.swap(true, Ordering::SeqCst) {
+            crate::cli::out::stderr("[embed] MLX unavailable, falling back to CPU (ONNX)\n");
+        }
+        onnx = Some(dense.is_none());
+        let mut dense = dense.map(Vec::into_iter);
+        for &i in batch {
+            if stop() {
+                anyhow::bail!("The operation was aborted");
+            }
+            let text = &rows[i].content;
+            let vector = match dense.as_mut().and_then(Iterator::next) {
+                Some(v) => v,
+                None => embedder.dense(text)?,
+            };
+            embeddings[i] = Some(embedder.embed_with(text, vector)?);
+        }
     }
     Ok(EmbeddedRows { embeddings, reused })
 }

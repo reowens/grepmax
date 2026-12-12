@@ -497,8 +497,8 @@ command, option or help text changes) and prints Node's help and errors.
 - **Which side runs a command:** a name listed in its group's `COMMANDS` (`cli/commands/`,
   `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
   (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
-- **Hand-offs:** a ported command whose path has no Rust equivalent yet (the compaction
-  rewrite, `gmax investigate` on an embedding setup other than the CPU tier) calls
+- **Hand-offs:** a ported command whose path has no Rust equivalent yet (`gmax investigate`
+  on a model tier other than the small one) calls
   `cli::hand_off()`
   before printing anything, which runs Node with the command line as typed
   (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
@@ -511,8 +511,12 @@ command, option or help text changes) and prints Node's help and errors.
 - **Searching with no daemon:** `search`, `context` and `skeleton` topics and MCP
   `build_context` and `diff_changes` embed the query in-process through `cli/embed_local.rs`
   (the CPU tier `crate::embed` runs, ONNX Runtime from the installed package's
-  `onnxruntime-node`), printing Node's `[pool]` lines; another tier, `embedMode`, or missing
-  models hand off. `search --sync`, `--dry-run` and a first search of a project with no rows,
+  `onnxruntime-node`), printing Node's `[pool]` lines; another tier or missing models hand
+  off. An `embedMode` other than `cpu` asks the MLX sidecar for the dense vector first, as
+  Node's worker does (`embed/mlx.rs`, `MLX_EMBED_PORT`, default 8100), and falls back to ONNX
+  where Node's does; `check/cli/mlx-stub.mjs` stands in for the sidecar in `read.mjs`'s
+  `mlx:` cases and `replay.mjs`'s `mlx=` sessions. The daemon (`gmaxd serve`) still embeds on
+  the CPU only. `search --sync`, `--dry-run` and a first search of a project with no rows,
   and `skeleton --sync` with no daemon, index in-process first (`index_local::local_sync`);
   `search` stops that sync after 60 s when stdout is not a terminal, as Node's does.
 - **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
@@ -546,7 +550,9 @@ command, option or help text changes) and prints Node's help and errors.
   `check/cli/mcp/catalog.mjs` into `cli/mcp/catalog.json`; regenerate it whenever a tool,
   description or schema changes.
 - **Long store work stops on Ctrl-C as Node's does:** `gmax fts-refresh` leaves its attempt
-  uncertain and fails `Cleanup cancelled` (`maint::fts::Request::interruptible`).
+  uncertain and fails `Cleanup cancelled` (`maint::fts::Request::interruptible`); `gmax compact`
+  (`maint::compact`) fails `This operation was aborted` between batches and restores the source
+  version once a write was made.
 - **`gmax recover --prune`** prunes in-process through `maint::cleanup::prune`, with no Python
   helper and so no runtime to prepare; its recovery budget (`cli/admin/budget.rs`, Node's
   strict `ResourceBudget` and host sampler) is checked against Node's answers in

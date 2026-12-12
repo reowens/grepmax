@@ -11,6 +11,9 @@
 //           launchWatcher, which the harness stops after each side
 //   up      the Rust daemon (`gmaxd serve`) on the scratch home
 //   bypass  the daemon up and GMAX_NO_DAEMON=1
+//   mlx:<mode>  no daemon, GMAX_NO_DAEMON=1 and embedMode gpu against the
+//           MLX sidecar stub (check/cli/mlx-stub.mjs) in that mode; the
+//           requests each side sent the stub are compared too
 // `--live <project root>` adds read-only cases against the live daemon on the
 // real home for that registered project; it refuses to run unless the
 // daemon answers ready, so no case can fall back to opening the live store.
@@ -488,6 +491,37 @@ const liveCases = [
   ["symbols", "Db", "--root", LIVE_ROOT, "-p", "packages/db", "--agent"],
 ].filter((argv) => which.includes(argv[0]));
 
+// The in-process query and sync paths with embedMode gpu, per stub mode
+// (`down` is a port nothing listens on). `slow` waits out the client's 10 s
+// deadline, so it gets 1 case.
+const mlxModes = ["up", "down", "error500", "error409", "bad-vectors", "wrong-model"];
+const mlxQueries = [
+  ["search", "add two numbers", "--agent"],
+  ["search", "calculator total", "--compact"],
+  ["context", "add two numbers", "--agent"],
+  ["skeleton", "math helpers", "--agent"],
+];
+const mlxCases = which.includes("search")
+  ? [
+      ...mlxModes.flatMap((mode) => mlxQueries.map((argv) => ({ cwd: "repo", argv, mlx: mode }))),
+      { cwd: "repo", argv: ["search", "add two numbers", "--agent"], mlx: "slow" },
+      ...["up", "down", "error500", "error409", "bad-vectors"].map((mode) => ({ cwd: "repo", argv: ["search", "math", "--agent"], mlx: mode, fresh: "no-table" })),
+      { cwd: "repo", argv: ["search", "math", "--root", "scratch", "--agent"], mlx: "up", fresh: "copy" },
+      { cwd: "repo", argv: ["search", "math", "--sync", "--agent"], mlx: "down", fresh: "copy" },
+    ].map((c) => ({ noNode: true, ...c }))
+  : [];
+const mlxDir = path.join(OUT, "mlx");
+const mlxModeFile = path.join(mlxDir, "mode");
+const mlxLog = path.join(mlxDir, "requests.log");
+function startMlxStub() {
+  fs.mkdirSync(mlxDir, { recursive: true });
+  const ready = path.join(mlxDir, "port");
+  const child = spawn(process.execPath, [path.join(GMAX, "crates/gmaxd/check/cli/mlx-stub.mjs"), "--ready", ready, "--mode-file", mlxModeFile, "--log", mlxLog], { stdio: "ignore" });
+  for (const deadline = Date.now() + 10_000; !fs.existsSync(ready) && Date.now() < deadline; ) spawnSync("sleep", ["0.05"]);
+  return { child, port: fs.readFileSync(ready, "utf8").trim() };
+}
+const mlxConfig = path.join(data, "config.json");
+
 // --- Running ----------------------------------------------------------------
 
 // A fresh copy of the fixture's data for a case that writes it.
@@ -504,9 +538,11 @@ function run(binary, c, runEnv) {
   const cwd = c.cwd === "repo" ? repo : c.cwd === "neutral" ? neutral : c.cwd;
   const caseEnv = { ...runEnv, ...(c.env ?? {}), ...(binary === "rust" ? { GMAX_NODE: path.join(bin, "node-logged") } : {}) };
   fs.rmSync(nodeCalls, { force: true });
+  if (c.mlx) fs.writeFileSync(mlxLog, "");
   const r = spawnSync(command, argv, { cwd, env: caseEnv, encoding: "utf8", timeout: 120_000 });
   const ranNode = fs.existsSync(nodeCalls);
-  return { stdout: r.stdout ?? "", stderr: maskStderr(r.stderr ?? ""), code: r.status, signal: r.signal, ranNode };
+  const requests = c.mlx ? fs.readFileSync(mlxLog, "utf8") : "";
+  return { stdout: r.stdout ?? "", stderr: maskStderr(r.stderr ?? ""), code: r.status, signal: r.signal, ranNode, requests };
 }
 
 /// Worker pids, timings and log timestamps, which change on every run.
@@ -514,6 +550,7 @@ function maskStderr(text) {
   return text
     .replace(/PID:\d+/g, "PID:<pid>")
     .replace(/waited \d+ms, encoded \d+ms/g, "waited <ms>, encoded <ms>")
+    .replace(/ ms=\d+ batch=/g, " ms=<ms> batch=")
     .replace(/^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /gm, "[<ts> ")
     .replace(/"at":\d+(\.\d+)?/g, '"at":<now>')
     .replace(/\b\d+(\.\d+)?(ms|s)\b/g, (m) => (/^\d+(\.\d+)?(ms|s)$/.test(m) ? "<time>" : m));
@@ -587,7 +624,7 @@ function compare(phase, c, runEnv, opts = {}) {
   opts.before?.();
   const rust = run("rust", c, runEnv);
   opts.after?.();
-  const same = node.stdout === rust.stdout && node.stderr === rust.stderr && node.code === rust.code && !(c.noNode && rust.ranNode);
+  const same = node.stdout === rust.stdout && node.stderr === rust.stderr && node.code === rust.code && node.requests === rust.requests && !(c.noNode && rust.ranNode);
   results.push({ label: name, same, node, rust });
   const tag = rust.ranNode ? " (rust ran node)" : "";
   console.log(`${same ? "same" : "DIFF"}${tag}  ${name}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
@@ -629,6 +666,24 @@ try {
   }
   for (const [phase, phaseEnv] of [["down", { ...env, GMAX_NO_AUTOSTART: "1" }], ["bypass", { ...env, GMAX_NO_DAEMON: "1" }]]) {
     for (const c of freshCases) compare(phase, c, phaseEnv, { before: () => resetData(c.fresh), after: () => resetData("copy") });
+  }
+  if (mlxCases.some((c) => !args.only || label(`mlx:${c.mlx}`, c).includes(args.only))) {
+    const stub = startMlxStub();
+    try {
+      for (const c of mlxCases) {
+        const caseEnv = { ...env, GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.mlx === "down" ? "1" : stub.port };
+        const before = () => {
+          if (c.fresh) resetData(c.fresh);
+          fs.writeFileSync(mlxConfig, '{"modelTier":"small","vectorDim":384,"embedMode":"gpu"}\n');
+          fs.writeFileSync(mlxModeFile, c.mlx);
+        };
+        const after = () => (c.fresh ? resetData("copy") : fs.rmSync(mlxConfig, { force: true }));
+        compare(`mlx:${c.mlx}`, c, caseEnv, { before, after });
+      }
+    } finally {
+      stub.child.kill("SIGTERM");
+      fs.rmSync(mlxConfig, { force: true });
+    }
   }
   try {
     for (const c of autostartCases) compare("autostart", c, env, { after: stopSpawned });

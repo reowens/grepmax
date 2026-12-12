@@ -88,7 +88,22 @@ impl Encoder {
 
     pub fn encode_query(&self, text: &str) -> Result<QueryEncoding> {
         let dense = self.dense(text)?;
+        self.encode_query_with(text, dense)
+    }
+
+    /// `encodeQuery` around a dense vector made elsewhere (MLX).
+    pub fn encode_query_with(&self, text: &str, dense: Vec<f32>) -> Result<QueryEncoding> {
         let (colbert, colbert_dim) = self.colbert(text)?;
         Ok(QueryEncoding { dense, colbert, colbert_dim })
+    }
+
+    /// `encodeQuery` with the worker's dense backend: the sidecar's vector
+    /// when it answers, else the ONNX model's.
+    pub fn encode_query_mlx(&self, text: &str, client: &crate::embed::mlx::Client, backend: &crate::embed::mlx::Backend) -> Result<QueryEncoding> {
+        let dense = match client.embed(&[text], backend)?.and_then(|v| v.into_iter().next()) {
+            Some(v) => v,
+            None => self.dense(text)?,
+        };
+        self.encode_query_with(text, dense)
     }
 }

@@ -10,7 +10,7 @@
 // the daemon down (GMAX_NO_AUTOSTART=1, so no session starts one) and then the
 // Rust daemon up, as check/cli/differ.mjs runs it. --live: read-only tool
 // calls against the real home and its running daemon; nothing is written.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync as spawnSyncTop } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
@@ -287,6 +287,40 @@ if (!LIVE) {
     sessions.push({
       label: `[bypass] (${cwd === repo ? "repo" : "neutral"}) profile=full in-process search`, state: "up", cwd,
       env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_NO_DAEMON: "1", ...gitEnv }, steps: inProcess,
+    });
+  }
+}
+// The same in-process searches with embedMode gpu against the MLX sidecar
+// stub (check/cli/mlx-stub.mjs), per stub mode; `down` is a port nothing
+// listens on. The requests each side sent the stub are compared too.
+const mlxDir = path.join(OUT, "mlx");
+const mlxModeFile = path.join(mlxDir, "mode");
+const mlxLog = path.join(mlxDir, "requests.log");
+let mlxStub = null;
+function mlxPort() {
+  if (!mlxStub) {
+    fs.mkdirSync(mlxDir, { recursive: true });
+    const ready = path.join(mlxDir, "port");
+    const child = spawn(process.execPath, [path.join(GMAX, "crates/gmaxd/check/cli/mlx-stub.mjs"), "--ready", ready, "--mode-file", mlxModeFile, "--log", mlxLog], { stdio: "ignore" });
+    for (const deadline = Date.now() + 10_000; !fs.existsSync(ready) && Date.now() < deadline; ) spawnSyncTop("sleep", ["0.05"]);
+    mlxStub = { child, port: fs.readFileSync(ready, "utf8").trim() };
+  }
+  return mlxStub.port;
+}
+if (!LIVE) {
+  for (const mode of ["up", "down", "error500", "error409"]) {
+    const config = path.join(data, "config.json");
+    sessions.push({
+      label: `[bypass] (repo) profile=full in-process search mlx=${mode}`, state: "up", cwd: repo, mlx: mode,
+      env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_NO_DAEMON: "1", ...gitEnv },
+      before: (s) => {
+        s.env.MLX_EMBED_PORT = mode === "down" ? "1" : mlxPort();
+        fs.writeFileSync(config, '{"modelTier":"small","vectorDim":384,"embedMode":"gpu"}\n');
+        fs.writeFileSync(mlxModeFile, mode);
+        fs.writeFileSync(mlxLog, "");
+      },
+      after: () => fs.rmSync(config, { force: true }),
+      steps: inProcess.slice(0, 4).concat([call("diff_changes", { query: "add two numbers" }), call("semantic_search", { query: "add two numbers" })]),
     });
   }
 }
@@ -1223,8 +1257,17 @@ try {
   for (const s of sessions) {
     if (s.state === "up" && !daemon) daemon = await startDaemon();
     const fakeDaemon = s.fake ? await startFakeDaemon(s.fake) : null;
+    s.before?.(s);
     const node = await runSession("node", s);
+    s.after?.(s);
+    const nodeRequests = s.mlx ? fs.readFileSync(mlxLog, "utf8") : "";
+    s.before?.(s);
     const rust = await runSession("rust", s);
+    s.after?.(s);
+    if (s.mlx && fs.readFileSync(mlxLog, "utf8") !== nodeRequests) {
+      console.log(`DIFF  ${s.label} mlx requests`);
+      results.push({ label: s.label, requests: { node: nodeRequests, rust: fs.readFileSync(mlxLog, "utf8") } });
+    }
     await fakeDaemon?.close();
     s.steps.forEach((step, i) => {
       const answers = (got) => (step.unordered && Array.isArray(got) ? [...got].sort() : got);
@@ -1248,6 +1291,7 @@ try {
     }
   }
 } finally {
+  mlxStub?.child.kill("SIGTERM");
   await llmStub?.close();
   if (daemon) {
     const exited = new Promise((r) => daemon.once("exit", r));

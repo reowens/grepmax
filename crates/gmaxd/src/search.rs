@@ -682,10 +682,23 @@ pub struct Embedded {
     pub encode_ms: u128,
 }
 
+/// `runSearchStage("query-embedding", ...)`'s message for a failed embed,
+/// which never carries the backend's own error text.
+pub const QUERY_EMBEDDING_FAILED: &str = "Query embedding failed \u{2014} search could not run; no lexical-only fallback was used. Check `gmax config` and `gmax status --json`; have the operator restore the configured backend or resolve model compatibility without switching models.";
+
 /// `pool.encodeQuery(query)`, the search's first step.
 pub fn embed(encoder: &Encoder, query: &str) -> Result<Embedded> {
+    embed_on(encoder, query, None)
+}
+
+/// [`embed`] on the worker's dense backend: MLX through `mlx` when given.
+pub fn embed_on(encoder: &Encoder, query: &str, mlx: Option<(&crate::embed::mlx::Client, &crate::embed::mlx::Backend)>) -> Result<Embedded> {
     let started = std::time::Instant::now();
-    let enc = encoder.encode_query(query).map_err(|e| anyhow!("query embedding failed: {e}"))?;
+    let enc = match mlx {
+        Some((client, backend)) => encoder.encode_query_mlx(query, client, backend),
+        None => encoder.encode_query(query),
+    };
+    let enc = enc.map_err(|_| anyhow!(QUERY_EMBEDDING_FAILED))?;
     Ok(Embedded { enc, started, encode_ms: started.elapsed().as_millis() })
 }
 

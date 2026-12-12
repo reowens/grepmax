@@ -136,9 +136,14 @@ pub fn onnx_runtime_library() -> String {
     pkg.join("bin/napi-v6").join(std::env::consts::OS).join(arch).join("libonnxruntime.so.1").display().to_string()
 }
 
-/// The pool's worker as Node runs it on a host without MLX: its first
-/// embedding batch warns that it falls back to ONNX.
-struct PoolWorker(crate::index::worker::EmbedWorker);
+/// The pool's worker as Node runs it: with an embed mode other than `cpu`
+/// it asks the MLX sidecar first (`backend`), and the first batch the
+/// sidecar does not answer, every batch in `cpu` mode, warns once that it
+/// falls back to ONNX.
+struct PoolWorker {
+    worker: crate::index::worker::EmbedWorker,
+    backend: Option<crate::embed::mlx::Backend>,
+}
 
 static MLX_WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -150,13 +155,23 @@ impl Worker for PoolWorker {
         reusable_keys: Option<&HashSet<String>>,
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
-        let result = self.0.process_file_until(abs_path, project_root, reusable_keys, stop)?;
+        if let Some(backend) = &self.backend {
+            let embedder = &self.worker.embedder;
+            let worker = &crate::cli::embed_local::WORKER;
+            return crate::index::worker::process_with(abs_path, project_root, |rows| {
+                crate::embed::embed_rows_mlx(embedder, rows, reusable_keys, stop, worker, backend, &MLX_WARNED)
+            });
+        }
+        let result = self.worker.process_file_until(abs_path, project_root, reusable_keys, stop)?;
         if result.records.len() > result.reused.len() && !MLX_WARNED.swap(true, Ordering::SeqCst) {
             stderr("[embed] MLX unavailable, falling back to CPU (ONNX)\n");
         }
         Ok(result)
     }
 }
+
+/// The CLI process's own MLX state, which the syncer's preflight asks.
+static PREFLIGHT: crate::embed::mlx::Client = crate::embed::mlx::Client::new();
 
 /// `initialSync({ projectRoot, onProgress })` in-process, with what the
 /// caller stamps afterwards.
@@ -196,6 +211,12 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             Some(denied) => Err(anyhow::anyhow!(denied)),
             None => {
                 crate::cli::embed_local::spawn_pool();
+                // The syncer's preflight, in the CLI's own process.
+                if let Some(backend) = crate::cli::embed_local::global_dense_backend()
+                    && !PREFLIGHT.is_up(&backend)
+                {
+                    stderr("[index] WARNING: MLX embed server not running \u{2014} using CPU embeddings (slower)\n");
+                }
                 Ok(())
             }
         })),
@@ -222,7 +243,10 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             None => &mut noop,
         };
         let threads = crate::embed::onnx_threads(std::env::var("GMAX_ONNX_THREADS").ok().as_deref());
-        let worker = PoolWorker(EmbedWorker { embedder: crate::cli::embed_local::shared_embedder(threads)? });
+        let worker = PoolWorker {
+            worker: EmbedWorker { embedder: crate::cli::embed_local::shared_embedder(threads)? },
+            backend: crate::cli::embed_local::global_dense_backend(),
+        };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let started = Instant::now();
         rt.block_on(async {

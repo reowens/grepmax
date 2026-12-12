@@ -404,7 +404,7 @@ pub fn local_search(
     }
     // `Searcher.search` embeds the query before its first lookup takes the
     // store's lease, so a cancel during the embed ends the call there.
-    let embedded = embed_query(exec, query, ctx.secondary)?;
+    let embedded = embed_query(exec, query, ctx.secondary, embed_local::dense_backend(&config))?;
     // `localStore` checks the cancel once the store is open, and the
     // `Searcher` stops on `mcpSignal()`.
     let search = async |store: &crate::store::Store| {
@@ -434,12 +434,12 @@ fn with_new_table<T>(lancedb_dir: &str, f: impl AsyncFnOnce(&crate::store::Store
 
 /// `pool.encodeQuery(query, mcpSignal())`: a cancel rejects the wait at
 /// once, while the encode runs on and writes its `[pool]` line when it ends.
-fn embed_query(exec: &Exec, query: &str, own_pool: bool) -> Result<crate::search::Embedded, Failure> {
+fn embed_query(exec: &Exec, query: &str, own_pool: bool, backend: Option<crate::embed::mlx::Backend>) -> Result<crate::search::Embedded, Failure> {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let (tx, rx) = channel();
     let text = query.to_string();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::cli::embed_local::embed_query(&text, own_pool));
+        let _ = tx.send(crate::cli::embed_local::embed_query(&text, own_pool, backend.as_ref()));
     });
     loop {
         match rx.recv_timeout(std::time::Duration::from_millis(20)) {
