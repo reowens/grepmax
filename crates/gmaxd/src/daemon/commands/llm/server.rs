@@ -306,7 +306,7 @@ impl LlmServer {
 }
 
 /// `resourceBudget.check(pid)` off darwin: admitted.
-fn budget_check(_pid: Option<i32>) -> Result<()> {
+pub(crate) fn budget_check(_pid: Option<i32>) -> Result<()> {
     if cfg!(target_os = "macos") {
         bail!("heavy work refused: the resource ledger is not ported to gmaxd");
     }
@@ -314,7 +314,7 @@ fn budget_check(_pid: Option<i32>) -> Result<()> {
 }
 
 /// `resourceBudget.reserve(mb, "llm")` off darwin: only the size is checked.
-fn budget_reserve(mb: f64) -> Result<()> {
+pub(crate) fn budget_reserve(mb: f64) -> Result<()> {
     if !mb.is_finite() || mb <= 0.0 || mb > DEFAULT_RESOURCE_BUDGET_MB {
         bail!("invalid resource reservation");
     }
@@ -323,7 +323,7 @@ fn budget_reserve(mb: f64) -> Result<()> {
 
 /// `openRotatedLog`: the folder made, the log moved to `.prev` past 5 MB,
 /// then opened for appending.
-fn open_rotated_log(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn open_rotated_log(path: &Path) -> Result<std::fs::File> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

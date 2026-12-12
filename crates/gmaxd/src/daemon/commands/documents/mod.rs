@@ -9,8 +9,15 @@
 //! contract version, as Node's `state()` does; documents never take the
 //! paused read gate.
 //!
+//! The query embeds only on a backend already up, as Node's
+//! `encodeQueryExisting` does: on the CPU, or with an `embedMode` other than
+//! `cpu` only while the pool's MLX client last found the sidecar up for the
+//! model (`isMlxExistingReady`); in `gpu` mode the dense vector is then 1
+//! `/embed` with no health poll, retry or ONNX fallback
+//! (`mlx::Client::embed_existing`).
+//!
 //! Differs from Node: gmaxd has no worker pool, so an active query state is
-//! always `ready`, and `cancelled` never appears (a closed connection does
+//! never `busy`, and `cancelled` never appears (a closed connection does
 //! not stop a request);
 //! the configuration check compares the configured generation with the one
 //! gmaxd embeds, not the embed mode or MLX model the daemon started with.
@@ -117,13 +124,31 @@ impl handler::Deps for ServerDeps<'_> {
     }
 
     /// `workerPool?.existingQueryState() ?? "embedding_unavailable"`: a
-    /// pause destroys the worker pool.
+    /// pause destroys the worker pool, and a worker is query-ready in a
+    /// mode other than `cpu` only while MLX is known up for its model.
     fn query_state(&self) -> String {
-        if ops::paused_reason().is_some() { "embedding_unavailable" } else { "ready" }.into()
+        let ready = ops::paused_reason().is_none()
+            && (crate::index::pool::embed_mode() == "cpu"
+                || crate::index::pool::mlx().is_some_and(|(client, backend)| client.existing_ready(&backend.model)));
+        if ready { "ready" } else { "embedding_unavailable" }.into()
     }
 
+    /// `encodeQuery(query, existingOnly)`: in `gpu` mode the sidecar alone,
+    /// else the ONNX model.
     fn encode(&self, query: &str) -> Result<Vec<f32>, Fail> {
-        self.server.encoder.embedder().dense(query).map_err(fail_of)
+        if crate::index::pool::embed_mode() == "cpu" {
+            return self.server.encoder.embedder().dense(query).map_err(fail_of);
+        }
+        let Some((client, backend)) = crate::index::pool::mlx().filter(|(c, b)| c.existing_ready(&b.model)) else {
+            return Err(contract::fail("embedding_unavailable"));
+        };
+        if backend.mode != "gpu" {
+            return self.server.encoder.embedder().dense(query).map_err(fail_of);
+        }
+        client
+            .embed_existing(&[query], backend)
+            .and_then(|v| v.into_iter().next())
+            .ok_or_else(|| contract::fail("embedding_unavailable"))
     }
 
     /// `table.vectorSearch(dense).distanceType("cosine").where(filter)`, the

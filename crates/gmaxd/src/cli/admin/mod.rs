@@ -19,7 +19,7 @@ mod install_codex;
 mod install_droid;
 mod install_opencode;
 mod install_plugin;
-mod install_util;
+pub(crate) mod install_util;
 mod investigate;
 pub(crate) mod jsobj;
 mod llm;

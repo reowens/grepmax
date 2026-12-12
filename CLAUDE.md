@@ -517,7 +517,9 @@ command, option or help text changes) and prints Node's help and errors.
   where Node's does; `check/cli/mlx-stub.mjs` stands in for the sidecar in `read.mjs`'s
   `mlx:` cases and `replay.mjs`'s `mlx=` sessions. The daemon (`gmaxd serve`) reads `embedMode`
   once at start and asks the sidecar the same way for files and queries (`index::pool::mlx`),
-  and does not start, adopt or stop it (Node's `MlxServerManager`, Apple Silicon only). `search --sync`, `--dry-run` and a first search of a project with no rows,
+  and on Apple Silicon with `embedMode` `gpu` starts, adopts, health-checks (every 5th
+  heartbeat) and stops it as Node's `MlxServerManager` does (`daemon/mlx`); `documents.search`
+  embeds only on a sidecar already known up, as Node's `encodeQueryExisting` does. `search --sync`, `--dry-run` and a first search of a project with no rows,
   and `skeleton --sync` with no daemon, index in-process first (`index_local::local_sync`);
   `search` stops that sync after 60 s when stdout is not a terminal, as Node's does.
 - **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.

@@ -1,6 +1,6 @@
 //! The host-side parts `status` prints, each from the Node helper named:
 //! CPU capacity (`cpu-capacity.ts`), the worker settings (`config.ts`,
-//! `WorkerPool.getCpuConfiguration`), the MLX manager's status, the
+//! `WorkerPool.getCpuConfiguration`), the
 //! background-embedding route, the host and resource snapshots (`host-resource.ts`, `resource-snapshot.ts`) and the
 //! maintenance containment receipt (`maintenance-policy.ts`).
 
@@ -325,22 +325,6 @@ pub fn pool_onnx_threads(home: &Path) -> usize {
     let w = workers(home);
     let background = w.cpu["backgroundIndexingLimit"].as_f64().unwrap_or(1.0);
     crate::embed::onnx_threads_for(effective_cpus(&w.cpu["capacity"]), background)
-}
-
-/// `DEFAULT_MLX_EMBED_MODEL`.
-const DEFAULT_MLX_EMBED_MODEL: &str = "ibm-granite/granite-embedding-small-english-r2";
-
-/// `mlxServerManager.getStatus()` for a manager never enabled: gmaxd embeds
-/// on the CPU and starts no MLX server.
-pub fn mlx_status() -> Value {
-    let port = parse_int(&std::env::var("MLX_EMBED_PORT").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "8100".into()));
-    json!({
-        "enabled": false,
-        "state": "stopped",
-        "port": port.map(js),
-        "model": DEFAULT_MLX_EMBED_MODEL,
-        "pid": null,
-    })
 }
 
 /// `backgroundEmbeddingStatus()`: a local route answers local and idle.

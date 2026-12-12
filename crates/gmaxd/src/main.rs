@@ -286,6 +286,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             daemon::commands::projects::service::pause(&server, &json!({"reason": reason}).as_object().cloned().unwrap_or_default());
         }
     }
+    // Startup step 6b: the MLX embed server, on Apple Silicon in gpu mode.
+    daemon::mlx::start(&generation::config::read_global_config(&server.home), daemon::commands::indexing::ops::paused_reason().is_some())
+        .await?;
     // Startup step 7: the daemon's own entry in the watcher store.
     watchers.register_daemon()?;
     // A bounded maintenance receipt left pending is recovered before any
@@ -365,8 +368,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                     let p = projects.clone();
                     sweeping = Some(tokio::task::spawn_blocking(move || { p.sweep(); }));
                 }
-                // Then the heartbeat's pressure and resource checks.
-                daemon::pressure::heartbeat();
+                // Then the heartbeat's pressure and resource checks, and
+                // every 5th tick the MLX sidecar's health check.
+                if daemon::pressure::heartbeat() {
+                    daemon::mlx::heartbeat();
+                }
             }
             _ = idle.tick(), if idle_timeout.is_some_and(|t| t > 0.0) => {
                 let maintenance = write::index_check::running(&store_dir)
@@ -419,6 +425,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     daemon::commands::llm::shutdown().await;
     stage.mark("watcher quiesce");
     let stopped = tokio::task::spawn_blocking(move || projects.stop_all()).await?;
+    // The MLX server stops only after file embedding has drained.
+    stage.mark("MLX server stop");
+    daemon::mlx::stop().await;
     daemon::migration::close();
     // Each root left the watcher store as its watcher stopped; then the daemon's own entry.
     if owns {

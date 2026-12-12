@@ -322,11 +322,10 @@ pub fn search_precheck() -> Option<Value> {
     stopping().then(|| json!({"ok": false, "error": "daemon stopping for critical pressure"}))
 }
 
-/// The heartbeat's checks after the lease sweep.
-pub fn heartbeat() {
-    if check_kernel_zone_pressure("heartbeat") {
-        check_aggregate_resources_on(&Live);
-    }
+/// The heartbeat's checks after the lease sweep: true when both admit and
+/// the heartbeat's maintenance goes on.
+pub fn heartbeat() -> bool {
+    check_kernel_zone_pressure("heartbeat") && check_aggregate_resources_on(&Live)
 }
 
 /// `start()`'s checks before resources open: a quarantine or a critical

@@ -144,7 +144,7 @@ pub fn status(server: &crate::Server) -> Value {
     m.insert("projects".into(), Value::Array(projects));
     m.insert("leases".into(), Value::Array(leases));
     m.insert("diskPressure".into(), json!(crate::daemon::commands::indexing::fts::disk_pressure(Path::new(server.projects.store_dir()))));
-    m.insert("mlx".into(), host::mlx_status());
+    m.insert("mlx".into(), crate::daemon::mlx::status());
     m.insert("workers".into(), json!(if paused { 0 } else { 1 }));
     m.insert("resources".into(), lock(&service.snapshot).clone().unwrap_or(Value::Null));
     m.insert("compaction".into(), lock(&service.compaction).clone().unwrap_or(Value::Null));
@@ -182,6 +182,7 @@ pub fn pause(server: &crate::Server, cmd: &Map<String, Value>) -> Value {
             if let Ok(Err(e)) = stopped {
                 eprintln!("[daemon] Paused reader transition failed; status remains available: {e:#}");
             }
+            crate::daemon::mlx::stop().await;
             crate::daemon::commands::llm::shutdown().await;
             let now = crate::maint::host::now_ms();
             let snapshot = host::resource_snapshot(

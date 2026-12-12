@@ -317,6 +317,36 @@ impl Client {
         up
     }
 
+    /// `isMlxExistingReady(expectedModel)`: the last answer for this model
+    /// was up.
+    pub fn existing_ready(&self, model: &str) -> bool {
+        let st = self.lock();
+        st.available == Some(true) && st.checked_model.as_deref() == Some(model)
+    }
+
+    /// `mlxEmbedExisting(texts, options)`: 1 `/embed` to a sidecar already
+    /// known up, with no health poll, retry or fallback. A failed or
+    /// mismatched answer marks it down until other work finds it up again.
+    pub fn embed_existing(&self, texts: &[&str], backend: &Backend) -> Option<Vec<Vec<f32>>> {
+        if !self.existing_ready(&backend.model) {
+            return None;
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("texts".into(), json!(texts));
+        body.insert("expected_model".into(), json!(backend.model));
+        if let Some(c) = &backend.contract {
+            body.insert("expected_contract".into(), json!(c));
+        }
+        let r = request_json("/embed", Some(&Value::Object(body)));
+        let mut st = self.lock();
+        if !r.ok || !valid_response(r.data.as_ref(), texts.len(), backend) {
+            st.available = Some(false);
+            return None;
+        }
+        st.last_check = Some(Instant::now());
+        Some(vectors_of(r.data.as_ref()))
+    }
+
     /// `mlxEmbed(texts, options)`: the vectors, `None` to fall back to the
     /// ONNX path (mode `cpu`, the sidecar down, a timeout, a 5xx, 408 or
     /// 429), or an error for an answer no fallback should hide (another
@@ -370,14 +400,16 @@ impl Client {
             }
             return Ok(None);
         }
-        let vectors = r.data.as_ref().and_then(|d| d.get("vectors")).and_then(Value::as_array).cloned().unwrap_or_default();
-        Ok(Some(
-            vectors
-                .iter()
-                .map(|v| v.as_array().map(|v| v.iter().filter_map(Value::as_f64).map(|x| x as f32).collect()).unwrap_or_default())
-                .collect(),
-        ))
+        Ok(Some(vectors_of(r.data.as_ref())))
     }
+}
+
+fn vectors_of(data: Option<&Value>) -> Vec<Vec<f32>> {
+    let vectors = data.and_then(|d| d.get("vectors")).and_then(Value::as_array).cloned().unwrap_or_default();
+    vectors
+        .iter()
+        .map(|v| v.as_array().map(|v| v.iter().filter_map(Value::as_f64).map(|x| x as f32).collect()).unwrap_or_default())
+        .collect()
 }
 
 #[cfg(test)]
