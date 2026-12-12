@@ -176,6 +176,10 @@ const NORMALIZE = [
   [/\(PID \d+/g, "(PID <pid>"],
   [/PID:\d+/g, "PID:<pid>"],
   [/"timingsMs":\{[^}]*\}/g, '"timingsMs":<ms>'],
+  // compact's after.bytes varies between 2 runs of either side (manifest timestamp varints, FTS and transaction file sizes).
+  [/("after":\{"version":\d+,"rows":\d+,"deletedRows":\d+,"fragments":\d+,"bytes":)\d+/g, "$1<bytes>"],
+  // A store lease holder named in a refusal is a process each side starts.
+  [/ pid \d+(?=[,)])/g, " pid <pid>"],
   [/"elapsedMs":\d+/g, '"elapsedMs":<ms>'],
   // blocked-add.log records the process's own command line: node and
   // dist/bin.js for Node, the gmax binary for Rust.

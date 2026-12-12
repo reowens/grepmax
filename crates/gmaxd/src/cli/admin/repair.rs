@@ -132,7 +132,7 @@ fn schema_vector_dim(lancedb: &Path) -> Result<Option<i32>, Stop> {
                 _ => None,
             }))
         })
-        .map_err(|e| Stop(binding_error(&e)))
+        .map_err(|e| Stop(crate::cli::out::binding_error(&e)))
     })();
     let _ = lease.release();
     result
@@ -141,23 +141,6 @@ fn schema_vector_dim(lancedb: &Path) -> Result<Option<i32>, Stop> {
 /// `listProjects()`'s error.
 fn registry_failure(message: String) -> Stop {
     Stop(message)
-}
-
-/// A LanceDB error as the Node binding's `convert_error` words it: the
-/// error, then each cause appended as `Caused by: ...` with no line break
-/// before it, indented 2 more spaces a level.
-fn binding_error(e: &(dyn std::error::Error + 'static)) -> String {
-    let mut message = e.to_string();
-    let mut cause = e.source();
-    let mut indent = 2;
-    while let Some(err) = cause {
-        let pad = " ".repeat(indent);
-        let text = format!("Caused by: {err}");
-        message.push_str(&text.lines().map(|l| format!("{pad}{l}")).collect::<Vec<_>>().join("\n"));
-        cause = err.source();
-        indent += 2;
-    }
-    message
 }
 
 /// `assertMutationAllowed()` and `assertFreshDiskMutationAllowed`, as

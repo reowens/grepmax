@@ -10,6 +10,7 @@
 
 pub mod bounded;
 pub(crate) mod cleanup;
+pub mod compact;
 mod fingerprint;
 pub mod fts;
 pub(crate) mod host;

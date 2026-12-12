@@ -208,6 +208,8 @@ impl log::Log for LanceLog {
 pub(crate) fn install_lance_log() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        // Lance's documentation links name the binding, as Node's does.
+        lancedb::docs::set_sdk_ident("nodejs", "0.42.1");
         if log::set_logger(&LanceLog).is_ok() {
             log::set_max_level(log::LevelFilter::Warn);
         }

@@ -605,7 +605,7 @@ fn directory_size(dir: &Path) -> u64 {
 
 /// `Number.parseFloat(process.env[name] ?? fallback)`, kept when finite and
 /// positive, in GiB.
-fn gb_env_bytes(name: &str, fallback: f64) -> f64 {
+pub(super) fn gb_env_bytes(name: &str, fallback: f64) -> f64 {
     let raw = std::env::var(name).unwrap_or_default();
     let t = raw.trim_start();
     let parsed = (1..=t.len()).rev().filter(|&n| t.is_char_boundary(n)).find_map(|n| t[..n].parse::<f64>().ok().filter(|_| !t[..n].contains(['e', 'E']) || t[..n].ends_with(|c: char| c.is_ascii_digit())));

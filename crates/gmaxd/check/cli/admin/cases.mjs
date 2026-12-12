@@ -8,6 +8,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { seedGrammars, seedModels } from "./downloads.mjs";
 
+const GMAX = path.resolve(new URL("../../../../..", import.meta.url).pathname);
+
 const write = (file, body) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, body);
@@ -627,6 +629,26 @@ function storeMaintenanceCases(ctx) {
     for (let i = 0; i < 100 && !(fs.existsSync(readers) && fs.readdirSync(readers).length > 0); i++) spawnSync("sleep", ["0.1"]);
   };
   const alt = path.join(ctx.W, "alt");
+  // A table written through Node's LanceDB package (on a copy of the
+  // fixture's store when `fromFixture`), built once a run and copied to
+  // <W>/data/lancedb for each side, so both compact the same files.
+  const lanceTable = (body, fromFixture = false) => () => {
+    const key = createHash("sha256").update(`${fromFixture}\n${body}`).digest("hex").slice(0, 12);
+    const built = path.join(path.dirname(ctx.W), "lance-setup", key);
+    if (!fs.existsSync(built)) {
+      const tmp = `${built}.tmp`;
+      fs.rmSync(tmp, { recursive: true, force: true });
+      if (fromFixture) fs.cpSync(path.join(ctx.FIXTURE, "data", "lancedb"), tmp, { recursive: true });
+      const pkg = path.join(GMAX, "node_modules", "@lancedb", "lancedb");
+      const script = `const lancedb = require(${JSON.stringify(pkg)});\n(async () => {\nconst db = await lancedb.connect(${JSON.stringify(tmp)});\n${body}\n})().catch((e) => { console.error(e); process.exit(1); });`;
+      const r = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+      if (r.status !== 0) throw new Error(`lance setup failed: ${r.stderr}`);
+      fs.renameSync(tmp, built);
+    }
+    fs.rmSync(lancedb, { recursive: true, force: true });
+    fs.cpSync(built, lancedb, { recursive: true });
+  };
+  const rows = '[{ id: "a", content: "alpha beta" }, { id: "b", content: "gamma delta" }]';
   const list = [
     ["compact help", ["compact", "--help"]],
     ["compact no store argument", ["compact"]],
@@ -638,7 +660,22 @@ function storeMaintenanceCases(ctx) {
     ["compact target not a number", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "abc"], store()],
     ["compact target fraction", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "0.0000001"], store()],
     ["compact quarantined", ["compact", "<W>/data/lancedb", "--once"], store(), noAutostart],
-    ["compact runs", ["compact", "<W>/data/lancedb", "--once"], store(), { handoffs: ["compact"] }],
+    ["compact host safety stop", ["compact", "<W>/data/lancedb", "--once"], both(store(), () => write(path.join(ctx.home, ".gmax", "safety-stop.json"), json({ schemaVersion: 1, at: 1, reason: "test stop" })))],
+    ["compact runs", ["compact", "<W>/data/lancedb", "--once"], store()],
+    ["compact runs relative", ["compact", "../data/lancedb", "--once"], store()],
+    // The fixture's 32 rows are 274,435 bytes to Node (8,576.09 a row), so 3
+    // rows fit in 0.024537 MiB (11 fragments) and not in 0.024536 (16).
+    ["compact 3 rows a fragment", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "0.024537"], store()],
+    ["compact 2 rows a fragment", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "0.024536"], store()],
+    ["compact one row a fragment", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "0.000001"], store()],
+    // 100 small fragments: both bindings' Lance warns once on stderr.
+    ["compact small fragments warning", ["compact", "<W>/data/lancedb", "--once", "--target-mib", "0.5"], both(store(), lanceTable('const t = await db.openTable("chunks"); const rows = await t.query().toArrow(); for (let i = 0; i < 99; i++) await t.add(rows);', true))],
+    ["compact lease held", ["compact", "<W>/data/lancedb", "--once"], both(store(), holdShared)],
+    ["compact unknown index", ["compact", "<W>/data/lancedb", "--once"], both(store(), lanceTable('await (await db.openTable("chunks")).createIndex("hash", { config: lancedb.Index.btree(), name: "hash_idx" });', true))],
+    ["compact no live rows", ["compact", "<W>/data/lancedb", "--once"], lanceTable(`const t = await db.createTable("chunks", ${rows}); await t.delete("true");`)],
+    // No path column: the rewrite is made, path_idx fails and the source
+    // version is restored as head.
+    ["compact restores after a failed index", ["compact", "<W>/data/lancedb", "--once"], lanceTable(`await db.createTable("chunks", ${rows});`)],
 
     ["fts-refresh help", ["fts-refresh", "--help"]],
     ["fts-refresh no table", ["fts-refresh"]],
