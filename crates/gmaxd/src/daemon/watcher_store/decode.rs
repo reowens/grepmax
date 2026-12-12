@@ -22,10 +22,10 @@ fn inflate(stored: &[u8]) -> Option<Vec<u8>> {
 /// is a string, else `None`.
 pub fn entry(key: &[u8], stored: &[u8]) -> Option<WatcherInfo> {
     let bytes = inflate(stored)?;
-    let fields = match codec::decode_value(&bytes) {
-        Ok(Decoded::Object(fields)) => fields,
+    let (fields, complete) = match codec::decode_value(&bytes) {
+        Ok(Decoded::Object(fields)) => (fields, true),
         Ok(Decoded::Scalar(_)) => return None,
-        Err(_) => leading_fields(&bytes)?,
+        Err(_) => (leading_fields(&bytes)?, false),
     };
     let root = fields.iter().find(|(k, _)| k == "projectRoot").and_then(|(_, v)| match v {
         JsValue::Str(s) => Some(s.clone()),
@@ -36,7 +36,7 @@ pub fn entry(key: &[u8], stored: &[u8]) -> Option<WatcherInfo> {
         (None, Key::Str(key)) => key,
         (None, _) => return None,
     };
-    Some(WatcherInfo { key, fields })
+    Some(WatcherInfo { key, fields, complete })
 }
 
 /// The value decodes whole, so writing it back loses nothing.

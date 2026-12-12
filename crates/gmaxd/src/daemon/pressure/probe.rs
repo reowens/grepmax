@@ -133,6 +133,11 @@ impl Deps<'static> {
 /// child with SIGTERM and fails as `ETIMEDOUT` or `ENOBUFS`; a non-zero exit
 /// fails with its status, a signal with its name.
 fn run_bounded(command: &str, args: &[&str], timeout_ms: u64) -> Result<String, RunError> {
+    run_bounded_with(command, args, timeout_ms, MAX_BUFFER)
+}
+
+/// [`run_bounded`] with its own `maxBuffer`.
+pub fn run_bounded_with(command: &str, args: &[&str], timeout_ms: u64, max_buffer: usize) -> Result<String, RunError> {
     let mut child = Command::new(command)
         .args(args)
         .stdin(Stdio::null())
@@ -143,7 +148,7 @@ fn run_bounded(command: &str, args: &[&str], timeout_ms: u64) -> Result<String, 
     let mut stdout = child.stdout.take().expect("piped stdout");
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = (&mut stdout).take(MAX_BUFFER as u64 + 1).read_to_end(&mut buf);
+        let _ = (&mut stdout).take(max_buffer as u64 + 1).read_to_end(&mut buf);
         buf
     });
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -161,12 +166,12 @@ fn run_bounded(command: &str, args: &[&str], timeout_ms: u64) -> Result<String, 
         }
     };
     let buf = reader.join().unwrap_or_default();
-    if code.is_none() && buf.len() > MAX_BUFFER {
+    if code.is_none() && buf.len() > max_buffer {
         code = Some("ENOBUFS".to_string());
     }
     let signal = status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)).map(signal_name);
     let exit = status.and_then(|s| s.code());
-    let text = String::from_utf8_lossy(&buf[..buf.len().min(MAX_BUFFER)]).into_owned();
+    let text = String::from_utf8_lossy(&buf[..buf.len().min(max_buffer)]).into_owned();
     if code.is_some() || signal.is_some() || exit != Some(0) {
         return Err(RunError {
             code,

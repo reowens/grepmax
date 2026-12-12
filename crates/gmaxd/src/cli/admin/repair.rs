@@ -1,10 +1,8 @@
 //! `gmax repair` (`src/commands/repair.ts`): the schema status of the shared
 //! `chunks` table, and `--fts` and `--rebuild` through the daemon's
 //! `fts-build` and `repair-v2`. The status probe opens the store in-process
-//! as Node's `VectorDB` does. It hands off to Node, before printing, when the
-//! store lease fails on a filesystem error other than creating its readers
-//! folder, and when Lance fails to open the table: Node's text there
-//! carries its own build's source paths.
+//! as Node's `VectorDB` does; a table Lance cannot open fails with the error
+//! chain worded as LanceDB's Node binding words it.
 
 use super::globalcfg::read_global_config;
 use super::js_str;
@@ -23,23 +21,19 @@ const REBUILD_PROTOCOL: f64 = 1.0;
 const FTS_BUILD_PROTOCOL: f64 = 1.0;
 const REBUILD_COMMAND: &str = "gmax repair --rebuild";
 
-/// Why the action stopped: Node's catch, or a path left to Node.
-enum Stop {
-    Failed(String),
-    HandOff,
-}
+/// Why the action stopped: Node's catch.
+struct Stop(String);
 
 impl From<String> for Stop {
     fn from(message: String) -> Self {
-        Stop::Failed(message)
+        Stop(message)
     }
 }
 
 pub fn run(inv: &Invocation) -> i32 {
     match repair(inv) {
         Ok(()) => 0,
-        Err(Stop::HandOff) => crate::cli::hand_off(),
-        Err(Stop::Failed(message)) => {
+        Err(Stop(message)) => {
             error(&format!("Failed to repair: {message}"));
             1
         }
@@ -49,12 +43,12 @@ pub fn run(inv: &Invocation) -> i32 {
 fn repair(inv: &Invocation) -> Result<(), Stop> {
     if flag(inv, "fts") {
         if flag(inv, "rebuild") {
-            return Err(Stop::Failed("--fts cannot be combined with --rebuild".into()));
+            return Err(Stop("--fts cannot be combined with --rebuild".into()));
         }
         super::store_mutation_check()?;
         let capabilities = daemon_capabilities("--fts")?;
         if !protocol_is(capabilities.as_ref(), "ftsBuild", FTS_BUILD_PROTOCOL) {
-            return Err(Stop::Failed("running daemon does not support the FTS build; restart the gmax daemon and retry".into()));
+            return Err(Stop("running daemon does not support the FTS build; restart the gmax daemon and retry".into()));
         }
         // The daemon finishes the build even if this client stops waiting.
         let done = ipc::send(&json!({"cmd": "fts-build"}), Some(30 * 60 * 1000));
@@ -65,7 +59,7 @@ fn repair(inv: &Invocation) -> Result<(), Stop> {
         super::store_mutation_check()?;
         let capabilities = daemon_capabilities("--rebuild")?;
         if !protocol_is(capabilities.as_ref(), "exclusiveGenerationRebuild", REBUILD_PROTOCOL) {
-            return Err(Stop::Failed(
+            return Err(Stop(
                 "running daemon does not support guarded rebuild protocol v1; restart the gmax daemon and retry".into(),
             ));
         }
@@ -119,25 +113,26 @@ fn schema_vector_dim(lancedb: &Path) -> Result<Option<i32>, Stop> {
         creation_allowed(lancedb)?;
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
-    let mut lease = StoreLease::acquire_shared(Options::new(&dir).role("gmax")).map_err(|e| match e.downcast_ref::<std::io::Error>() {
-        Some(_) => Stop::HandOff,
-        None => Stop::Failed(e.to_string()),
-    })?;
+    let mut lease = StoreLease::acquire_shared(Options::new(&dir).role("gmax")).map_err(|e| Stop(e.to_string()))?;
     let result = (|| {
         if creating || !lancedb.exists() {
             creation_allowed(lancedb)?;
         }
-        std::fs::create_dir_all(lancedb).map_err(|e| Stop::Failed(super::node_fs_error(&e, "mkdir", &dir, None)))?;
+        std::fs::create_dir_all(lancedb).map_err(|e| Stop(super::node_fs_error(&e, "mkdir", &dir, None)))?;
         rt.block_on(async {
-            let db = crate::write::table::WriteTable::connect(&dir).await?;
-            let Some(table) = db.open_existing().await? else { return Ok(None) };
+            let db = lancedb::connect(&dir).execute().await?;
+            let table = match db.open_table(crate::write::table::TABLE_NAME).execute().await {
+                Ok(t) => t,
+                Err(e) if crate::write::table::is_missing_table(&e) => return Ok(None),
+                Err(e) => return Err(e),
+            };
             let schema = table.schema().await?;
-            anyhow::Ok(schema.field_with_name("vector").ok().and_then(|f| match f.data_type() {
+            Ok(schema.field_with_name("vector").ok().and_then(|f| match f.data_type() {
                 arrow_schema::DataType::FixedSizeList(_, n) => Some(*n),
                 _ => None,
             }))
         })
-        .map_err(|_| Stop::HandOff)
+        .map_err(|e| Stop(binding_error(&e)))
     })();
     let _ = lease.release();
     result
@@ -145,7 +140,24 @@ fn schema_vector_dim(lancedb: &Path) -> Result<Option<i32>, Stop> {
 
 /// `listProjects()`'s error.
 fn registry_failure(message: String) -> Stop {
-    Stop::Failed(message)
+    Stop(message)
+}
+
+/// A LanceDB error as the Node binding's `convert_error` words it: the
+/// error, then each cause appended as `Caused by: ...` with no line break
+/// before it, indented 2 more spaces a level.
+fn binding_error(e: &(dyn std::error::Error + 'static)) -> String {
+    let mut message = e.to_string();
+    let mut cause = e.source();
+    let mut indent = 2;
+    while let Some(err) = cause {
+        let pad = " ".repeat(indent);
+        let text = format!("Caused by: {err}");
+        message.push_str(&text.lines().map(|l| format!("{pad}{l}")).collect::<Vec<_>>().join("\n"));
+        cause = err.source();
+        indent += 2;
+    }
+    message
 }
 
 /// `assertMutationAllowed()` and `assertFreshDiskMutationAllowed`, as

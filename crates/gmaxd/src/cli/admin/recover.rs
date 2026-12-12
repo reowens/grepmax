@@ -1,8 +1,14 @@
-//! `src/commands/recover.ts`: `recoverStore`'s status and refusals. Status
-//! reads only the prune receipt. `--check` and `--prune` pass the marker and
-//! disk admission, then need macOS host measurements: on macOS the rest
-//! (sampling, the prune helper) goes to Node; elsewhere it refuses as Node
-//! does.
+//! `src/commands/recover.ts` and `recoverStore` (`src/lib/store/recovery.ts`).
+//! Status reads only the prune receipt. `--check` and `--prune` pass
+//! `assertRecoveryAdmission` (the marker, disk headroom, then the strict
+//! recovery budget of [`super::budget`]), which off macOS refuses as Node
+//! does, gated on the budget's platform. `--prune` then runs Node's
+//! `pruneVersions` in-process through `maint::cleanup::prune`, with the
+//! recovery admission as its deletion admission. Node prepares a pinned
+//! Python runtime first (`prepareCleanupRuntime`); there is none to prepare
+//! here, so its setup reservation is taken and released at once, and the
+//! prune's reservation stays with this process instead of a helper's. Ctrl-C
+//! ends the process; a receipt left running reads as uncertain.
 
 use super::compact::lstat_quiet;
 use super::opt;
@@ -10,6 +16,7 @@ use crate::cli::commands::flag;
 use crate::cli::out::{error, json_stringify, log, node_fs_error};
 use crate::cli::parse::Invocation;
 use crate::daemon::commands::llm::js;
+use super::budget::{Budget, HELPER_RESOURCE_RESERVE_MB};
 use crate::maint::{cleanup, host};
 use crate::walk::node_path;
 use serde_json::{Value, json};
@@ -19,12 +26,11 @@ const PRUNE_METADATA_HEADROOM_BYTES: u64 = 1024 * 1024;
 
 pub fn run(inv: &Invocation) -> i32 {
     match recover(inv) {
-        Ok(Some(report)) => {
-            let text = if flag(inv, "json") { json_stringify(&report) } else { serde_json::to_string_pretty(&report).unwrap_or_default() };
+        Ok(report) => {
+            let text = if flag(inv, "json") { json_stringify(&report) } else { super::jsobj::js_pretty(&report) };
             log(&text);
             0
         }
-        Ok(None) => crate::cli::hand_off(),
         Err(message) => {
             // The catch: the receipt beside the table as given, or "unverified".
             let state = std::fs::canonicalize(opt(inv, "table").unwrap_or(""))
@@ -117,8 +123,8 @@ fn read_prune_state(store: &str) -> Result<Option<Value>, String> {
     cleanup::read_prune_state(Path::new(&identity)).map_err(|e| format!("{e:#}"))
 }
 
-/// `recoverStore` to its host sampling. `None` hands the rest to Node.
-fn recover(inv: &Invocation) -> Result<Option<Value>, String> {
+/// `recoverStore`.
+fn recover(inv: &Invocation) -> Result<Value, String> {
     let cutoff = match opt(inv, "cutoff").filter(|c| !c.is_empty()) {
         Some(c) => Some(parse_cutoff(c)?),
         None => None,
@@ -134,7 +140,7 @@ fn recover(inv: &Invocation) -> Result<Option<Value>, String> {
     let previous = read_prune_state(&store)?;
     let (prune, check) = (flag(inv, "prune"), flag(inv, "check"));
     if !prune && !check {
-        return Ok(Some(json!({"outcome": "status", "table": table, "state": previous, "fullTableRewriting": "disabled"})));
+        return Ok(json!({"outcome": "status", "table": table, "state": previous, "fullTableRewriting": "disabled"}));
     }
     if prune {
         let version = js::number(inv.opts.get("version"));
@@ -151,19 +157,171 @@ fn recover(inv: &Invocation) -> Result<Option<Value>, String> {
             }
         }
     }
-    // `assertRecoveryAdmission`: the marker, the metadata headroom, then the
-    // budget's host snapshot, which only macOS takes.
-    let marker = node_path::join(&node_path::dirname(&store), "autostart-disabled");
+    let budget = Budget::recovery();
+    assert_recovery_admission(&store, &budget)?;
+    if !prune {
+        let (snapshot, mut reservation) = admit_prune(&store, &budget)?;
+        reservation.release()?;
+        return Ok(json!({
+            "outcome": "preflight-passed", "table": table, "state": previous, "host": snapshot,
+            "helperReserveMb": HELPER_RESOURCE_RESERVE_MB, "fullTableRewriting": "disabled",
+        }));
+    }
+    let version = js::number(inv.opts.get("version")) as u64;
+    let cutoff = cutoff.unwrap_or_default() as i64;
+    let ack = opt(inv, "acknowledgeUncertain");
+    // No runtime to prepare: the setup charge is admitted and released.
+    budget.reserve(HELPER_RESOURCE_RESERVE_MB, "prune-runtime-setup").map_err(|e| e.message)?.release()?;
+    assert_recovery_admission(&store, &budget)?;
+    let mut options = crate::lease::Options::new(&store).timeout_ms(1000);
+    options.role = Some("explicit-prune-recovery".into());
+    let mut lease = crate::lease::StoreLease::acquire_exclusive(options).map_err(|e| match e.downcast_ref::<crate::lease::TimeoutError>() {
+        Some(t) => {
+            let owners: Vec<String> =
+                t.blockers.iter().map(|o| format!("{} pid={}", o.role, crate::cli::out::js_number(o.pid))).collect();
+            let owners = if owners.is_empty() { "unverified owner".into() } else { owners.join(", ") };
+            format!("Recovery refused: store owners are live or unknown ({owners}); close them separately")
+        }
+        None => e.to_string(),
+    })?;
+    let result = (|| {
+        if let Some(c) = read_prune_state(&store)?.filter(|c| c["outcome"] == "uncertain")
+            && ack != c["attemptId"].as_str()
+        {
+            return Err(format!(
+                "Prune completion is uncertain; inspect and acknowledge attempt {} before retry",
+                crate::cli::store_access::js_string(&c["attemptId"])
+            ));
+        }
+        assert_recovery_admission(&store, &budget)?;
+        let result = prune_versions(&table, version, cutoff, &lease, ack)?;
+        let n = |k: &str| result[k].as_i64().unwrap_or(0);
+        Ok(json!({
+            "outcome": "verified", "table": table, "state": read_prune_state(&store)?, "result": result,
+            "allocatedBytesRecovered": n("allocatedBytesBefore") - n("allocatedBytesAfter"),
+            "filesystemFreeBytesChange": n("freeBytesAfter") - n("freeBytesBefore"),
+            "fullTableRewriting": "disabled",
+        }))
+    })();
+    let released = lease.release().map_err(|e| e.to_string());
+    let value = result?;
+    released?;
+    Ok(value)
+}
+
+/// `assertRecoveryAdmission`: the marker, the metadata headroom, then the
+/// budget's host snapshot, which only macOS takes.
+fn assert_recovery_admission(store: &str, budget: &Budget) -> Result<Value, String> {
+    let marker = node_path::join(&node_path::dirname(store), "autostart-disabled");
     if !lstat_quiet(&marker)?.is_some_and(|m| m.is_file()) {
         return Err("Recovery requires a persistent autostart-disabled file in the store home; close store owners separately".into());
     }
-    if !host::available_disk_bytes(Path::new(&store)).is_some_and(|free| free >= PRUNE_METADATA_HEADROOM_BYTES) {
+    if !host::available_disk_bytes(Path::new(store)).is_some_and(|free| free >= PRUNE_METADATA_HEADROOM_BYTES) {
         return Err("Prune metadata disk headroom is low or unknown".into());
     }
-    if cfg!(target_os = "macos") {
-        return Ok(None);
+    let snapshot = budget.check().map_err(|e| e.message)?.filter(|s| s.platform == "darwin");
+    let Some(snapshot) = snapshot else {
+        return Err("Production recovery admission currently requires macOS host measurements".into());
+    };
+    if !snapshot.physical_free_mb.is_some_and(|mb| mb.is_finite() && mb >= 0.0) {
+        return Err("Measured physical free memory is unavailable".into());
     }
-    Err("Production recovery admission currently requires macOS host measurements".into())
+    Ok(snapshot.to_json())
+}
+
+/// `admitPrune`: admitted, the helper's 512 MiB reserved, admitted again.
+fn admit_prune(store: &str, budget: &Budget) -> Result<(Value, super::budget::Reservation), String> {
+    assert_recovery_admission(store, budget)?;
+    let mut reservation = budget.reserve(HELPER_RESOURCE_RESERVE_MB, "prune-helper").map_err(|e| e.message)?;
+    match assert_recovery_admission(store, budget) {
+        Ok(snapshot) => Ok((snapshot, reservation)),
+        Err(e) => {
+            let _ = reservation.release();
+            Err(e)
+        }
+    }
+}
+
+/// `pruneVersions(runtime, table, version, cutoff, {lease,
+/// acknowledgeUncertain})` with no version cap: the attempt receipt, the
+/// prune under a fresh recovery admission, the result checks, then the
+/// completed or uncertain receipt.
+fn prune_versions(table: &str, version: u64, cutoff: i64, lease: &crate::lease::StoreLease, ack: Option<&str>) -> Result<Value, String> {
+    if !(1..=9_007_199_254_740_991).contains(&version) || cutoff > host::now_ms() {
+        return Err("Invalid prune version or future cutoff".into());
+    }
+    let table = std::fs::canonicalize(table).map_err(|e| node_fs_error(&e, "realpath", table, None))?;
+    if table.extension().is_none_or(|e| e != "lance") || !table.is_dir() {
+        return Err("Pruning requires a local Lance table".into());
+    }
+    let store = node_path::dirname(&table.to_string_lossy());
+    let store_dir = Path::new(&store);
+    let owner = lease.check();
+    owner.verify(store_dir).map_err(|e| e.to_string())?;
+    let previous = read_prune_state(&store)?;
+    if let Some(p) = previous.as_ref().filter(|p| p["outcome"] == "uncertain")
+        && ack != p["attemptId"].as_str()
+    {
+        return Err(format!(
+            "Previous prune completion is uncertain; explicit acknowledgement required for attempt {}",
+            crate::cli::store_access::js_string(&p["attemptId"])
+        ));
+    }
+    let budget = Budget::recovery();
+    let (_, mut admission) = admit_prune(&store, &budget)?;
+    let identity = host::realpath(store_dir).map_err(|e| e.to_string())?;
+    let mut attempt = json!({
+        "schemaVersion": 1,
+        "storeIdentity": host::identity_string(&identity),
+        "attemptId": uuid::Uuid::new_v4().to_string(),
+        "version": version,
+        "cutoffMs": cutoff,
+        "startedAt": host::now_ms(),
+        "outcome": "running",
+    });
+    let prior = previous.as_ref().and_then(|p| if p["outcome"] == "uncertain" { p.get("attemptId") } else { p.get("previousUncertainAttemptId") });
+    if let Some(prior) = prior.filter(|v| !v.is_null()) {
+        attempt["previousUncertainAttemptId"] = prior.clone();
+    }
+    let outcome = (|| {
+        cleanup::write_prune_state(&attempt).map_err(|e| (true, e.to_string()))?;
+        let admit = || {
+            assert_recovery_admission(&store, &budget)
+                .map(|_| ())
+                .map_err(|_| anyhow::anyhow!("Prune deletion admission refused; cleanup completion is uncertain"))
+        };
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| (true, e.to_string()))?;
+        let r = rt
+            .block_on(cleanup::prune(store_dir, &table, version, cutoff, None, &owner, None, &admit))
+            .map_err(|e| (true, e.to_string()))?;
+        let counts = ["fragments", "bytesRemoved", "versionsRemoved", "fileBytesBefore", "fileBytesAfter",
+            "allocatedBytesBefore", "allocatedBytesAfter", "freeBytesBefore", "freeBytesAfter"];
+        if r["engine"] != "15.0.0" || r["version"] != version || r["rewritten"] != false || !counts.iter().all(|k| r[*k].as_u64().is_some()) {
+            return Err((true, "Invalid prune-only cleanup result; cleanup completion is uncertain".into()));
+        }
+        owner.verify(store_dir).map_err(|e| (true, e.to_string()))?;
+        Ok(r)
+    })();
+    let _ = admission.release();
+    match outcome {
+        Ok(result) => {
+            attempt["outcome"] = json!("completed");
+            attempt["finishedAt"] = json!(host::now_ms());
+            attempt["result"] = result.clone();
+            cleanup::write_prune_state(&attempt).map_err(|e| e.to_string())?;
+            Ok(result)
+        }
+        Err((written, message)) => {
+            if written {
+                attempt["outcome"] = json!("uncertain");
+                attempt["finishedAt"] = json!(host::now_ms());
+                if cleanup::write_prune_state(&attempt).is_err() {
+                    return Err("Prune completion is uncertain; durable outcome could not be recorded".into());
+                }
+            }
+            Err(message)
+        }
+    }
 }
 
 #[cfg(test)]

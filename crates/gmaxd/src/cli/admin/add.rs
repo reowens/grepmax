@@ -2,10 +2,11 @@
 //! projects on `--force`, write the marker and a pending entry, then index
 //! through the daemon's `add`, or in-process when no daemon may be started
 //! or none came up (`no_daemon`). A run that indexes on the gemma2 profile
-//! or another tier or mode with no daemon, or that has models or grammars
-//! to download, goes to Node before anything is written.
+//! or another tier or mode with no daemon goes to Node before anything is
+//! written. Missing models and grammars are downloaded first
+//! (`download.rs`), as Node's `ensureSetup` and `ensureGrammars` do.
 
-use super::index_local::{Progress, Spinner, hand_off, local_sync, setup_ready, stamp};
+use super::index_local::{Progress, Spinner, hand_off, local_sync, stamp};
 use super::procs::{is_process_running, watcher_for_project};
 use super::{basename, js_str, local_store_write, opt_arg, store_mutation_check};
 use crate::cli::commands::flag;
@@ -199,7 +200,7 @@ fn add(inv: &Invocation) -> Result<i32, String> {
     }
 
     let index = inv.opts.get("index") != Some(&Value::Bool(false));
-    if (index && daemon_unavailable() && !super::no_daemon::indexes_in_process()) || (index && !setup_ready()) {
+    if index && daemon_unavailable() && !super::no_daemon::indexes_in_process() {
         return Ok(hand_off());
     }
 
@@ -231,6 +232,8 @@ fn add(inv: &Invocation) -> Result<i32, String> {
         log(&format!("Registered {name}. Run `gmax index` when ready to index."));
         return Ok(0);
     }
+    super::download::ensure_setup()?;
+    super::download::ensure_grammars()?;
 
     let spinner = Spinner::new();
     let mut progress = Progress::new(&root);

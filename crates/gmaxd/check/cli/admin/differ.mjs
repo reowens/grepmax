@@ -20,6 +20,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { cases as allCases } from "./cases.mjs";
+import { listDownloads, realDirs, startStub, template as downloadTemplate } from "./downloads.mjs";
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, all) => {
@@ -94,6 +95,7 @@ function fresh(c) {
   fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(ctx.home, ".gmax", "models"));
   fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "grammars"), path.join(ctx.home, ".gmax", "grammars"));
   if (c.cleanupRuntime) cleanupRuntime();
+  if (c.downloads) realDirs(ctx);
   c.setup?.(ctx);
 }
 
@@ -184,6 +186,15 @@ const NORMALIZE = [
   [/[\d.]+ GB available/g, "<free> available"],
   [/free=[\d.]+ GB/g, "free=<free>"],
   [/quarantine-torn-store-\d{8}-\d{6}/g, "quarantine-torn-store-<stamp>"],
+  // A store lease's reader marker is named by its random nonce.
+  [/\/readers\/[0-9a-f-]{36}\.json\.[0-9a-f-]{36}\.tmp/g, "/readers/<nonce>.json.<nonce>.tmp"],
+  // LanceDB's errors name its source files under the registry of whichever
+  // machine built it: Node's prebuilt binding or this crate.
+  [/\/[^\s'"]*\/registry\/src\/index\.crates\.io-[0-9a-f]+\//g, "<registry>/"],
+  // setup's grammar spinner draws a frame each 80 ms a download takes, and
+  // its stop erases the last one.
+  [/(\x1b\[1G\x1b\[J)?[\u25D2\u25D0\u25D3\u25D1]  Checking Tree-sitter grammars\.*/g, ""],
+  [/\x1b\[1G\x1b\[J(?=\u25C7  Grammars ready)/g, ""],
 ];
 function normalize(s) {
   return NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s);
@@ -347,17 +358,25 @@ async function runSide(which, c) {
   // A case may name its own GMAX_NODE (/bin/false: a hand-off fails).
   if (which === "rust" && !c.env?.GMAX_NODE) env.GMAX_NODE = path.join(bin, "node-logged");
   const llm = c.llm ? startLlm(c.llm, env) : null;
+  const stub = c.downloads ? startStub(OUT, downloadTemplate(OUT, GMAX, FIXTURE), c, env, path.join(OUT, `dl-${which}.log`)) : null;
   const r = c.foreground
     ? await runForeground(command, argv, c, env)
     : spawnSync(command, argv, { cwd: cwdOf(c), env, encoding: "utf8", timeout: 120_000, input: c.stdin ?? "" });
   if (llm) process.kill(llm, "SIGTERM");
+  if (stub) process.kill(stub, "SIGTERM");
   await stopDaemon(daemon);
   await stopSpawnedDaemon();
   const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];
   const files = c.noFiles || c.foreground ? {} : daemonless(c, snapshot());
+  // Node's model download loads ONNX Runtime, which keeps a device id
+  // under ~/.cache; gmaxd's download does not.
+  if (c.downloads) for (const k of Object.keys(files)) if (k.startsWith("home/.cache/")) delete files[k];
+  if (c.downloads && !c.noFiles) Object.assign(files, listDownloads(ctx));
+  // FORCE_COLOR: clack's colors are not drawn by gmaxd (ruled: no color matching).
+  const plain = (t) => (c.stripSgr ? t.replace(/\x1b\[[0-9;]*m/g, "") : t);
   return {
-    stdout: normalize((r.stdout ?? "").replaceAll(W, "<W>")),
-    stderr: normalize((r.stderr ?? "").replaceAll(W, "<W>")),
+    stdout: normalize(plain(r.stdout ?? "").replaceAll(W, "<W>")),
+    stderr: normalize(plain(r.stderr ?? "").replaceAll(W, "<W>")),
     code: r.status,
     signal: r.signal,
     files,

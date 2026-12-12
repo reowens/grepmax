@@ -1,0 +1,341 @@
+//! `gmax watch status`, `watch stop` and `watch restart`
+//! (`src/commands/watch.ts`). `status` hands off when a per-project
+//! watcher's entry holds more than its leading fields (its `indexState`),
+//! which the watcher store here does not decode; `pin` and `unpin` run in
+//! Node.
+
+use super::daemon_restart::{RestartResult, format_restart_result, restart_daemon, spawn_daemon_process, systemd_service_unit};
+use super::index_local::hand_off;
+use super::js_str;
+use super::procs::{is_process_running, kill_process, list_watchers, unregister_watcher, watcher_for_project};
+use crate::cli::commands::{flag, iso, date_parse};
+use crate::cli::footer::{format_index_state_footer, format_watch_queue, truthy};
+use crate::cli::ipc;
+use crate::cli::out::{error, js_number, json_stringify, log, warn};
+use crate::cli::parse::Invocation;
+use crate::cli::store_access::{daemon_bypassed, js_string, store_write_denied_notice};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+pub fn run(inv: &Invocation) -> i32 {
+    match inv.path.get(1).copied() {
+        Some("status") => status(),
+        Some("stop") => stop(flag(inv, "all")),
+        Some("restart") => restart(flag(inv, "json")),
+        _ => hand_off(),
+    }
+}
+
+fn ok(v: &Value) -> bool {
+    v.get("ok") == Some(&Value::Bool(true))
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
+}
+
+/// `${v ?? fallback}`.
+fn or(v: Option<&Value>, fallback: &str) -> String {
+    match v {
+        None | Some(Value::Null) => fallback.into(),
+        Some(v) => js_string(v),
+    }
+}
+
+/// `new Date(v).toISOString()` for a number or a date string.
+fn iso_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => iso(date_parse(s)),
+        other => iso(other.as_f64().unwrap_or(f64::NAN)),
+    }
+}
+
+/// `formatWatcherRecovery(state)` (`index-state-footer.ts`).
+pub fn format_watcher_recovery(state: Option<&Value>) -> Option<String> {
+    let s = state.filter(|v| truthy(Some(v)))?;
+    let scan = s.get("lastScan").filter(|v| !v.is_null());
+    let exclusions = match s.get("exclusions").filter(|v| truthy(Some(v))) {
+        Some(e) => format!(
+            "{}:{}+{}:{}",
+            if truthy(e.get("attached")) { "attached" } else { "detached" },
+            js_str(e.get("literalCount")),
+            js_str(e.get("filterCount")),
+            js_str(e.get("fingerprint"))
+        ),
+        None => "unknown".into(),
+    };
+    Some(format!(
+        "gaps={} covered={} outstanding={} terminalErrors={} reconciliationNeeded={} scan={}/{} exclusions={exclusions}",
+        js_str(s.get("gapCount")),
+        js_str(s.get("coveredGapCount")),
+        js_str(s.get("outstandingGapCount")),
+        js_str(s.get("terminalErrorCount")),
+        js_str(s.get("reconciliationNeeded")),
+        or(scan.and_then(|l| l.get("id")), "none"),
+        or(scan.and_then(|l| l.get("outcome")), "none"),
+    ))
+}
+
+/// The daemon block of `watch status` for an `ok` status answer.
+fn daemon_lines(resp: &Value) -> Vec<String> {
+    let mut lines = vec![];
+    let uptime = (resp.get("uptime").and_then(Value::as_f64).unwrap_or(f64::NAN) / 60.0).floor();
+    lines.push(format!("Daemon (PID: {}, uptime: {}m):", js_str(resp.get("pid")), js_number(uptime)));
+    if let Some(mlx) = resp.get("mlx").filter(|v| truthy(Some(v))) {
+        let pid = if truthy(mlx.get("pid")) { format!(", PID {}", js_str(mlx.get("pid"))) } else { String::new() };
+        let err = if truthy(mlx.get("error")) { format!(" — {}", js_str(mlx.get("error"))) } else { String::new() };
+        lines.push(format!("  MLX: {} ({}{pid}){err}", js_str(mlx.get("state")), js_str(mlx.get("model"))));
+    }
+    let projects = resp.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
+    for p in &projects {
+        lines.push(format!("  - {} [{}]", js_str(p.get("root")), js_str(p.get("status"))));
+        let state = p.get("indexState");
+        if let Some(health) = format_index_state_footer(state, true) {
+            lines.push(format!("    {health}"));
+        }
+        let state = state.filter(|v| truthy(Some(v)));
+        if let Some(queue) = state.and_then(|s| s.get("queue")).filter(|q| truthy(Some(q))) {
+            lines.push(format!("    queue: {}", format_watch_queue(queue)));
+        }
+        if let Some(s) = state {
+            let reconciled = s.get("lastReconciledAt").filter(|v| truthy(Some(v))).map_or_else(|| "unknown".into(), iso_of);
+            let reason = if truthy(s.get("watcherReason")) { format!(" reason=\"{}\"", js_str(s.get("watcherReason"))) } else { String::new() };
+            lines.push(format!(
+                "    watcher={} overflows={} lastReconciled={reconciled} catchupMs={}{reason}",
+                or(s.get("watcherMode"), "unknown"),
+                or(s.get("overflowCount"), "0"),
+                or(s.get("catchupMs"), "unknown"),
+            ));
+        }
+        if let Some(recovery) = format_watcher_recovery(state.and_then(|s| s.get("watcherRecovery"))) {
+            lines.push(format!("    recovery: {recovery}"));
+        }
+    }
+    if projects.is_empty() {
+        lines.push("  (no projects)".into());
+    }
+    lines
+}
+
+/// `watch status`.
+fn status() -> i32 {
+    let resp = ipc::send(&json!({"cmd": "status"}), None);
+    let daemon_pid = if ok(&resp) { resp.get("pid").and_then(Value::as_f64) } else { None };
+    let watchers: Vec<_> = list_watchers().into_iter().filter(|w| !ok(&resp) || w.pid() != daemon_pid).collect();
+    // A per-project watcher's `indexState` is not decoded here, and Node
+    // prints its recovery from it.
+    if watchers.iter().any(|w| !w.complete) {
+        return hand_off();
+    }
+    let mut lines = if ok(&resp) { daemon_lines(&resp) } else { vec![] };
+    if !watchers.is_empty() {
+        lines.push("Per-project watchers:".into());
+        for w in &watchers {
+            let field = |k: &str| w.fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+            let num = |k: &str| match field(k) {
+                Some(crate::meta::codec::JsValue::Number(n)) => *n,
+                _ => f64::NAN,
+            };
+            let root = match field("projectRoot") {
+                Some(crate::meta::codec::JsValue::Str(s)) => s.clone(),
+                _ => "undefined".into(),
+            };
+            let age = ((now_ms() - num("startTime")) / 60000.0).floor();
+            lines.push(format!("  - PID: {} | Root: {root} | Running: {}m", js_number(num("pid")), js_number(age)));
+        }
+    }
+    if !ok(&resp) && watchers.is_empty() {
+        lines.push("No running watchers.".into());
+    }
+    for line in lines {
+        log(&line);
+    }
+    0
+}
+
+/// `ps -o command= -p <ppid>`, trimmed, or `?`.
+fn parent_cmd() -> String {
+    // SAFETY: getppid has no preconditions.
+    let ppid = unsafe { libc::getppid() };
+    match std::process::Command::new("ps").args(["-o", "command=", "-p", &ppid.to_string()]).stderr(std::process::Stdio::null()).output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        _ => "?".into(),
+    }
+}
+
+/// The `shutdown` command `watch stop` and `watch restart` send.
+fn shutdown_command(reason: &str) -> Value {
+    // SAFETY: getppid has no preconditions.
+    let ppid = unsafe { libc::getppid() };
+    json!({
+        "cmd": "shutdown",
+        "reason": reason,
+        "from_pid": std::process::id(),
+        "from_ppid": ppid,
+        "from_argv": std::env::args().take(4).collect::<Vec<_>>(),
+        "from_parent_cmd": parent_cmd(),
+    })
+}
+
+/// `watch stop [--all]`.
+fn stop(all: bool) -> i32 {
+    let mut stopped_daemon = false;
+    let mut daemon_pid = None;
+    if ipc::is_running(None) {
+        daemon_pid = ipc::read_pid().map(|p| p as f64);
+        ipc::send(&shutdown_command("gmax-watch-stop"), None);
+        if let Some(pid) = daemon_pid {
+            for _ in 0..100 {
+                if !is_process_running(pid) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        log("Daemon stopped.");
+        stopped_daemon = true;
+    }
+    if all {
+        let mut seen = vec![];
+        for w in list_watchers() {
+            let Some(pid) = w.pid() else { continue };
+            if daemon_pid == Some(pid) || seen.contains(&pid) {
+                continue;
+            }
+            seen.push(pid);
+            let killed = kill_process(pid);
+            unregister_watcher(pid);
+            if !killed {
+                warn(&format!("Warning: PID {} did not exit after SIGKILL", js_number(pid)));
+            }
+        }
+        if !seen.is_empty() {
+            log(&format!("Stopped {} per-project watcher(s).", seen.len()));
+        } else if !stopped_daemon {
+            log("No running watchers.");
+        }
+        return 0;
+    }
+    let root = crate::cli::project::find_project_root(".");
+    let Some(watcher) = watcher_for_project(&root) else {
+        if !stopped_daemon {
+            log("No watcher running for this project.");
+        }
+        return 0;
+    };
+    let killed = kill_process(watcher.pid);
+    unregister_watcher(watcher.pid);
+    if killed {
+        log(&format!("Stopped watcher (PID: {})", js_number(watcher.pid)));
+    } else {
+        warn(&format!("Warning: watcher PID {} did not exit", js_number(watcher.pid)));
+    }
+    0
+}
+
+fn num_or_null(v: Option<f64>) -> Value {
+    v.map_or(Value::Null, |n| json!(n))
+}
+
+/// `JSON.stringify(result)` of a `RestartResult`.
+fn restart_json(r: &RestartResult) -> String {
+    let mut v = json!({
+        "ok": r.ok,
+        "previousPid": num_or_null(r.previous_pid),
+        "stoppedVia": if r.stopped_via_ipc { json!("ipc") } else { Value::Null },
+        "pid": num_or_null(r.pid),
+        "version": r.version.as_deref().map_or(Value::Null, |s| json!(s)),
+        "workers": num_or_null(r.workers),
+        "workerThreads": num_or_null(r.worker_threads),
+        "adopted": r.adopted,
+        "readyMs": num_or_null(r.ready_ms.map(|ms| ms as f64)),
+    });
+    if let Some(e) = &r.error {
+        v["error"] = json!(e);
+    }
+    json_stringify(&v)
+}
+
+/// `watch restart [--json]`.
+fn restart(as_json: bool) -> i32 {
+    let emit = |r: &RestartResult| {
+        if as_json {
+            log(&restart_json(r));
+        } else if r.ok {
+            log(&format_restart_result(r));
+        } else {
+            error(&format_restart_result(r));
+        }
+    };
+    let refuse = |message: String| {
+        emit(&RestartResult { error: Some(message), ..Default::default() });
+        2
+    };
+    if ipc::gemma2_profile() {
+        return refuse("Gemma profiles run in-process; daemon restart is disabled".into());
+    }
+    if daemon_bypassed() {
+        return refuse("GMAX_NO_DAEMON=1 is set, so gmax started no daemon or watcher; unset GMAX_NO_DAEMON to restart the daemon".into());
+    }
+    if let Some(denied) = ipc::daemon_start_denied_reason() {
+        return refuse(format!("{denied}; preserving containment"));
+    }
+    if std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1") {
+        return refuse("this project's index lives on an external drive and never runs a daemon".into());
+    }
+    if let Some(denied) = store_write_denied_notice() {
+        return refuse(denied);
+    }
+    if let Some(unit) = ipc::read_pid().and_then(|pid| systemd_service_unit(&pid.to_string())) {
+        return refuse(format!("the daemon runs as {}, which holds its limits; restart it with: {}", unit.name, unit.restart));
+    }
+    let result = restart_daemon(&shutdown_command("gmax-watch-restart"), || spawn_daemon_process(false).ok().map(|s| s.pid));
+    emit(&result);
+    if result.ok { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_and_status_lines_match_node() {
+        assert_eq!(format_watcher_recovery(None), None);
+        let full = json!({"gapCount": 2, "coveredGapCount": 1, "outstandingGapCount": 1, "terminalErrorCount": 0, "reconciliationNeeded": true,
+            "lastScan": {"id": "s1", "outcome": "complete"}, "exclusions": {"attached": true, "literalCount": 3, "filterCount": 4, "fingerprint": "ab"}});
+        assert_eq!(format_watcher_recovery(Some(&full)).unwrap(), "gaps=2 covered=1 outstanding=1 terminalErrors=0 reconciliationNeeded=true scan=s1/complete exclusions=attached:3+4:ab");
+        let bare = json!({"gapCount": 0});
+        assert_eq!(
+            format_watcher_recovery(Some(&bare)).unwrap(),
+            "gaps=0 covered=undefined outstanding=undefined terminalErrors=undefined reconciliationNeeded=undefined scan=none/none exclusions=unknown"
+        );
+        let resp = json!({"ok": true, "pid": 41, "uptime": 125.5, "mlx": {"state": "running", "model": "m", "pid": 9, "error": "e"}, "projects": [
+            {"root": "/r", "status": "watching", "indexState": {"watcherMode": "native", "lastReconciledAt": 0, "catchupMs": 12, "watcherReason": "x",
+                "queue": {"live": 1, "catchup": 0, "cleanup": 0, "activeFiles": 1, "oldestLiveEditAgeMs": 1500}, "watcherRecovery": bare}},
+            {"root": "/s", "status": "pending"}]});
+        assert_eq!(daemon_lines(&resp), [
+            "Daemon (PID: 41, uptime: 2m):",
+            "  MLX: running (m, PID 9) — e",
+            "  - /r [watching]",
+            "    queue: live=1 catchup=0 cleanup=0 active=1 oldestLiveEdit=2s",
+            "    watcher=native overflows=0 lastReconciled=unknown catchupMs=12 reason=\"x\"",
+            "    recovery: gaps=0 covered=undefined outstanding=undefined terminalErrors=undefined reconciliationNeeded=undefined scan=none/none exclusions=unknown",
+            "  - /s [pending]",
+        ]);
+        assert_eq!(daemon_lines(&json!({"ok": true, "pid": 3, "projects": []})), ["Daemon (PID: 3, uptime: NaNm):", "  (no projects)"]);
+    }
+
+    #[test]
+    fn restart_json_matches_node() {
+        let refused = RestartResult { error: Some("x".into()), ..Default::default() };
+        assert_eq!(
+            restart_json(&refused),
+            r#"{"ok":false,"previousPid":null,"stoppedVia":null,"pid":null,"version":null,"workers":null,"workerThreads":null,"adopted":false,"readyMs":null,"error":"x"}"#
+        );
+        let done = RestartResult { ok: true, previous_pid: Some(12.0), stopped_via_ipc: true, pid: Some(34.0), version: Some("1.2.3".into()), workers: Some(1.0), worker_threads: Some(2.0), ready_ms: Some(250), ..Default::default() };
+        assert_eq!(
+            restart_json(&done),
+            r#"{"ok":true,"previousPid":12,"stoppedVia":"ipc","pid":34,"version":"1.2.3","workers":1,"workerThreads":2,"adopted":false,"readyMs":250}"#
+        );
+    }
+}

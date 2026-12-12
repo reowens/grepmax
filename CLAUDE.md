@@ -485,7 +485,8 @@ autostart markers that would prevent it also refuse store writes. Hold the stop 
 
 **Stopping:** a watcher's stop flag ends its subscribe mid-crawl (`walk/watch/native.rs`), so
 SIGTERM during a large subscribe exits promptly; a running refresh batch is waited for during the
-shutdown drain (at most 30 s), never killed.
+shutdown drain (at most 30 s), never killed. After a clean shutdown on SIGTERM or SIGINT, `gmaxd serve`
+ends by that signal (its default action), as Node's daemon does; systemd counts both as a clean stop.
 
 **The client** (`crates/gmaxd/src/cli/`): the same binary called as `gmax` (or `gmaxd gmax ...`)
 is the CLI. It parses with commander's rules from Node's command table (`src/cli/table.json`,
@@ -496,16 +497,24 @@ command, option or help text changes) and prints Node's help and errors.
 - **Which side runs a command:** a name listed in its group's `COMMANDS` (`cli/commands/`,
   `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
   (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
-- **Hand-offs:** a ported command whose path has no Rust equivalent yet (Node's first-run setup
-  and indexing, the compaction rewrite, `gmax investigate` on an embedding setup other than the
-  CPU tier) calls `cli::hand_off()`
+- **Hand-offs:** a ported command whose path has no Rust equivalent yet (the compaction
+  rewrite, `gmax investigate` on an embedding setup other than the CPU tier) calls
+  `cli::hand_off()`
   before printing anything, which runs Node with the command line as typed
   (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
+- **First-run downloads** (`cli/admin/download.rs`): `setup`, `add`, `index` and `skeleton`
+  download missing models, ColBERT's `skiplist.json` and grammars as Node's `ensureSetup` and
+  `ensureGrammars` do (the Swift grammar from the package's `grammars/`). `GMAX_DOWNLOAD_ORIGIN`
+  sends the requests to `<origin>/<host>/<path>` (`check/cli/download-stub.mjs`; Node's side
+  through `download-preload.mjs`); messages keep the https URLs. `setup` on a terminal reads
+  keys in raw mode and draws no colors or spinner frames, and ignores `FORCE_COLOR`.
 - **Searching with no daemon:** `search`, `context` and `skeleton` topics and MCP
   `build_context` and `diff_changes` embed the query in-process through `cli/embed_local.rs`
   (the CPU tier `crate::embed` runs, ONNX Runtime from the installed package's
   `onnxruntime-node`), printing Node's `[pool]` lines; another tier, `embedMode`, or missing
-  models hand off.
+  models hand off. `search --sync`, `--dry-run` and a first search of a project with no rows,
+  and `skeleton --sync` with no daemon, index in-process first (`index_local::local_sync`);
+  `search` stops that sync after 60 s when stdout is not a terminal, as Node's does.
 - **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
 - **Name filters** (`search --name`, MCP `name_pattern`) read the pattern as Node's
   `new RegExp(source, "i")` does (`cli/js_regex.rs`: no `u` flag, so Annex B grammar, UTF-16 code
@@ -514,6 +523,10 @@ command, option or help text changes) and prints Node's help and errors.
 - **`gmax serve`** stops after 30 idle minutes unless `--no-idle-timeout`
   (`GMAX_SERVE_IDLE_TIMEOUT_MS` sets it for tests); its `--background` child gets
   `GMAX_SERVE_CHILD=1` and never backgrounds again, however `-b` was written (`-bp 5000`).
+  `search` asks a server registered for its project over HTTP (`read/search_server.rs`). A
+  `servers.json` Node throws on (not an array, an entry that is not an object) gets 1 line and
+  exit 1 from `serve`, `serve status`, `serve stop` and `search`, the file left alone, and a pid
+  that is not a whole number from 1 up is pruned, never signalled.
 - **Switching a host to the Rust client:** link `gmax` on PATH to the binary (it is the CLI when
   called as `gmax`); the Claude Code plugin's MCP entry runs `gmax mcp` from PATH, so it follows.
   The plugin's hooks run `node hooks/<name>.js` from its `hooks.json`; pointing each at
@@ -534,6 +547,11 @@ command, option or help text changes) and prints Node's help and errors.
   description or schema changes.
 - **Long store work stops on Ctrl-C as Node's does:** `gmax fts-refresh` leaves its attempt
   uncertain and fails `Cleanup cancelled` (`maint::fts::Request::interruptible`).
+- **`gmax recover --prune`** prunes in-process through `maint::cleanup::prune`, with no Python
+  helper and so no runtime to prepare; its recovery budget (`cli/admin/budget.rs`, Node's
+  strict `ResourceBudget` and host sampler) is checked against Node's answers in
+  `cli/admin/budget/golden.json` (`check/cli/admin/budget-golden.mts`). It has run only on
+  Linux, where it refuses as Node does before sampling.
 
 Each group has a harness that runs every case through Node (`npm run build` first) and through
 the Rust binary on a scratch home and compares them byte for byte:
@@ -545,7 +563,7 @@ the Rust binary on a scratch home and compares them byte for byte:
 | `check/cli/read/read.mjs --rust <gmaxd> --out <dir> [--commands a,b] [--live <project root>]` | read commands in the phases down, up and bypass; `--live` adds read-only cases against the live daemon |
 | `check/cli/admin/differ.mjs --rust <gmaxd> --out <dir>` | admin commands: output and every file left in the tree; keep `<dir>` short, as the daemon's socket path has a length limit |
 | `check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir>` | fixed JSON-RPC sessions, every stdout line, and in the `[fake]` sessions each step's query log lines and fake-daemon commands; its `--live` mode takes a watch lease under the real home |
-| `check/cli/serve/serve.mjs --rust <gmaxd> --out <dir>` | `gmax serve`, `serve status` and `serve stop` in the phases cli, down, fake and real: output, exit, every raw HTTP response (only `Date` masked), servers.json, the background log, a shutdown-time bucket and the fake daemon's lines; `<dir>` under /tmp and at most 40 characters |
+| `check/cli/serve/serve.mjs --rust <gmaxd> --out <dir>` | `gmax serve`, `serve status` and `serve stop` in the phases cli, down, fake and real: output, exit, every raw HTTP response (only `Date` masked), servers.json, the background log, a shutdown-time bucket and the fake daemon's lines; `search` against a stub server it registers; cases marked `intended` differ from Node on purpose and check Rust's side alone; `<dir>` under /tmp and at most 40 characters |
 
 `check/watch/watchers.mjs --rust-test <gmaxd test binary> --out <dir>` writes the watcher store
 with each side and reads it with the other, legacy keys included. `serve.mjs`'s background cases
@@ -553,9 +571,10 @@ recreate an endless respawn against a build from before the `GMAX_SERVE_CHILD` m
 only against a binary and `dist` built from the same tree.
 
 All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
-from run to run (pids, timings, timestamps, disk-free figures), plus, in `replay.mjs`, the
-registry path of the lance-io source file that LanceDB's IO errors name, which differs between
-Node's prebuilt binding and this crate; and `replay.mjs` compares the answers to one chunk's messages as a set, since
+from run to run (pids, timings, timestamps, disk-free figures, `admin/differ.mjs`'s store
+lease reader nonces), plus, in `replay.mjs` and `admin/differ.mjs`, the cargo registry path of
+the Lance source files that LanceDB's errors name, which differs between Node's prebuilt
+binding and this crate; and `replay.mjs` compares the answers to one chunk's messages as a set, since
 JSON-RPC clients match answers by id and Node's order comes from its event loop; a difference left in a run is a finding, never a mask to
 add without reading it.
 

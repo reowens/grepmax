@@ -1,10 +1,12 @@
 //! `src/commands/skeleton.ts`: a file's signatures without bodies, found by
 //! path, by symbol or by a search query. Query mode with no daemon searches
-//! in this process (`cli::embed_local`). Hand-offs to Node, decided before
-//! anything is printed: `--sync`; a first run that `ensureSetup` would
-//! download for; and query mode with no daemon where `embed_local` cannot
-//! embed as Node's worker would (another model tier or mode, no ONNX
-//! Runtime). A store with no table gets one, as Node's first lookup makes it.
+//! in this process (`cli::embed_local`), and `--sync` with no daemon syncs
+//! in this process too (`index_local::local_sync`). Hand-offs to Node,
+//! decided before anything else is printed: a sync or query mode with no
+//! daemon where `embed_local` cannot embed as Node's worker would (another
+//! model tier or mode, the gemma2 profile for a sync, no ONNX Runtime). A first run downloads the models first (`ensureSetup`,
+//! `cli::admin::download`). A store with no table gets one, as Node's first
+//! lookup makes it.
 
 use crate::cli::hand_off;
 use super::common::*;
@@ -220,6 +222,23 @@ struct Lookup {
     skeleton: Option<String>,
 }
 
+/// `vectorDb.ensureTable()`, which Node's in-process lookup runs first: a
+/// store with no table gets one.
+fn ensure_table(root: &str) -> Result<(), Failure> {
+    let dir = ensure_project_paths(root).lancedb_dir;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(anyhow::Error::from)?;
+    rt.block_on(async {
+        if crate::cli::admin::review::has_table(&dir).await? {
+            return Ok(());
+        }
+        if crate::meta::store_mutation_denied_reason().is_some() {
+            anyhow::bail!("gmax store is quarantined and has no existing table");
+        }
+        crate::write::table::WriteTable::connect(&dir).await?.ensure_table().await.map(drop)
+    })?;
+    Ok(())
+}
+
 /// `lookupSkeleton(projectRoot, lancedbDir, {path, symbol})`: `rows.skeleton`.
 fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Result<Lookup, Failure> {
     let mut payload = Map::new();
@@ -242,7 +261,10 @@ fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Resu
         "skeleton",
         StoreRead {
             daemon: &mut || ipc::send(&cmd, Some(30_000)),
-            in_process: &mut || verb_in_process(root, "rows.skeleton", &payload).and_then(lookup_of),
+            in_process: &mut || {
+                ensure_table(root)?;
+                verb_in_process(root, "rows.skeleton", &payload).and_then(lookup_of)
+            },
             render: &mut |resp| lookup_of(resp),
             fallback_on_oversize: false,
             extra_fallback: None,
@@ -280,9 +302,81 @@ fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>
     Ok(if needs_node { None } else { Some(data) })
 }
 
+/// `syncIndex`: the daemon's `ensure-project` with its progress, or with no
+/// daemon `initialSync` in this process (`index_local::local_sync`) and the
+/// registry stamp under the project's name, else its basename. `false` when
+/// that sync is one gmaxd cannot embed for, which goes to Node before
+/// anything is printed.
+fn sync_index(root: &str) -> Result<bool, Failure> {
+    use crate::cli::admin::index_local::{Progress, Spinner, local_sync, stamp};
+    use std::sync::{Arc, Mutex};
+    let spinner = Spinner::new();
+    let progress = Arc::new(Mutex::new(Progress::new(root)));
+    let cmd = json!({"cmd": "ensure-project", "root": root});
+    let mut needs_node = false;
+    with_store_read(
+        "skeleton sync",
+        StoreRead {
+            daemon: &mut || {
+                let streamed = ipc::send_streaming(
+                    &cmd,
+                    |msg| {
+                        if let Ok(mut p) = progress.lock() {
+                            p.message(msg);
+                        }
+                    },
+                    None,
+                );
+                match streamed {
+                    Ok(Value::Object(mut done)) => {
+                        let ok = done.get("ok") != Some(&Value::Bool(false));
+                        done.insert("ok".into(), json!(ok));
+                        Value::Object(done)
+                    }
+                    Ok(_) => json!({"ok": true}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                }
+            },
+            render: &mut |_| {
+                spinner.succeed("Sync complete");
+                Ok(())
+            },
+            in_process: &mut || {
+                let config = crate::generation::config::read_global_config(&crate::cli::home::global_root());
+                if ipc::gemma2_profile() || !embed_local::can_embed(&config) {
+                    needs_node = true;
+                    return Ok(());
+                }
+                let synced = local_sync(root, false, false, None, progress.clone()).map_err(|e| Failure::Error(e.to_string()))?;
+                let r = &synced.result;
+                if r.degraded {
+                    spinner.warn(&format!("Sync incomplete: {} scan error(s), {} file failure(s)", r.scan_errors, r.failed_files));
+                    return Ok(());
+                }
+                let home = crate::cli::home::global_root();
+                let existing = crate::generation::registry::get_project_raw(&home, root).map_err(|e| Failure::Error(e.to_string()))?;
+                let name = existing
+                    .as_ref()
+                    .and_then(|e| e.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| crate::walk::node_path::basename(root).to_string());
+                stamp(root, &name, &synced, crate::generation::CHUNKER_VERSION as f64).map_err(|e| Failure::Error(e.to_string()))?;
+                spinner.succeed("Sync complete");
+                Ok(())
+            },
+            fallback_on_oversize: false,
+            extra_fallback: None,
+            daemon_error_message: None,
+            skip_daemon: false,
+        },
+    )?;
+    Ok(!needs_node)
+}
+
 pub fn run(inv: &Invocation) -> i32 {
-    if flag(inv, "sync") || !embed_local::setup_ready() {
-        return hand_off();
+    if let Err(message) = crate::cli::admin::download::ensure_setup() {
+        return report_failure("Error:", &Failure::Error(message));
     }
     match skeleton(inv) {
         Ok(code) => code,
@@ -298,6 +392,9 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
     let project_root = find_project_root(&here);
     ensure_project_paths(&project_root);
     let root = project_root.as_str();
+    if flag(inv, "sync") && !sync_index(root)? {
+        return Ok(hand_off());
+    }
 
     let resolved = target_path(root, &target)?;
     if Path::new(&resolved).is_dir() {

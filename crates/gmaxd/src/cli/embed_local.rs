@@ -56,9 +56,13 @@ fn embed_mode(config: &Map<String, Value>) -> String {
 /// place, ONNX Runtime is found, the mode is `cpu` and the configured
 /// generation is the one `crate::embed` runs (`embeddingEnv` in `pool.ts`).
 pub fn can_embed(config: &Map<String, Value>) -> bool {
+    setup_ready() && could_embed(config)
+}
+
+/// [`can_embed`] once first-run setup has downloaded the models.
+pub fn could_embed(config: &Map<String, Value>) -> bool {
     let configured = crate::generation::resolve_generation(config).ok().map(|g| g.fingerprint);
-    setup_ready()
-        && Path::new(&onnx_runtime_library()).is_file()
+    Path::new(&onnx_runtime_library()).is_file()
         && embed_mode(config) == "cpu"
         && configured == Some(crate::generation::embedder_generation().fingerprint)
 }
@@ -111,10 +115,26 @@ fn encoder() -> anyhow::Result<Loaded> {
     }
     let started = Instant::now();
     let threads = crate::daemon::commands::projects::host::pool_onnx_threads(&global_root());
-    let embedder = crate::embed::Embedder::with_threads(&models_home().join("models"), Path::new(&onnx_runtime_library()), threads)?;
-    let e = Arc::new(Encoder::on(Arc::new(embedder)));
+    let e = Arc::new(Encoder::on(shared_embedder(threads)?));
     *slot = Some(e.clone());
     Ok(Loaded { encoder: e, waited, load_ms: started.elapsed().as_millis() })
+}
+
+/// The first embedder this process loaded, whose ONNX Runtime environment
+/// every later one shares: ONNX Runtime allows 1 per process.
+static FIRST_EMBEDDER: Mutex<Option<Arc<crate::embed::Embedder>>> = Mutex::new(None);
+
+/// Models at `threads` intra-op threads in this process's one environment,
+/// so an in-process sync and the search after it can both embed.
+pub fn shared_embedder(threads: usize) -> anyhow::Result<Arc<crate::embed::Embedder>> {
+    let models = models_home().join("models");
+    let mut first = FIRST_EMBEDDER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = first.as_ref() {
+        return Ok(Arc::new(e.sibling(&models, threads)?));
+    }
+    let e = Arc::new(crate::embed::Embedder::with_threads(&models, Path::new(&onnx_runtime_library()), threads)?);
+    *first = Some(e.clone());
+    Ok(e)
 }
 
 /// `Searcher.search`'s options as the CLI and MCP pass them: `projectRoot`

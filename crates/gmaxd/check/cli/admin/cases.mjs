@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { seedGrammars, seedModels } from "./downloads.mjs";
 
 const write = (file, body) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -472,6 +473,34 @@ function watchCases(ctx) {
   // A live PID in daemon.pid with no socket: this harness's own process.
   const busy = () => write(path.join(ctx.data, "daemon.pid"), String(process.pid));
   const unit = () => write(path.join(ctx.home, ".config", "systemd", "user", "gmax.service"), "[Service]\nExecStart=gmax watch --daemon\n");
+  // A scripted daemon that answers 1 `status` with `answer`, then exits.
+  const statusDaemon = (answer) => () => {
+    const sock = path.join(ctx.data, "daemon.sock");
+    const script = `require("node:net").createServer((c) => {
+  c.on("error", () => {});
+  c.once("data", () => c.end(${JSON.stringify(JSON.stringify(answer))} + "\\n", () => process.exit(0)));
+}).listen(${JSON.stringify(sock)});
+setTimeout(() => process.exit(0), 9000);`;
+    spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" }).unref();
+    for (let i = 0; i < 100 && !fs.existsSync(sock); i++) spawnSync("sleep", ["0.1"]);
+  };
+  const recovery = { gapCount: 2, coveredGapCount: 1, outstandingGapCount: 1, terminalErrorCount: 0, reconciliationNeeded: true, lastScan: { id: "s1", outcome: "complete" }, exclusions: { attached: false, literalCount: 3, filterCount: 4, fingerprint: "ab" } };
+  const richStatus = {
+    ok: true, pid: 4242, mlx: { state: "running", model: "m", pid: 9, error: "e" },
+    projects: [
+      { root: "/r/a", status: "watching", indexState: { failedFiles: 2, degraded: true, watcherMode: "degraded", watcherReason: "too many files", lastReconciledAt: 1796887186784, catchupMs: 12, overflowCount: 3,
+        queue: { live: 1, catchup: 2, cleanup: 0, activeFiles: 1, oldestLiveEditAgeMs: 1500 }, watcherRecovery: recovery } },
+      { root: "/r/b", status: "watching", indexState: { watcherMode: "polling", catchupRunning: true, lastReconciledAt: "2026-12-01T10:00:00.000Z", queue: { live: 0, catchup: 0, cleanup: 0, activeFiles: 0, oldestLiveEditAgeMs: null }, watcherRecovery: { gapCount: 0 } } },
+      { root: "/r/c", status: "pending" },
+    ],
+  };
+  // `gmax watch --daemon -b` through the key, then its socket.
+  const detachedDaemon = () => {
+    const entry = path.resolve(path.dirname(ctx.ORT_LIB), "../../../../../../dist/bin.js");
+    const env = { PATH: "/usr/bin:/bin", HOME: ctx.home, GMAX_HOME: ctx.data, GMAX_NODE_ENTRY: entry, GMAX_EMBED_MODE: "cpu", GMAX_WORKER_THREADS: "1" };
+    spawnSync(ctx.RUST, ["gmax", "watch", "--daemon", "-b"], { env, stdio: "ignore" });
+    for (let i = 0; i < 300 && !fs.existsSync(path.join(ctx.data, "daemon.sock")); i++) spawnSync("sleep", ["0.1"]);
+  };
   const unitStarts = stubbed(ctx, {
     systemctl: { "--user --no-ask-password start --job-mode=fail gmax.service": [""], "--user show --property=MainPID --value gmax.service": ["4242\n"] },
   });
@@ -506,7 +535,26 @@ function watchCases(ctx) {
     { name: "watch daemon bg, unit read-only", argv: ["watch", "--daemon", "-b", "--read-only"], setup: unit, unsetGmaxHome: true },
     // gmaxd has no read-only start, so Node's read-only daemon still runs.
     { name: "watch daemon bg, read-only no key", argv: ["watch", "--daemon", "-b", "--read-only"], handoffs: ["watch --daemon --read-only"], daemonFiles: true },
-    { name: "watch status, no daemon", argv: ["watch", "status"], handoffs: ["watch status"] },
+    { name: "watch status, no daemon", argv: ["watch", "status"] },
+    { name: "watch status, daemon up", argv: ["watch", "status"], daemon: true },
+    { name: "watch status, scripted projects", argv: ["watch", "status"], setup: statusDaemon(richStatus) },
+    { name: "watch status, scripted empty", argv: ["watch", "status"], setup: statusDaemon({ ok: true, pid: 7, projects: [] }) },
+    { name: "watch stop, no daemon", argv: ["watch", "stop"] },
+    { name: "watch stop all, no daemon", argv: ["watch", "stop", "--all"] },
+    { name: "watch stop, daemon up", argv: ["watch", "stop"], daemon: true },
+    { name: "watch stop all, daemon up", argv: ["watch", "stop", "--all"], daemon: true },
+    { name: "watch restart, bypassed", argv: ["watch", "restart"], env: { GMAX_NO_DAEMON: "1" } },
+    { name: "watch restart json, bypassed", argv: ["watch", "restart", "--json"], env: { GMAX_NO_DAEMON: "1" } },
+    { name: "watch restart, quarantined", argv: ["watch", "restart"], env: { GMAX_NO_AUTOSTART: "1" } },
+    { name: "watch restart, secondary", argv: ["watch", "restart"], env: { GMAX_SECONDARY_STORE: "1" } },
+    { name: "watch restart, read-only home", argv: ["watch", "restart", "--json"], setup: () => fs.chmodSync(ctx.data, 0o555) },
+    // Both sides start gmaxd through the key, so what differs is only when
+    // each snapshot catches the new daemon.
+    { name: "watch restart, no daemon", argv: ["watch", "restart"], setup: rustKey, daemonFiles: true },
+    // The daemon to replace is started detached in setup: the harness's own
+    // daemon is its child, a zombie that never stops existing while the
+    // command runs.
+    { name: "watch restart, daemon up", argv: ["watch", "restart"], setup: () => { rustKey(); detachedDaemon(); }, daemonFiles: true },
     { name: "add index daemon fails", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); gmaxd(stub)(); } },
   ];
 }
@@ -630,6 +678,8 @@ function storeMaintenanceCases(ctx) {
     ["recover prune uncertain", ["recover", "--table", T, "--prune", "--version", "8", "--cutoff", "2026-01-01T00:00:00Z"], both(store(), prune(pruneRunning))],
     ["recover check without marker", ["recover", "--table", T, "--check"], store()],
     ["recover check", ["recover", "--table", T, "--check"], both(store(), marker())],
+    ["recover check json", ["recover", "--table", T, "--check", "--json"], both(store(), marker())],
+    ["recover prune", ["recover", "--table", T, "--prune", "--version", "8", "--cutoff", "2026-01-01T00:00:00Z"], both(store(), marker())],
     ["recover prune acknowledged", ["recover", "--table", T, "--prune", "--version", "8", "--cutoff", "2026-01-01T00:00:00Z", "--acknowledge-uncertain", "a1"], both(store(), prune(pruneRunning), marker())],
 
     ["summarize help", ["summarize", "--help"]],
@@ -695,17 +745,63 @@ function setupCases(ctx) {
     ["array config", "\r", cfg("[1,2]")],
     ["TERM linux", "\x1b[B\r", null, { TERM: "linux" }],
     ["accessible", "\x1b[B\r", null, { ACCESSIBLE: "1" }],
-    ["force color", "\r", null, { FORCE_COLOR: "1" }, ["setup"]],
-    ["grammar missing", "\r", noSwift, {}, ["setup"]],
-    ["home missing", "\r", null, { GMAX_HOME: path.join(ctx.W, "fresh-home") }, ["setup"]],
+    ["force color", "\r", null, { FORCE_COLOR: "1" }, undefined, { stripSgr: true }],
+    ["grammar missing", "\r", noSwift, {}],
+    ["home missing", "\r", null, { GMAX_HOME: path.join(ctx.W, "fresh-home") }],
     ["home read-only" + UNCAUGHT, "\r", () => fs.chmodSync(ctx.data, 0o555)],
   ];
   return [
-    ...list.map(([name, input, setup, env, handoffs]) => {
+    ...list.map(([name, input, setup, env, handoffs, extra]) => {
       const argv = Array.isArray(input) ? input : ["setup"];
-      return { uncaught: name.endsWith(UNCAUGHT), name: `setup ${name.replace(UNCAUGHT, "")}`, argv, stdin: Array.isArray(input) ? "" : input, setup: setup ?? undefined, env, handoffs };
+      return { uncaught: name.endsWith(UNCAUGHT), name: `setup ${name.replace(UNCAUGHT, "")}`, argv, stdin: Array.isArray(input) ? "" : input, setup: setup ?? undefined, env, handoffs, ...extra };
     }),
     { name: "setup daemon up", argv: ["setup"], stdin: "\r", daemon: true },
+  ];
+}
+
+// --- first-run downloads ----------------------------------------------------
+
+// Models and grammars downloaded from the loopback stub (downloads.mjs):
+// what each side prints, and every file it wrote. A setup case that
+// downloads a model sends keys through to the outro, since Node's setup
+// waits out its download worker's 5-minute timer when a prompt ends on
+// end of input.
+function firstRunCases(ctx) {
+  const second = (keys) => `${"x".repeat(65535)}\r${keys}`;
+  const DENSE = "onnx-community/granite-embedding-small-english-r2-ONNX";
+  const COLBERT = "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8";
+  const hf = (id, file) => `huggingface.co/${id}/resolve/main/${file}`;
+  const PYTHON = "github.com/tree-sitter/tree-sitter-python/releases/download/v0.25.0/tree-sitter-python.wasm";
+  const GO = "github.com/tree-sitter/tree-sitter-go/releases/download/v0.25.0/tree-sitter-go.wasm";
+  const none = () => {};
+  const models = (skip) => () => seedModels(ctx, skip);
+  const grammars = (skip) => () => seedGrammars(ctx, skip);
+  const both = (...fns) => () => fns.forEach((f) => f());
+  const repo = () => gitRepo(ctx);
+  const registeredRepo = () => {
+    const root = gitRepo(ctx);
+    write(path.join(root, ".gmax.json"), json({ version: 1, addedAt: "2026-12-01T10:00:00.000Z" }));
+    registered(ctx, [{ root, name: "repo", vectorDim: 384, modelTier: "small", embedMode: "cpu", lastIndexed: "", chunkCount: 0, status: "pending" }]);
+  };
+  const noAutostart = { GMAX_NO_AUTOSTART: "1" };
+  const noDenseConfig = (t) => t.drop(hf(DENSE, "config.json"));
+  return [
+    { name: "setup downloads models", argv: ["setup"], stdin: second("n"), setup: grammars(), downloads: none },
+    { name: "setup downloads one model's onnx files", argv: ["setup"], stdin: second("n"), setup: both(models([`${DENSE}/onnx`]), grammars()), downloads: none },
+    { name: "setup downloads grammars", argv: ["setup"], stdin: "\r", setup: models(), downloads: none },
+    { name: "setup updates a stale grammar", argv: ["setup"], stdin: "\r", setup: both(models(), grammars(["go"]), () => write(path.join(ctx.home, ".gmax", "grammars", "tree-sitter-go.wasm"), "old")), downloads: none },
+    { name: "setup grammar fails", argv: ["setup"], stdin: "\r", setup: models(), downloads: (t) => (t.status(PYTHON, 503), t.put(GO, "garbage")), uncaught: true },
+    { name: "setup model missing upstream", argv: ["setup"], stdin: second("n"), setup: grammars(), downloads: noDenseConfig, uncaught: true },
+    { name: "setup skiplist", argv: ["setup"], stdin: second("n"), setup: both(models([`${COLBERT}/skiplist.json`]), grammars()), downloads: none },
+    { name: "setup skiplist missing upstream", argv: ["setup"], stdin: second("n"), setup: both(models([`${COLBERT}/skiplist.json`]), grammars()), downloads: (t) => t.drop(hf(COLBERT, "skiplist.json")) },
+    { name: "setup worker skiplist missing upstream", argv: ["setup"], stdin: second("n"), setup: grammars(), downloads: (t) => t.drop(hf(COLBERT, "skiplist.json")) },
+    { name: "add downloads, no daemon", argv: ["add"], cwd: "repo", setup: repo, env: noAutostart, downloads: none },
+    { name: "add model missing upstream", argv: ["add"], cwd: "repo", setup: repo, env: noAutostart, downloads: noDenseConfig, uncaught: true },
+    { name: "add no-index downloads nothing", argv: ["add", "--no-index"], cwd: "repo", setup: repo, downloads: none },
+    { name: "index downloads, no daemon", argv: ["index"], cwd: "repo", setup: registeredRepo, env: noAutostart, downloads: none },
+    { name: "index unregistered downloads models only", argv: ["index"], cwd: "repo", setup: repo, env: noAutostart, downloads: none },
+    { name: "skeleton downloads models", argv: ["skeleton", "src/a.ts"], cwd: "repo", setup: repo, downloads: none },
+    { name: "skeleton model missing upstream", argv: ["skeleton", "src/a.ts"], cwd: "repo", setup: repo, downloads: noDenseConfig, uncaught: true },
   ];
 }
 
@@ -733,7 +829,6 @@ function repairCases(ctx) {
   const safety = () => write(path.join(ctx.home, ".gmax", "safety-stop.json"), json({ schemaVersion: 1, at: 1, reason: "test stop" }));
   const marker = () => write(path.join(ctx.data, "autostart-disabled"), "");
   const noAutostart = { env: { GMAX_NO_AUTOSTART: "1" } };
-  const toNode = { handoffs: ["repair"] };
   // An exclusive store lease held past the 10 s a shared acquire waits. The
   // holder outlives its run, so the next setup kills it before it can
   // release into a fresh tree.
@@ -802,9 +897,9 @@ setTimeout(() => process.exit(0), 9000);`;
     ["registry not an array", [], both(store, () => write(reg, "{}\n"))],
     ["invalid registry entry", [], both(store, () => registered(ctx, [{ root: "", name: "x" }]))],
     ["registry is a directory", [], both(store, () => (fs.rmSync(reg), fs.mkdirSync(reg)))],
-    ["latest manifest empty", [], () => (store(), fs.truncateSync(manifests()[0], 0)), toNode],
-    ["latest manifest unparseable", [], () => (store(), fs.writeFileSync(manifests()[0], "x".repeat(40))), toNode],
-    ["all manifests empty", [], () => (store(), manifests().forEach((f) => fs.truncateSync(f, 0))), toNode],
+    ["latest manifest empty", [], () => (store(), fs.truncateSync(manifests()[0], 0))],
+    ["latest manifest unparseable", [], () => (store(), fs.writeFileSync(manifests()[0], "x".repeat(40)))],
+    ["all manifests empty", [], () => (store(), manifests().forEach((f) => fs.truncateSync(f, 0)))],
     ["no manifests", [], () => (store(), fs.rmSync(path.join(table, "_versions"), { recursive: true }))],
     ["data files missing", [], () => (store(), fs.rmSync(path.join(table, "data"), { recursive: true }))],
     ["quarantined, store present", [], store, noAutostart],
@@ -815,6 +910,12 @@ setTimeout(() => process.exit(0), 9000);`;
     ["disk critical, no store", [], undefined, { env: { GMAX_DISK_CRITICAL_GB: "1000000000" } }],
     ["disk critical, store present", [], store, { env: { GMAX_DISK_CRITICAL_GB: "1000000000" } }],
     ["read-only home, no store", [], () => fs.chmodSync(ctx.data, 0o555)],
+    ["read-only lease readers", [], () => {
+      store();
+      const readers = path.join(ctx.data, "lancedb.lease", "readers");
+      fs.mkdirSync(readers, { recursive: true });
+      fs.chmodSync(readers, 0o555);
+    }],
     ["daemon up", [], store, { daemon: true }],
     ["help", ["--help"], undefined],
     ["unknown option", ["--bogus"], undefined],
@@ -833,7 +934,8 @@ setTimeout(() => process.exit(0), 9000);`;
     ["fts daemon up, empty home", ["--fts"], undefined, { daemon: true }],
     // An absent root stays pending, where a real one may finish indexing before either side asks.
     ["fts daemon up, pending project", ["--fts"], both(store, () => registered(ctx, [entry("/mnt/gmax-absent-volume/proj", "offline", "pending")])), { daemon: true }],
-    ["fts no daemon", ["--fts"], store, { handoffs: ["watch --daemon -b"] }],
+    // Node starts its own daemon and the Rust side gmaxd, so their logs differ.
+    ["fts no daemon", ["--fts"], store, { daemonFiles: true }],
     ["fts daemon up, indexes missing", ["--fts"], () => (store(), fs.rmSync(indices, { recursive: true })), { daemon: true }],
     ["fts daemon up, index files truncated", ["--fts"], () => {
       store();
@@ -1192,5 +1294,5 @@ setTimeout(() => process.exit(0), 6000);`;
 }
 
 export function cases(ctx) {
-  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...repairCases(ctx), ...setupCases(ctx), ...llmReviewCases(ctx)];
+  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...repairCases(ctx), ...setupCases(ctx), ...firstRunCases(ctx), ...llmReviewCases(ctx)];
 }

@@ -128,6 +128,9 @@ const gitEnv = { GIT_DIR: path.join(gitWork, ".git") };
 
 // --- Cases ------------------------------------------------------------------
 
+const which0 = Object.assign((k) => which0.list.includes(k), {
+  list: (args.commands ?? "search,peek,trace,impact,dead,audit,similar,surprises,extract,skeleton,symbols,log,test,related,context").split(","),
+});
 // Each entry: argv after `gmax`. Run from the fixture repo unless `cwd` says.
 const searchCases = [
   ["search", "add two numbers"],
@@ -174,12 +177,17 @@ const searchCases = [
   ["search", "math", "--all-projects", "--exclude-projects", "scratch,nope", "--agent"],
   ["search", "math", "--all-projects", "--skeleton"],
   ["search", "math", "--all-projects", "--root", "repo"],
-  ["search", "math", "--root", "scratch", "--agent"],
   ["search", "math", "--root", "nope"],
   ["search", "zzqx unmatched words", "--agent"],
   ["search", "math", "-C", "2", "--agent"],
   ["search", "math", "--projects", "repo,nope", "--agent"],
-  ["search", "math", "-m", "x", "--agent"],
+  { cwd: "repo", argv: ["search", "math", "-m", "x", "--agent"], noNode: true },
+  { cwd: "repo", argv: ["search", "math", "-m", "x"], noNode: true },
+  // --dry-run skips the daemon: an indexed project is searched, one with no
+  // rows (scratch) gets a dry-run sync, which writes nothing.
+  { cwd: "repo", argv: ["search", "math", "--dry-run", "--agent"], noNode: true },
+  { cwd: "repo", argv: ["search", "math", "--sync", "--dry-run", "--agent"], noNode: true },
+  { cwd: "repo", argv: ["search", "math", "--root", "scratch", "--dry-run"], noNode: true },
   ["search", "math", "-m", "1"],
   ["search", "math", "--min-score", "abc", "--agent"],
   ["search", "math", "--name", "(?<=a)dd", "--agent"],
@@ -402,8 +410,32 @@ const contextCases = [
   { cwd: "neutral", argv: ["context", `${repo}/src`, "--root", repo] },
   { cwd: "neutral", argv: ["context", "add two numbers", "--root", repo] },
 ];
+// Cases that write the store or the registry (a sync, first-run indexing).
+// Each side starts from its own copy of the fixture data at the same path
+// (`fresh`; "no-table" also removes the table), and the copy is restored
+// after, in the down and bypass phases with no daemon running; `up` cases
+// also run against the daemon.
+const freshCases = [
+  ...(which0("search")
+    ? [
+        { argv: ["search", "math", "--root", "scratch", "--agent"], up: true },
+        { argv: ["search", "math", "--root", "scratch"] },
+        { argv: ["search", "math", "--sync", "--agent"] },
+        { argv: ["search", "math", "--sync", "--exclude-projects", "scratch", "--agent"] },
+        { argv: ["search", "math", "--agent"], fresh: "no-table" },
+        { argv: ["search", "math", "--dry-run", "--agent"], fresh: "no-table" },
+      ]
+    : []),
+  ...(which0("skeleton")
+    ? [
+        { argv: ["skeleton", "src/math.ts", "--sync"], up: true },
+        { argv: ["skeleton", "math helpers", "--sync", "--agent"], up: true },
+        { cwd: "neutral", argv: ["skeleton", "src/math.ts", "--sync"] },
+      ]
+    : []),
+].map((c) => ({ cwd: "repo", fresh: "copy", noNode: true, ...c }));
 const ALL = { search: searchCases, peek: peekCases, trace: traceCases, impact: impactCases, dead: deadCases, audit: auditCases, similar: similarCases, surprises: surprisesCases, extract: extractCases, skeleton: skeletonCases, symbols: symbolsCases, log: logCases, test: testCases, related: relatedCases, context: contextCases };
-const which = (args.commands ?? Object.keys(ALL).join(",")).split(",");
+const which = which0.list;
 const scratchCases = which.flatMap((k) => ALL[k] ?? []).map((c) => (Array.isArray(c) ? { cwd: "repo", argv: c } : c));
 // The no-daemon search with autostart on. Each run may start a daemon or a
 // per-project watcher, so the set is kept small.
@@ -458,6 +490,14 @@ const liveCases = [
 
 // --- Running ----------------------------------------------------------------
 
+// A fresh copy of the fixture's data for a case that writes it.
+function resetData(variant) {
+  fs.rmSync(data, { recursive: true, force: true });
+  fs.cpSync(path.join(FIXTURE, "data"), data, { recursive: true });
+  for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(data, f), { force: true });
+  if (variant === "no-table") fs.rmSync(path.join(data, "lancedb", "chunks.lance"), { recursive: true, force: true });
+}
+
 function run(binary, c, runEnv) {
   const command = binary === "node" ? process.execPath : path.join(bin, "gmax");
   const argv = binary === "node" ? [NODE_ENTRY, ...c.argv] : c.argv;
@@ -475,6 +515,7 @@ function maskStderr(text) {
     .replace(/PID:\d+/g, "PID:<pid>")
     .replace(/waited \d+ms, encoded \d+ms/g, "waited <ms>, encoded <ms>")
     .replace(/^\[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z /gm, "[<ts> ")
+    .replace(/"at":\d+(\.\d+)?/g, '"at":<now>')
     .replace(/\b\d+(\.\d+)?(ms|s)\b/g, (m) => (/^\d+(\.\d+)?(ms|s)$/.test(m) ? "<time>" : m));
 }
 
@@ -532,6 +573,7 @@ function label(phase, c) {
 function compare(phase, c, runEnv, opts = {}) {
   const name = label(phase, c);
   if (args.only && !name.includes(args.only)) return;
+  opts.before?.();
   const node = run("node", c, runEnv);
   opts.after?.();
   if (opts.twice) {
@@ -542,6 +584,7 @@ function compare(phase, c, runEnv, opts = {}) {
       return;
     }
   }
+  opts.before?.();
   const rust = run("rust", c, runEnv);
   opts.after?.();
   const same = node.stdout === rust.stdout && node.stderr === rust.stderr && node.code === rust.code && !(c.noNode && rust.ranNode);
@@ -584,6 +627,9 @@ try {
   if (fs.existsSync(socket) || fs.existsSync(path.join(data, "daemon.pid"))) {
     throw new Error("a daemon started during the down phase");
   }
+  for (const [phase, phaseEnv] of [["down", { ...env, GMAX_NO_AUTOSTART: "1" }], ["bypass", { ...env, GMAX_NO_DAEMON: "1" }]]) {
+    for (const c of freshCases) compare(phase, c, phaseEnv, { before: () => resetData(c.fresh), after: () => resetData("copy") });
+  }
   try {
     for (const c of autostartCases) compare("autostart", c, env, { after: stopSpawned });
   } finally {
@@ -591,6 +637,7 @@ try {
   }
   daemon = await startDaemon();
   for (const c of scratchCases) compare("up", c, env);
+  for (const c of freshCases.filter((f) => f.up)) compare("up", c, env);
   for (const c of scratchCases) compare("bypass", c, { ...env, GMAX_NO_DAEMON: "1" });
 } finally {
   await stopDaemon(daemon);

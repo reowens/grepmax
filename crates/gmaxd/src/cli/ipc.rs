@@ -34,6 +34,9 @@ pub fn errno_name(e: &std::io::Error) -> String {
         Some(libc::ENOTSOCK) => "ENOTSOCK",
         Some(libc::ETIMEDOUT) => "ETIMEDOUT",
         Some(libc::EAGAIN) => "EAGAIN",
+        // std refuses a socket path too long for sockaddr_un before connecting;
+        // libuv's connect fails with EINVAL.
+        None if e.kind() == std::io::ErrorKind::InvalidInput && e.to_string().contains("SUN_LEN") => "EINVAL",
         _ => return e.to_string(),
     };
     code.into()

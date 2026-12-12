@@ -1,12 +1,12 @@
 //! `src/commands/index.ts`: a registered project reindexed through the
 //! daemon's `index`, or in-process when no daemon may be started or none
 //! came up (any watcher covering it stopped first and started again after).
-//! A run with no daemon on the gemma2 profile or another tier or mode, or
-//! that needs models or grammars downloaded, goes to Node before anything
-//! is written.
+//! A run with no daemon on the gemma2 profile or another tier or mode goes
+//! to Node before anything is written; missing models and grammars are
+//! downloaded first (`download.rs`).
 
 use super::add::{Launch, daemon_unavailable, launch_watcher, watcher_covering};
-use super::index_local::{Progress, Spinner, hand_off, local_sync, setup_ready, stamp};
+use super::index_local::{Progress, Spinner, hand_off, local_sync, stamp};
 use super::procs::{is_process_running, unregister_watcher};
 use super::{basename, js_str, opt, store_mutation_check};
 use crate::cli::commands::flag;
@@ -61,9 +61,10 @@ fn or_zero(v: Option<&Value>) -> String {
 fn index(inv: &Invocation) -> Result<i32, String> {
     let stop = install_signals();
     store_mutation_check()?;
-    if !setup_ready() || (daemon_unavailable() && !super::no_daemon::indexes_in_process()) {
+    if daemon_unavailable() && !super::no_daemon::indexes_in_process() {
         return Ok(hand_off());
     }
+    super::download::ensure_setup()?;
     let (dry_run, reset) = (flag(inv, "dryRun"), flag(inv, "reset"));
     let index_root = match opt(inv, "path").filter(|p| !p.is_empty()) {
         Some(p) => crate::paths::resolve(&cwd(), p),
@@ -82,6 +83,7 @@ fn index(inv: &Invocation) -> Result<i32, String> {
     if reset {
         log("Resetting index...");
     }
+    super::download::ensure_grammars()?;
 
     let spinner = Spinner::new();
     let progress = Arc::new(Mutex::new(Progress::new(&root).verbose(flag(inv, "verbose"))));

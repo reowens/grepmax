@@ -1,5 +1,7 @@
 //! `@clack/prompts` 1.9 on `@clack/core` 1.6 as `gmax setup` drives them
-//! with stdin and stdout off a TTY: no colors, 80 columns, 20 rows. The
+//! with stdin and stdout off a TTY: no colors, 80 columns, 20 rows. On a
+//! terminal the same frames are drawn in raw mode with its rows, still
+//! without colors or spinner frames. The
 //! intro, the spinner, log lines, `select`, `confirm`, `cancel` and
 //! `outro` print Node's bytes, and a prompt redraws with core's line diff.
 //!
@@ -389,6 +391,52 @@ pub struct Ui {
     unicode: bool,
     accessible: bool,
     live: bool,
+    /// The terminal's rows on a TTY, else 20 as clack assumes.
+    rows: usize,
+}
+
+/// stdout's rows when it is a terminal.
+fn terminal_rows() -> Option<usize> {
+    // SAFETY: TIOCGWINSZ fills a winsize.
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size) } == 0;
+    (ok && size.ws_row > 0).then_some(size.ws_row as usize)
+}
+
+/// Stdin in raw mode while a prompt reads keys, as `setRawMode(true)` sets
+/// it (libuv's raw mode, output processing kept); restored on drop.
+pub struct RawMode(Option<libc::termios>);
+
+impl RawMode {
+    pub fn enable() -> RawMode {
+        if !crate::cli::out::is_tty(0) {
+            return RawMode(None);
+        }
+        // SAFETY: tcgetattr fills a termios for a terminal fd.
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
+            return RawMode(None);
+        }
+        let mut raw = saved;
+        raw.c_iflag &= !(libc::BRKINT | libc::ICRNL | libc::INPCK | libc::ISTRIP | libc::IXON);
+        raw.c_oflag |= libc::ONLCR;
+        raw.c_cflag |= libc::CS8;
+        raw.c_lflag &= !(libc::ECHO | libc::ICANON | libc::IEXTEN | libc::ISIG);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        // SAFETY: a termios copied from tcgetattr.
+        unsafe { libc::tcsetattr(0, libc::TCSADRAIN, &raw) };
+        RawMode(Some(saved))
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        if let Some(saved) = self.0 {
+            // SAFETY: the termios tcgetattr gave.
+            unsafe { libc::tcsetattr(0, libc::TCSADRAIN, &saved) };
+        }
+    }
 }
 
 pub enum Sym {
@@ -406,13 +454,15 @@ pub enum Sym {
 
 impl Ui {
     pub fn new(unicode: bool, accessible: bool, live: bool) -> Ui {
-        Ui { out: String::new(), unicode, accessible, live }
+        Ui { out: String::new(), unicode, accessible, live, rows: ROWS }
     }
 
     /// From the environment, writing to stdout.
     pub fn from_env() -> Ui {
         let accessible = std::env::var("ACCESSIBLE").is_ok_and(|v| !v.is_empty() && v != "0" && v != "false");
-        Ui::new(std::env::var("TERM").as_deref() != Ok("linux"), accessible, true)
+        let mut ui = Ui::new(std::env::var("TERM").as_deref() != Ok("linux"), accessible, true);
+        ui.rows = terminal_rows().unwrap_or(ROWS);
+        ui
     }
 
     pub fn sym(&self, s: Sym) -> &'static str {
@@ -456,6 +506,10 @@ impl Ui {
         self.message(Sym::Info, text);
     }
 
+    pub fn success(&mut self, text: &str) {
+        self.message(Sym::Active, text);
+    }
+
     pub fn warn(&mut self, text: &str) {
         self.message(Sym::Warn, text);
     }
@@ -470,16 +524,21 @@ impl Ui {
         self.write(&s);
     }
 
-    /// `spinner().start(start)` then `.stop(done)` with no frame drawn in
-    /// between, as when the work finishes inside one event-loop turn.
-    pub fn spinner(&mut self, start: &str, done: &str) {
-        if self.accessible {
-            let s = format!("{}\n{done}\n", start.trim_end_matches('.'));
-            self.write(&s);
+    /// `spinner().start(start)`.
+    pub fn spinner_start(&mut self, start: &str) {
+        let s = if self.accessible { format!("{}\n", start.trim_end_matches('.')) } else { format!("{HIDE}{}\n", self.sym(Sym::Bar)) };
+        self.write(&s);
+    }
+
+    /// `.stop(done)`; `drew` when a frame was drawn since the start, which
+    /// the stop erases.
+    pub fn spinner_stop(&mut self, done: &str, drew: bool) {
+        let s = if self.accessible {
+            format!("{done}\n")
         } else {
-            let s = format!("{HIDE}{}\n{}  {done}\n{SHOW}", self.sym(Sym::Bar), self.sym(Sym::Submit));
-            self.write(&s);
-        }
+            format!("{}{}  {done}\n{SHOW}", if drew { "\x1b[1G\x1b[J" } else { "" }, self.sym(Sym::Submit))
+        };
+        self.write(&s);
     }
 
     /// The escape timeout of the readline interface that first asked for
@@ -612,8 +671,8 @@ impl Prompt {
         let after: Vec<&str> = frame.split('\n').collect();
         let changed: Vec<usize> = (0..before.len().max(after.len())).filter(|&i| before.get(i) != after.get(i)).collect();
         ui.write(&move_cursor(-999, -(before.len() as i64 - 1)));
-        let s = after.len().saturating_sub(ROWS);
-        let r = before.len().saturating_sub(ROWS);
+        let s = after.len().saturating_sub(ui.rows);
+        let r = before.len().saturating_sub(ui.rows);
         let Some(&first) = changed.iter().find(|&&i| i >= s) else {
             self.prev = frame;
             return;

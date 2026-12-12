@@ -65,6 +65,8 @@ fn process_running(pid: f64) -> bool {
 pub struct WatcherInfo {
     pub key: String,
     pub fields: Vec<(String, JsValue)>,
+    /// The whole value decoded; otherwise `fields` are its leading scalars.
+    pub complete: bool,
 }
 
 impl WatcherInfo {

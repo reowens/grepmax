@@ -73,6 +73,9 @@ pub struct SyncOptions {
     pub on_progress: Option<Box<dyn Fn(&SyncProgress) + Send + Sync>>,
     /// `signal`: set it to stop the run.
     pub stop: Option<Arc<AtomicBool>>,
+    /// `getWorkerPool()` right after the scan starts: an error ends the run
+    /// there, as the pool's spawn denial throws out of `initialSync`.
+    pub start_pool: Option<Box<dyn Fn() -> Result<()> + Send + Sync>>,
     /// `maxConcurrency`: files [`initial_sync_shared`] keeps in flight (0
     /// counts as 1).
     pub concurrency: usize,
@@ -674,6 +677,9 @@ async fn sync(db: &WriteTable, meta: &mut dyn MetaStore, files: Files<'_>, optio
         result: SyncResult::default(),
     };
     s.progress("Scanning...");
+    if let Some(start) = &options.start_pool {
+        start()?;
+    }
     let walk_started = std::time::Instant::now();
     let mut walked = Vec::new();
     walk(&walk_root, &s.policy, &mut s.state, &mut |rel| {

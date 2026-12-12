@@ -1,16 +1,19 @@
 //! `gmax search` (`src/commands/search.ts`), the root's default command.
 //! Rust answers through the daemon, and with no daemon (or `GMAX_NO_DAEMON`)
-//! searches in this process (`cli::embed_local`). Node's CLI runs with the
-//! original arguments, decided before anything is printed, for `--sync`,
-//! `--dry-run`, a per-project `gmax serve`, a `--name` pattern fancy-regex
-//! cannot say as JavaScript reads it (`cli::js_regex`), and, with no
-//! daemon: a model tier, mode or setup `embed_local` cannot embed for, a
-//! `-m` that is not a number, and a project with no rows (first-run
-//! indexing). On a terminal the human view is the plain one, as `--plain`
+//! searches in this process (`cli::embed_local`), as `--sync` and
+//! `--dry-run` always do, syncing first for those and for a project with no
+//! rows (first-run indexing, `index_local::local_sync`). Node's CLI runs
+//! with the original arguments, decided before anything is printed, for a
+//! `--name` pattern fancy-regex cannot say as JavaScript reads it
+//! (`cli::js_regex`), and, with no daemon: a model tier, mode or setup
+//! `embed_local` cannot embed for, a sync on the gemma2 profile, and a
+//! fractional `-m` whose candidates pass 500. On a terminal the human view is the plain one, as `--plain`
 //! prints it. A skeleton neither the daemon nor the store holds is drawn
 //! here (`search_render::output_skeletons`). With autostart on, the
 //! in-process path starts the watcher as Node's does
-//! (`admin::add::launch_watcher`).
+//! (`admin::add::launch_watcher`). A per-project `gmax serve` registered for
+//! the root answers over HTTP (`search_server`); an unreadable `servers.json`
+//! is refused as `serve status` refuses it.
 
 use crate::cli::hand_off;
 use super::common::{flag, get_project, opt_list, opt_str, parse_int, resolve_scope, warn_cross_project_dim, warn_stale_chunker, warn_stale_embedding};
@@ -78,20 +81,6 @@ pub fn cross_project_scope(projects: Option<&str>, exclude: Option<&str>, regist
         all.iter().filter(|p| !excluded_root(&p.root)).collect()
     };
     CrossProject { active: true, roots: included.iter().map(|p| (p.root.clone(), p.name.clone())).collect(), warnings }
-}
-
-/// `getServerForProject(root)` through `listServers()`: a live per-project
-/// server for the root, or a dead entry Node would prune (a write), both of
-/// which Node's CLI handles.
-fn server_registry_needs_node(project_root: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(global_root().join("servers.json")) else { return false };
-    let Ok(Value::Array(servers)) = serde_json::from_str::<Value>(&text) else { return false };
-    servers.iter().any(|s| {
-        let pid = s.get("pid").and_then(Value::as_i64).unwrap_or(0);
-        // SAFETY: signal 0 only checks that the process exists.
-        let alive = pid > 0 && unsafe { libc::kill(pid as i32, 0) } == 0;
-        !alive || s.get("projectRoot").and_then(Value::as_str) == Some(project_root)
-    })
 }
 
 /// `logQuery(entry)`: best effort, only with `queryLog` on.
@@ -164,9 +153,8 @@ pub fn run(inv: &Invocation) -> i32 {
             return 1;
         }
     };
-    if flag(inv, "sync") || flag(inv, "dryRun") {
-        return hand_off();
-    }
+    // `--sync` and `--dry-run` skip the daemon and run in this process.
+    let (sync, dry_run) = (flag(inv, "sync"), flag(inv, "dryRun"));
     let min_score = {
         let v = crate::cli::read::search_render::parse_float(opt_str(inv, "minScore").unwrap_or("0"));
         if v.is_finite() { v } else { 0.0 }
@@ -249,8 +237,47 @@ pub fn run(inv: &Invocation) -> i32 {
             node_path::relative(&cwd_project_root, n)
         ));
     }
-    if !cross.active && server_registry_needs_node(&server_root) {
-        return hand_off();
+    // `new RegExp(name, "i")`, the filter skipped where it throws; decided
+    // here so a hand-off comes before anything prints.
+    let name_regex = match opt_str(inv, "name").filter(|n| !n.is_empty()).map(crate::cli::js_regex::new_regexp_i) {
+        None | Some(Ok(None)) => None,
+        Some(Ok(Some(re))) => Some(re),
+        Some(Err(_)) => return hand_off(),
+    };
+    if !cross.active {
+        use crate::cli::admin::serve::{list_servers, server_for_project};
+        let server = match list_servers() {
+            Ok(servers) => server_for_project(&servers, &server_root),
+            Err(e) => {
+                for line in pre.held.drain(..) {
+                    out::warn(&line);
+                }
+                out::error(&e);
+                return 1;
+            }
+        };
+        if let Some(server) = server {
+            let exec_path = exec_path.as_ref().filter(|_| ins.is_empty()).map(|_| scope.path_prefix.strip_suffix('/').unwrap_or(&scope.path_prefix).to_string());
+            let ask = super::search_server::ServerSearch {
+                inv,
+                port: server.get("port"),
+                pattern: &pattern,
+                exec_path: exec_path.filter(|p| !p.is_empty()),
+                root: &server_root,
+                per_file,
+                min_score,
+            };
+            // Node prints these before asking; they wait here until the
+            // server answers, so a later hand-off cannot print them twice.
+            let held = &mut pre.held;
+            if let Some(code) = ask.run(|| {
+                for line in held.drain(..) {
+                    out::warn(&line);
+                }
+            }) {
+                return code;
+            }
+        }
     }
 
     let check_root = resolved_option_root.unwrap_or_else(|| cwd_project_root.clone());
@@ -276,13 +303,6 @@ pub fn run(inv: &Invocation) -> i32 {
     if cross.active {
         pre.cross_roots = cross.roots.clone();
     }
-    // `new RegExp(name, "i")`, the filter skipped where it throws.
-    let name_regex = match opt_str(inv, "name").filter(|n| !n.is_empty()).map(crate::cli::js_regex::new_regexp_i) {
-        None | Some(Ok(None)) => None,
-        Some(Ok(Some(re))) => Some(re),
-        Some(Err(_)) => return hand_off(),
-    };
-
     // assertEmbeddingSearchCompatible over the searched projects.
     let selected: Vec<String> = if cross.active { cross.roots.iter().map(|r| r.0.clone()).collect() } else { vec![project_root.clone()] };
     let config = crate::generation::config::read_global_config(&global_root());
@@ -353,7 +373,7 @@ pub fn run(inv: &Invocation) -> i32 {
     cmd.insert("includeSkeletons".into(), json!(flag(inv, "skeleton")));
     cmd.insert("includeGraph".into(), json!(flag(inv, "symbol")));
 
-    let daemon = if daemon_bypassed() { None } else { Some(send_search(&Value::Object(cmd.clone()), per_file.is_some())) };
+    let daemon = if daemon_bypassed() || sync || dry_run { None } else { Some(send_search(&Value::Object(cmd.clone()), per_file.is_some())) };
     let resp = match daemon {
         Some(resp) if resp.get("ok") == Some(&Value::Bool(true)) => resp,
         Some(resp) if classify(resp.get("error")) == DaemonError::Sandboxed => {
@@ -363,11 +383,27 @@ pub fn run(inv: &Invocation) -> i32 {
             return fail(&mut pre, &Failure::Error(default_daemon_error("search", &resp)), &pattern, &log_project, started);
         }
         _ => {
-            let local = Local { inv, cmd: &cmd, project_root: &project_root, check_root: &check_root, cross: cross.active, pending: project.status.as_deref() == Some("pending") };
+            // Node's `crossProject` for the row check also counts `--exclude-projects`.
+            let any_rows = cross.active || opt_str(inv, "excludeProjects").is_some_and(|e| !e.is_empty());
+            let local = Local {
+                inv,
+                cmd: &cmd,
+                project_root: &project_root,
+                check_root: &check_root,
+                cross: cross.active,
+                any_rows,
+                pending: project.status.as_deref() == Some("pending"),
+                sync,
+                dry_run,
+            };
             match in_process(&local, &mut pre) {
                 Step::HandOff => return hand_off(),
                 Step::Failed(f) => return fail(&mut pre, &f, &pattern, &log_project, started),
                 Step::Answer(resp) => resp,
+                Step::DryRun => {
+                    log_query(&pattern, &log_project, 0, started, None);
+                    return 0;
+                }
             }
         }
     };
@@ -392,37 +428,112 @@ struct Local<'a> {
     /// `effectiveRoot`.
     check_root: &'a str,
     cross: bool,
+    /// Node's `crossProject` for the row check: `hasAnyRows()`.
+    any_rows: bool,
     pending: bool,
+    sync: bool,
+    dry_run: bool,
 }
 
 enum Step {
     HandOff,
     Failed(Failure),
     Answer(Value),
+    /// A dry-run sync printed its summary; nothing is searched.
+    DryRun,
 }
 
+/// LanceDB's refusal of the `limit(NaN)` a `-m` that is not a number reaches.
+const NAN_LIMIT_ERROR: &str = "Failed to execute query stream: GenericFailure, Invalid input, k must be positive";
+
 /// `runSearch`'s in-process branch (`search-run.ts`): the store, the lock
-/// warning, `launchWatcher`, then `Searcher.search`, with the graph
+/// warning, the sync (`--sync`, or a project with no rows: first-run
+/// indexing), `launchWatcher`, then `Searcher.search`, with the graph
 /// `renderSearchOutput` builds from the store. The response has the
 /// daemon's shape. Node runs it, decided before anything prints, where
-/// `embed_local` cannot embed as its worker would, for a limit
-/// `Searcher.search` would not carry, and a project with no rows (first-run
-/// indexing). `--skeleton` gets the store's skeletons (`getStoredSkeleton`).
-/// Before searching it calls `launchWatcher(projectRoot)`, which may start a
+/// `embed_local` cannot embed as its worker would, a sync on the gemma2
+/// profile, and a limit `Searcher.search` would not carry other than NaN.
+/// `--skeleton` gets the store's skeletons (`getStoredSkeleton`). Before
+/// searching it calls `launchWatcher(projectRoot)`, which may start a
 /// daemon, unless the daemon is bypassed or a test runner is set.
 fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     use crate::cli::embed_local;
+    use crate::cli::project::with_local_store;
     let config = crate::generation::config::read_global_config(&global_root());
-    let Some(top_k) = l.cmd.get("limit").and_then(Value::as_f64).and_then(crate::search::carried_limit) else { return Step::HandOff };
     let Ok(seeds) = crate::seed::build_seed_context(l.cmd.get("seeds")) else { return Step::HandOff };
     let agent = flag(l.inv, "agent");
     let launches = !daemon_bypassed()
         && std::env::var_os("VITEST").is_none()
         && !std::env::var("NODE_ENV").is_ok_and(|v| v.contains("test"));
     let lancedb_dir = ensure_project_paths(l.project_root).lancedb_dir;
-    if !embed_local::can_embed(&config) || !embed_local::table_exists(&lancedb_dir) {
+    if !embed_local::can_embed(&config) {
         return Step::HandOff;
     }
+    let has_table = embed_local::table_exists(&lancedb_dir);
+    let has_rows = if !has_table {
+        false
+    } else {
+        let counted = with_local_store(&lancedb_dir, async |store| {
+            Ok(if l.any_rows {
+                store.rows > 0
+            } else {
+                let prefix = crate::verbs::with_slash(l.check_root);
+                store.table.count_rows(Some(crate::verbs::path_starts_with(&prefix))).await? > 0
+            })
+        });
+        match counted {
+            Ok(b) => b,
+            Err(f) => return Step::Failed(f),
+        }
+    };
+    let needs_sync = l.sync || !has_rows;
+    if needs_sync && crate::cli::ipc::gemma2_profile() {
+        return Step::HandOff;
+    }
+    // `parseInt(options.m, 10)`: `None` is NaN, which the search refuses.
+    let top_k = match l.cmd.get("limit").and_then(Value::as_f64) {
+        None => None,
+        Some(n) => match crate::search::carried_limit(n) {
+            Some(k) => Some(k),
+            None if !(needs_sync && l.dry_run) => return Step::HandOff,
+            None => None,
+        },
+    };
+
+    if let Err(f) = pre.emit() {
+        return Step::Failed(f);
+    }
+    let locked = crate::cli::commands::status::is_locked();
+    if !agent && locked {
+        out::warn("⚠️  Warning: Indexing in progress... search results may be incomplete.");
+    }
+    // `hasRowsForPath` opens the table, creating it when there is none.
+    if !has_table && let Err(f) = create_table(&lancedb_dir) {
+        return Step::Failed(f);
+    }
+    if needs_sync {
+        match sync_first(l, &lancedb_dir) {
+            Ok(true) => return Step::DryRun,
+            Ok(false) => {}
+            Err(f) => return Step::Failed(f),
+        }
+    }
+    if launches && let crate::cli::admin::add::Launch::SpawnFailed(message) = crate::cli::admin::add::launch_watcher(l.project_root) {
+        out::warn(&format!("[search] {message}"));
+    }
+    if let Some(denied) = embed_local::spawn_denied() {
+        return Step::Failed(Failure::Error(denied));
+    }
+    let query = l.cmd.get("query").and_then(Value::as_str).unwrap_or_default();
+    let Some(top_k) = top_k else {
+        // The query is embedded, then the store refuses the limit.
+        let encoded = embed_local::encode_only(query);
+        encoded.print_log();
+        return Step::Failed(Failure::Error(match encoded.response {
+            Ok(()) => NAN_LIMIT_ERROR.into(),
+            Err(e) => format!("{e:#}"),
+        }));
+    };
     // `outputSkeletons` with the store open: `getStoredSkeleton` for each file.
     let stored_skeletons = flag(l.inv, "skeleton") && !agent && !l.cross;
     let bool_of = |k: &str| l.cmd.get(k) == Some(&Value::Bool(true));
@@ -438,30 +549,7 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     };
     let filters = l.cmd.get("filters");
     let path_prefix = l.cmd.get("pathPrefix").and_then(Value::as_str);
-    let query = l.cmd.get("query").and_then(Value::as_str).unwrap_or_default();
-    let outcome = crate::cli::project::with_local_store(&lancedb_dir, async |store| {
-        let has_rows = if l.cross {
-            store.rows > 0
-        } else {
-            let prefix = crate::verbs::with_slash(l.check_root);
-            store.table.count_rows(Some(crate::verbs::path_starts_with(&prefix))).await? > 0
-        };
-        if !has_rows {
-            return Ok(Step::HandOff);
-        }
-        if let Err(f) = pre.emit() {
-            return Ok(Step::Failed(f));
-        }
-        let locked = crate::cli::commands::status::is_locked();
-        if !agent && locked {
-            out::warn("⚠️  Warning: Indexing in progress... search results may be incomplete.");
-        }
-        if launches && let crate::cli::admin::add::Launch::SpawnFailed(message) = crate::cli::admin::add::launch_watcher(l.project_root) {
-            out::warn(&format!("[search] {message}"));
-        }
-        if let Some(denied) = embed_local::spawn_denied() {
-            return Ok(Step::Failed(Failure::Error(denied)));
-        }
+    let outcome = with_local_store(&lancedb_dir, async |store| {
         let request = embed_local::Request { query, top_k: 0, opts, filters, path_prefix, own_pool: false };
         let searched = embed_local::search_at(store, request, top_k).await;
         searched.print_log();
@@ -490,6 +578,70 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         Ok(Step::Answer(Value::Object(resp)))
     });
     outcome.unwrap_or_else(Step::Failed)
+}
+
+/// `vectorDb.ensureTable()` on a store with no table.
+fn create_table(lancedb_dir: &str) -> Result<(), Failure> {
+    if crate::meta::store_mutation_denied_reason().is_some() {
+        return Err(Failure::Error("gmax store is quarantined and has no existing table".into()));
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(anyhow::Error::from)?;
+    rt.block_on(async {
+        let db = crate::write::table::WriteTable::connect(lancedb_dir).await?;
+        db.ensure_table().await.map(drop)
+    })?;
+    Ok(())
+}
+
+/// The sync `runSearch` runs before searching: `initialSync` in this
+/// process (`index_local::local_sync`), stopped after 60 s when stdout is
+/// not a terminal, then `createFTSIndex`, which only adopts an existing
+/// index, and the registry stamp. `Ok(true)` after a dry run.
+fn sync_first(l: &Local, lancedb_dir: &str) -> Result<bool, Failure> {
+    use crate::cli::admin::index_local::{Progress, Spinner, local_sync, stamp};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let root = l.project_root;
+    let spinner = Spinner::new();
+    let progress = Arc::new(Mutex::new(Progress::new(root)));
+    let stop = Arc::new(AtomicBool::new(false));
+    if !out::is_tty(1) {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            stop.store(true, Ordering::SeqCst);
+        });
+    }
+    let failed = |message: String| {
+        spinner.fail("Indexing failed");
+        Failure::Error(message)
+    };
+    let synced = local_sync(root, false, l.dry_run, Some(stop.clone()), progress).map_err(|e| failed(e.to_string()))?;
+    let r = &synced.result;
+    let (processed, indexed) = (r.processed, r.indexed);
+    if stop.load(Ordering::SeqCst) {
+        spinner.warn(&format!("Indexing timed out ({processed}/{processed}). Results may be partial."));
+    }
+    if l.dry_run {
+        spinner.succeed(&format!("Dry run complete ({processed}/{processed}) • would have indexed {indexed}"));
+        out::log(&format!("Dry run: would have indexed {processed} files in total, would have indexed {indexed} changed or new files"));
+        return Ok(true);
+    }
+    let fts_missing = crate::cli::project::with_local_store(lancedb_dir, async |store| Ok(store.fts_index_missing)).map_err(|f| failed(f.message().to_string()))?;
+    if fts_missing {
+        return Err(failed("[vector-db] FTS index not built yet; this process is not the index owner".into()));
+    }
+    if r.degraded {
+        spinner.warn(&format!(
+            "Indexing incomplete ({processed}/{processed}) • {} scan errors • {} failed. Results may be partial.",
+            r.scan_errors, r.failed_files
+        ));
+        return Ok(false);
+    }
+    stamp(root, node_path::basename(root), &synced, crate::generation::CHUNKER_VERSION as f64).map_err(|e| failed(e.to_string()))?;
+    let done = if l.sync { "Indexing" } else { "Initial indexing" };
+    spinner.succeed(&format!("{done} complete ({processed}/{processed}) • indexed {indexed}"));
+    Ok(false)
 }
 
 /// `getStoredSkeleton(db, resolveContainedFile(projectRoot, path))` for each

@@ -59,6 +59,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-uti
 # R6-2b chunking: tree-sitter and every grammar gmax loads, each crate pinned
 # to the release its WASM file comes from (src/lib/core/languages.ts).
 regex = "1"
+# Already in the lock through lance-namespace: first-run downloads of the
+# models and grammars (cli/admin/download.rs), with the same TLS features.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 sha2 = "0.11"
 tree-sitter = "=0.27.2"
 tree-sitter-bash = "=0.25.1"

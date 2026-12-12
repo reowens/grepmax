@@ -3,10 +3,12 @@
 //! here; any other runs Node's CLI.
 
 pub(crate) mod add;
+mod budget;
 mod compact;
 mod config;
 mod daemon_restart;
 mod decline;
+pub(crate) mod download;
 mod doctor;
 mod fts_refresh;
 mod globalcfg;
@@ -29,11 +31,12 @@ mod recover;
 mod remove;
 mod repair;
 pub(crate) mod review;
-mod serve;
+pub(crate) mod serve;
 mod setup;
 mod setup_clack;
 mod summarize;
 mod watch;
+mod watch_ctl;
 mod torn_store;
 
 use super::parse::Invocation;

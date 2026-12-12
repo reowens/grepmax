@@ -4,13 +4,13 @@
 //! `initialSync` for when no daemon could be started, run by gmaxd's sync.
 
 pub(crate) use crate::cli::hand_off;
-use crate::cli::home::{global_root, shared_root};
+use crate::cli::home::global_root;
 use crate::cli::out::{is_tty, js_number, stderr};
 use crate::generation::registry::{FullSyncStamp, get_project_raw, stamp_project_full_sync};
 use crate::index::sync::{SyncOptions, SyncProgress, SyncResult, initial_sync, timer_line};
 use crate::index::worker::{FileResult, Worker, WorkerError};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -112,57 +112,6 @@ impl Progress {
     }
 }
 
-/// `os.homedir()/.gmax`, where Node keeps models and grammars.
-fn models_home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax")
-}
-
-const GRAMMARS: &[(&str, &str)] = &[
-    ("typescript", "778025db5a8be0e70f8ccc3671e486dfeddd048c25d9e8a70c26de2e1bf6f97d"),
-    ("tsx", "79e5da75ea62855a0cd67177685f0164eac87d5f630b3cbe1e0a099751ad30f8"),
-    ("python", "16108b50df4ee9a30168794252ab55e7c93bfc5765d7fa0aa3e335752c515f47"),
-    ("go", "9504573f352b20be7f2f1911754d710622aedc15afff16d5ed8fb5645681aee7"),
-    ("rust", "24c89bd9252255e4aebbcbd7d2d308bd92c86dd95a130fdc80efa49577b8d738"),
-    ("cpp", "174eb0deb75b2ec7881bcacda9f995648d8e683956e5c2267e69ab6dc503fcbf"),
-    ("c", "83e8d7902b9d7f8c7c5cd4bd9acb5c7eb5faf42c09f85546b183964d3b5f48f9"),
-    ("java", "4fdeac4ca6ca089f06c6f7e562abcac1733cd465728cc7031ebb73c2019122c4"),
-    ("c_sharp", "e137386fcdfc2562a058f8048c76ab77b0663a318cb62d8026cd4d2e94944231"),
-    ("ruby", "09a96427d7c72f0613ed470cd9812223fc4a91d6a9c025c0235cc6bd59ff96f4"),
-    ("php", "481279390e8643a5072d86662c393961102ee97f69feaedf34082a3a88f223ec"),
-    ("swift", "a27a5ac9039a3b44729f3d4da146c13ba3825725b29f043328725452156bfd83"),
-    ("kotlin", "c624e7443b371c28adc5d81674e73067564c12555ebe3ed96a6c8db814b7602d"),
-    ("scala", "ad2a586a7f8d0ef83b4d2d51bbb06ab1e79e509bc2c81c8accb78f25fa295f3b"),
-    ("lua", "df08a1704e504c70b8dba4a3e6f8e0c99a4fb94e1b1693d2969f53141d09f0d4"),
-    ("json", "d2119fb98d5912719b13f9458574f8608d2d29dfbe45f6be1f860ea1fe2a2405"),
-    ("bash", "8292919c88a0f7d3fb31d0cd0253ca5a9531bc1ede82b0537f2c63dd8abe6a7a"),
-];
-
-/// Whether `ensureSetup()` and `ensureGrammars(console.log, { silent: true })`
-/// would do nothing and print nothing: the directories exist, both models
-/// are downloaded and every grammar is cached with its pinned hash. When
-/// not, the command goes to Node, which downloads what is missing.
-pub fn setup_ready() -> bool {
-    let shared = shared_root();
-    if ![global_root(), shared.join("models"), shared.join("grammars")].iter().all(|d| d.exists()) {
-        return false;
-    }
-    let models = models_home().join("models");
-    let tier = crate::generation::model_tier(crate::generation::DEFAULT_MODEL_TIER).expect("the default tier exists");
-    let dense = tier.onnx_model.split('/').fold(models.clone(), |p, s| p.join(s)).join("onnx").join("model_quantized.onnx");
-    let colbert = crate::embed::COLBERT_MODEL.split('/').fold(models, |p, s| p.join(s));
-    if !dense.exists() || !colbert.exists() {
-        return false;
-    }
-    let grammars = models_home().join("grammars");
-    GRAMMARS.iter().all(|(name, sha)| {
-        std::fs::read(grammars.join(format!("tree-sitter-{name}.wasm"))).is_ok_and(|bytes| {
-            use sha2::Digest;
-            let digest = sha2::Sha256::digest(&bytes);
-            digest.iter().map(|b| format!("{b:02x}")).collect::<String>() == *sha
-        })
-    })
-}
-
 /// `onnxRuntimeLibrary()`: `onnxruntime-node` as `require.resolve` finds it
 /// from Node's CLI entry (`GMAX_NODE_ENTRY`, else the installed
 /// `dist/bin.js`), then its bundled library for this platform. Only the
@@ -219,7 +168,7 @@ pub struct LocalSync {
 }
 
 /// Node's direct mode: the project's store and MetaCache under a shared
-/// lease, embedded by gmaxd's ONNX embedder on the configured generation.
+/// lease (none on a dry run), embedded by gmaxd's ONNX embedder on the configured generation.
 pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<AtomicBool>>, progress: Arc<Mutex<Progress>>) -> anyhow::Result<LocalSync> {
     use crate::index::worker::EmbedWorker;
     use crate::lease::{Options, StoreLease};
@@ -240,26 +189,45 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             if let Ok(mut pr) = progress.lock() {
                 pr.update(p.processed as f64, p.indexed as f64, Some(&p.file_path), None);
             }
-            // `getWorkerPool()` right after the scan starts spawns the pool.
-            if p.file_path == "Scanning..." {
+        })),
+        // `getWorkerPool()` right after the scan starts spawns the pool, or
+        // throws when daemon startup is denied.
+        start_pool: Some(Box::new(|| match crate::cli::embed_local::spawn_denied() {
+            Some(denied) => Err(anyhow::anyhow!(denied)),
+            None => {
                 crate::cli::embed_local::spawn_pool();
+                Ok(())
             }
         })),
         timers: true,
         ..Default::default()
     };
     std::fs::create_dir_all(&paths.lancedb_dir)?;
-    let mut lease = StoreLease::acquire_shared(Options::new(&paths.lancedb_dir).role("gmax"))?;
+    // A dry run writes nothing, and Node's takes no lease.
+    let mut lease = if dry_run { None } else { Some(StoreLease::acquire_shared(Options::new(&paths.lancedb_dir).role("gmax"))?) };
     let outcome = (|| {
-        let mut meta = crate::index::cli::open_meta(&format!("{}/meta.lmdb", paths.cache_dir))?;
-        let models = models_home().join("models");
-        let embedder = crate::embed::Embedder::new(&models, Path::new(&onnx_runtime_library()))?;
-        let worker = PoolWorker(EmbedWorker { embedder: Arc::new(embedder) });
+        let meta_path = format!("{}/meta.lmdb", paths.cache_dir);
+        // A dry run reads Node's no-op MetaCache, and a quarantined run opens
+        // it read-only and stops when the pool is denied (`start_pool`).
+        let mut noop = crate::index::meta_port::MemoryMeta::new();
+        let mut lmdb = if dry_run { None } else { Some(crate::index::cli::open_meta(&meta_path).or_else(|e| {
+            if crate::cli::ipc::daemon_start_denied_reason().is_some() {
+                crate::meta::MetaCache::open(Path::new(&crate::walk::node_path::resolve(&meta_path)), true)
+            } else {
+                Err(e)
+            }
+        })?) };
+        let meta: &mut dyn crate::index::meta_port::MetaStore = match lmdb.as_mut() {
+            Some(m) => m,
+            None => &mut noop,
+        };
+        let threads = crate::embed::onnx_threads(std::env::var("GMAX_ONNX_THREADS").ok().as_deref());
+        let worker = PoolWorker(EmbedWorker { embedder: crate::cli::embed_local::shared_embedder(threads)? });
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let started = Instant::now();
         rt.block_on(async {
             let db = crate::write::table::WriteTable::connect(&paths.lancedb_dir).await?;
-            let result = initial_sync(&db, &mut meta, &worker, &options).await?;
+            let result = initial_sync(&db, meta, &worker, &options).await?;
             if !dry_run && (result.indexed > 0 || result.stale > 0 || result.final_policy_deletes > 0) {
                 let fts = Instant::now();
                 record_skipped_maintenance(&paths.lancedb_dir);
@@ -276,7 +244,7 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             Ok::<_, anyhow::Error>(LocalSync { result, chunk_count, fingerprint, rebuild_id })
         })
     })();
-    let released = lease.release();
+    let released = lease.as_mut().map_or(Ok(()), |l| l.release());
     let synced = outcome?;
     released?;
     Ok(synced)

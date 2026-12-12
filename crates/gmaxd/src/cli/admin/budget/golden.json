@@ -1,0 +1,205 @@
+{
+ "full": {
+  "at": 5000,
+  "completedAt": 5000,
+  "platform": "darwin",
+  "processes": [
+   {
+    "pid": 100,
+    "parentPid": 1,
+    "groupPid": 100,
+    "start": "Mon Dec 7 10:00:00 2026",
+    "role": "client",
+    "footprintMb": 120
+   },
+   {
+    "pid": 200,
+    "parentPid": 100,
+    "groupPid": 200,
+    "start": "Mon Dec 7 10:00:01 2026",
+    "role": "helper",
+    "footprintMb": 0.5
+   },
+   {
+    "pid": 300,
+    "parentPid": 1,
+    "groupPid": 300,
+    "start": "Mon Dec 7 10:00:02 2026",
+    "role": "daemon",
+    "footprintMb": 1536
+   }
+  ],
+  "aggregateFootprintMb": 1656.5,
+  "physicalFreeMb": 3,
+  "swapUsedMb": 1280,
+  "memoryPressure": "normal",
+  "kernelPressure": "ok",
+  "kernelBytes": 1024000,
+  "incompleteReasons": []
+ },
+ "linux": {
+  "at": 5000,
+  "completedAt": 5000,
+  "platform": "linux",
+  "processes": [],
+  "aggregateFootprintMb": null,
+  "physicalFreeMb": null,
+  "swapUsedMb": null,
+  "memoryPressure": "unsupported",
+  "kernelPressure": "unsupported",
+  "kernelBytes": null,
+  "incompleteReasons": []
+ },
+ "noFootprint": {
+  "at": 5000,
+  "completedAt": 5000,
+  "platform": "darwin",
+  "processes": [
+   {
+    "pid": 100,
+    "parentPid": 1,
+    "groupPid": 100,
+    "start": "Mon Dec 7 10:00:00 2026",
+    "role": "client",
+    "footprintMb": 1
+   },
+   {
+    "pid": 200,
+    "parentPid": 100,
+    "groupPid": 200,
+    "start": "Mon Dec 7 10:00:01 2026",
+    "role": "helper",
+    "footprintMb": null
+   },
+   {
+    "pid": 300,
+    "parentPid": 1,
+    "groupPid": 300,
+    "start": "Mon Dec 7 10:00:02 2026",
+    "role": "daemon",
+    "footprintMb": null
+   }
+  ],
+  "aggregateFootprintMb": null,
+  "physicalFreeMb": 3,
+  "swapUsedMb": 1280,
+  "memoryPressure": "normal",
+  "kernelPressure": "ok",
+  "kernelBytes": 1024000,
+  "incompleteReasons": [
+   "process footprint unavailable"
+  ]
+ },
+ "warn": {
+  "at": 5000,
+  "completedAt": 5000,
+  "platform": "darwin",
+  "processes": [
+   {
+    "pid": 100,
+    "parentPid": 1,
+    "groupPid": 100,
+    "start": "Mon Dec 7 10:00:00 2026",
+    "role": "client",
+    "footprintMb": 120
+   },
+   {
+    "pid": 200,
+    "parentPid": 100,
+    "groupPid": 200,
+    "start": "Mon Dec 7 10:00:01 2026",
+    "role": "helper",
+    "footprintMb": 0.5
+   },
+   {
+    "pid": 300,
+    "parentPid": 1,
+    "groupPid": 300,
+    "start": "Mon Dec 7 10:00:02 2026",
+    "role": "daemon",
+    "footprintMb": 1536
+   }
+  ],
+  "aggregateFootprintMb": 1656.5,
+  "physicalFreeMb": null,
+  "swapUsedMb": 1280,
+  "memoryPressure": "warn",
+  "kernelPressure": "ok",
+  "kernelBytes": 1024000,
+  "incompleteReasons": [
+   "physical free pages unavailable"
+  ]
+ },
+ "badPs": {
+  "at": 5000,
+  "completedAt": 5000,
+  "platform": "darwin",
+  "processes": [],
+  "aggregateFootprintMb": null,
+  "physicalFreeMb": 3,
+  "swapUsedMb": 1280,
+  "memoryPressure": "normal",
+  "kernelPressure": "ok",
+  "kernelBytes": 1024000,
+  "incompleteReasons": [
+   "process inventory could not be parsed"
+  ]
+ },
+ "check": {
+  "at": 5000,
+  "completedAt": 5000,
+  "platform": "darwin",
+  "processes": [
+   {
+    "pid": 100,
+    "parentPid": 1,
+    "groupPid": 100,
+    "start": "Mon Dec 7 10:00:00 2026",
+    "role": "client",
+    "footprintMb": 120
+   },
+   {
+    "pid": 200,
+    "parentPid": 100,
+    "groupPid": 200,
+    "start": "Mon Dec 7 10:00:01 2026",
+    "role": "helper",
+    "footprintMb": 0.5
+   },
+   {
+    "pid": 300,
+    "parentPid": 1,
+    "groupPid": 300,
+    "start": "Mon Dec 7 10:00:02 2026",
+    "role": "daemon",
+    "footprintMb": 1536
+   }
+  ],
+  "aggregateFootprintMb": 1656.5,
+  "physicalFreeMb": 3,
+  "swapUsedMb": 1280,
+  "memoryPressure": "normal",
+  "kernelPressure": "ok",
+  "kernelBytes": 1024000,
+  "incompleteReasons": []
+ },
+ "ledger": [
+  {
+   "version": 1,
+   "pid": 100,
+   "start": "Mon Dec 7 10:00:00 2026",
+   "nonce": "<n>",
+   "mb": 632,
+   "kind": "prune-helper"
+  }
+ ],
+ "overBudget": "ERR aggregate resource budget exceeded (8169/6144 MiB); heavy work paused",
+ "afterRelease": 0,
+ "latched": "critical host pressure; heavy work refused",
+ "critical": "ERR critical host pressure; heavy work refused",
+ "quarantined": "ERR heavy work refused: host safety stop: x",
+ "stale": "ERR resource sample stale or clock changed; heavy work paused",
+ "reaped": false,
+ "badRecord": "ERR unverified resource reservation; heavy work paused",
+ "tmp": "ERR interrupted resource reservation; heavy work paused"
+}

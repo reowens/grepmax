@@ -11,7 +11,7 @@ use crate::cli::store_access::daemon_bypassed;
 /// profile (its own embedding service), and the global config's tier and
 /// mode are the ones gmaxd's embedder runs. Otherwise the run goes to Node.
 pub fn indexes_in_process() -> bool {
-    !ipc::gemma2_profile() && crate::cli::embed_local::can_embed(&crate::generation::config::read_global_config(&global_root()))
+    !ipc::gemma2_profile() && crate::cli::embed_local::could_embed(&crate::generation::config::read_global_config(&global_root()))
 }
 
 /// `autostartDisabledNotice()`.

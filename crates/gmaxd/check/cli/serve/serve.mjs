@@ -16,11 +16,17 @@
 //          daemon error, startup failures, SIGTERM, ports, the idle
 //          shutdown, --background (exactly 1 process, -b in a group too)
 //   real   the Rust daemon (`gmaxd serve`) on a copy of /tmp/gmax-ipc-contract
+// The fake phase also runs `gmax search` against a stub HTTP server this
+// script registers for the repo, comparing each request it received.
+// A case with `intended` differs from Node on purpose (Node throws, or would
+// signal a process group): Rust's output, exit and servers.json are checked
+// against the case's expectation, and Node runs only where that is safe.
 // `--out` must be under /tmp and short: the daemon's socket path has a
 // length limit. Masked: pids, ports (as <P+n> from the side's base port),
 // startTime and Date. Shutdown time is kept as a bucket (fast, about 5 s).
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as nodeHttp from "node:http";
 import * as net from "node:net";
 import * as path from "node:path";
 
@@ -277,6 +283,50 @@ const post = (body, extra = "") => {
   return Buffer.concat([Buffer.from(`POST /search HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${b.length}\r\n${extra}\r\n`), b]);
 };
 const search = (obj, extra) => post(JSON.stringify(obj), extra);
+
+// A per-project server for `gmax search`: each request's method, target,
+// content type and body is recorded; `spec.health` and `spec.search` are
+// `{status, body, chunked}` or "close".
+const STUB_RESULTS = [
+  { path: `${OUT}/r/src/a.ts`, metadata: { path: `${OUT}/r/src/a.ts` }, score: 0.9, startLine: 1, endLine: 1, content: "export const a = 1;", role: "DEFINITION", defined_symbols: ["a"] },
+  { path: `${OUT}/r/src/b.ts`, metadata: { path: `${OUT}/r/src/b.ts` }, score: 0.4, startLine: 3, endLine: 4, content: "const b = 2;\nexport { b };" },
+];
+function httpStub(port, spec) {
+  const lines = [];
+  const sockets = new Set();
+  const server = nodeHttp.createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      lines.push(`${req.method} ${req.url} ${req.headers["content-type"] ?? "-"} ${body}`);
+      const health = req.url === "/health";
+      const r = (health ? spec.health : spec.search) ?? { body: health ? { ok: true, capabilities: { perFileSearch: 1, historySearch: 1 } } : { results: STUB_RESULTS } };
+      if (r === "close") return req.socket.destroy();
+      const text = typeof r.body === "string" ? r.body : JSON.stringify(r.body);
+      const headers = { "Content-Type": "application/json", Connection: "close" };
+      if (!r.chunked) headers["Content-Length"] = Buffer.byteLength(text);
+      res.writeHead(r.status ?? 200, headers);
+      if (r.chunked) res.write(text.slice(0, 5));
+      res.end(r.chunked ? text.slice(5) : text);
+    });
+  });
+  server.on("connection", (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+  });
+  return new Promise((resolve) =>
+    server.listen(port, "127.0.0.1", () =>
+      resolve({
+        lines,
+        close: () =>
+          new Promise((r) => {
+            for (const s of sockets) s.destroy();
+            server.close(() => r());
+          }),
+      }),
+    ),
+  );
+}
 
 // --- Ports and processes ----------------------------------------------------
 
@@ -574,8 +624,93 @@ const realRequests = [
   S({ query: "math", exclude: ["tests"], lang: "py" }), S({ query: "history guide", history: true }), S({ query: "math", role: "DEFINITION", file: "math.ts" }),
   S({ query: "math", path: "../outside" }), S({ query: "zzqx unmatched words", limit: 2 }),
 ];
-add({ phase: "real", name: "fixture", argv: ["serve", "-p", "{P}"], cwd: fixtureRepo, requests: realRequests, stop: "SIGTERM" });
+const realClients = [["search", "add two numbers"], ["search", "math", "--per-file", "1", "-m", "3", "--plain"], ["search", "calculator total", "--compact"], ["search", "math", "src"]];
+add({ phase: "real", name: "fixture", argv: ["serve", "-p", "{P}"], cwd: fixtureRepo, requests: realRequests, clients: realClients, stop: "SIGTERM" });
 add({ phase: "real", name: "fixture background", argv: ["serve", "-b", "-p", "{P}"], cwd: fixtureRepo, background: true, requests: [H(), S({ query: "add" })], stop: "SIGTERM" });
+
+// Odd servers.json: Node throws a TypeError (exit 1, a stack trace) on a
+// file that is not an array or an entry that is not an object, and treats a
+// pid of text, [] (0), 0 or -1 as running. Rust refuses the file with 1 line,
+// leaving it as it was, and prunes any pid that is not a whole number from 1.
+// Node never runs `serve stop` on those pids: it would signal its own process
+// group, or every process.
+const registryFile = path.join(data, "servers.json");
+const unreadable = `Cannot read the server registry ${registryFile}: it must be a JSON array of server objects.\n`;
+const THROWS = "Node throws a TypeError; Rust refuses with 1 line and leaves the file";
+for (const body of ["{}", '"str"', "[null]", "5"]) {
+  for (const argv of [["serve", "status"], ["serve", "stop"], ["serve", "stop", "--all"], ["serve", "-p", "1"]]) {
+    add({ phase: "cli", name: `registry ${body}`, argv, servers: () => body, intended: { reason: THROWS, stderr: unreadable, exit: 1, servers: [body, body] } });
+  }
+}
+add({ phase: "cli", name: "registry [5]", argv: ["serve", "status"], servers: () => "[5]", intended: { reason: "Node prunes an entry that is not an object; the ruling refuses it", stderr: unreadable, exit: 1, servers: ["[5]", "[5]"] } });
+add({ phase: "cli", name: "registry pid true", argv: ["serve", "status"], servers: () => '[{"pid":true,"port":1,"projectRoot":"/z"}]' });
+for (const [what, pid] of [["text", () => JSON.stringify(String(process.pid))], ["[]", () => "[]"], ["0", () => "0"], ["-1", () => "-1"]]) {
+  const body = () => `[{"pid":${pid()},"port":1,"projectRoot":${JSON.stringify(repo)}}]`;
+  // signal 0 only, so Node's side is safe to run.
+  add({ phase: "cli", name: `registry pid ${what}`, argv: ["serve", "status"], servers: body, intended: { reason: "Node lists a pid it coerces; Rust prunes it", stdout: "No running servers found.\n", stderr: "", exit: 0, servers: ["[]", "[]"] } });
+  for (const argv of [["serve", "stop"], ["serve", "stop", "--all"]]) {
+    add({
+      phase: "cli",
+      name: `registry pid ${what}, Rust only`,
+      argv,
+      servers: body,
+      intended: { reason: "Node would signal a coerced pid; never run there", nodeSkip: true, stdout: argv.length === 3 ? "Stopped 0 servers.\n" : `No server found for ${repo}\n`, stderr: "", exit: 0, servers: ["[]", "[]"] },
+    });
+  }
+}
+// Node's process.kill refuses a fraction before signalling, so both prune it.
+for (const argv of [["serve", "status"], ["serve", "stop"], ["serve", "stop", "--all"]]) {
+  add({ phase: "cli", name: "registry pid 1.5", argv, servers: () => `[{"pid":1.5,"port":1,"projectRoot":${JSON.stringify(repo)}}]` });
+}
+
+// search: the per-project server answers it.
+const SS = (name, argv, stub = {}, more = {}) => add({ phase: "fake", name: `server search, ${name}`, argv: ["search", ...argv], stub, ...more });
+SS("text", ["find add"]);
+SS("agent", ["find add", "--agent"]);
+SS("agent imports explain", ["find add", "--agent", "--imports", "--explain"]);
+SS("compact", ["find add", "--compact"]);
+SS("compact plain", ["find add", "--compact", "--plain", "--scores"]);
+SS("skeleton", ["find add", "--skeleton", "-m", "1"]);
+SS("content scores", ["find add", "--content", "--scores"]);
+SS("min score", ["find add", "--min-score", "0.5"]);
+SS("min score all", ["find add", "--min-score", "2", "--agent"]);
+SS("-m text", ["q", "-m", "x"]);
+SS("-m 3 and filters", ["q", "-m", "3", "--file", "a.ts", "--lang", "ts", "--role", "DEFINITION", "--exclude", "tests", "--exclude", "x,y"]);
+SS("path", ["q", "src"]);
+SS("path and --in", ["q", "src", "--in", "tests", "--in", "src,x"]);
+SS("empty file filter", ["q", "--file", ""]);
+SS("name, symbol and llm ignored", ["q", "--name", "zzz", "--symbol", "--context-for-llm"]);
+SS("per file", ["q", "--per-file", "2"]);
+SS("per file, no capability", ["q", "--per-file", "2"], { health: { body: { capabilities: { perFileSearch: "1" } } } });
+SS("history", ["q", "--history"]);
+SS("history, health 500", ["q", "--history"], { health: { status: 500, body: {} } });
+SS("history, health null", ["q", "--history"], { health: { body: "null" } });
+SS("empty", ["q"], { search: { body: { results: [] } } });
+SS("empty agent", ["q", "--agent"], { search: { body: { results: [] } } });
+SS("empty compact", ["q", "--compact"], { search: { body: { results: [] } } });
+SS("empty skeleton", ["q", "--skeleton"], { search: { body: { results: [] } } });
+SS("warnings", ["q"], { search: { body: { results: STUB_RESULTS, warnings: ["Full-text search unavailable — results may be less precise", " a\nb ", 5, "a b"] } } });
+SS("warnings agent", ["q", "--agent"], { search: { body: { results: [], warnings: ["w"] } } });
+SS("chunked", ["q"], { search: { chunked: true, body: { results: STUB_RESULTS } } });
+SS("numbers", ["q", "--agent"], { search: { body: '{"results":[{"path":"' + OUT + '/r/src/a.ts","score":1e21,"startLine":1.0}]}' } });
+SS("BOM", ["q"], { search: { body: '\ufeff{"results":[]}' } });
+SS("500", ["q"], { search: { status: 500, body: { results: STUB_RESULTS } } });
+SS("201", ["q"], { search: { status: 201, body: { results: STUB_RESULTS } } });
+SS("bad json", ["q"], { search: { body: "not json" } });
+SS("null body", ["q"], { search: { body: "null" } });
+SS("results not array, warnings first", ["q"], { search: { body: { results: "x", warnings: ["printed first"] } } });
+SS("null result", ["q"], { search: { body: { results: [null] } } });
+SS("closes", ["q"], { search: "close" });
+SS("port as text", ["q"], {}, { stubPort: "text" });
+SS("port refused", ["q"], {}, { stubPort: "refused" });
+SS("port missing", ["q"], {}, { stubPort: "missing" });
+SS("other root", ["q"], {}, { stubRoot: neutral });
+SS("all projects", ["q", "--all-projects"]);
+SS("dead entry pruned", ["q"], {}, { stubExtra: [entry(999999, 1, neutral)] });
+add({ phase: "fake", name: "search, dead entry pruned, no server", argv: ["search", "q"], servers: () => [entry(999999, 1, repo)] });
+for (const body of ["{}", "[null]"]) {
+  add({ phase: "fake", name: `search, registry ${body}`, argv: ["search", "q"], servers: () => body, intended: { reason: THROWS, stderr: unreadable, exit: 1, servers: [body, body] } });
+}
 
 // --- Running ----------------------------------------------------------------
 
@@ -617,6 +752,12 @@ async function runSide(side, c) {
   fs.rmSync(nodeCalls, { force: true });
   const fake = c.phase === "fake" ? await fakeDaemon(path.join(data, "daemon.sock"), c.daemon) : null;
   const base = c.phase === "cli" ? 0 : await freeBase();
+  const stub = c.stub ? await httpStub(base + 11, c.stub) : null;
+  if (stub) {
+    const port = c.stubPort === "missing" ? undefined : { text: String(base + 11), refused: base + 10 }[c.stubPort] ?? base + 11;
+    const mine = { pid: process.pid, port, projectRoot: c.stubRoot ?? repo, startTime: 1 };
+    fs.writeFileSync(path.join(gmaxHome, "servers.json"), JSON.stringify([...(c.stubExtra ?? []), mine], null, 2));
+  }
   const held = c.hold ? await hold(c.hold.map((k) => base + k)) : [];
   const sub = (a) => a.replaceAll("{P}", String(base));
   const env = envFor({ env: Object.fromEntries(Object.entries(c.env ?? {}).map(([k, v]) => [k, v === undefined ? v : sub(v)])) }, side, gmaxHome);
@@ -629,7 +770,7 @@ async function runSide(side, c) {
   child.stdout.on("data", (d) => (stdout += d));
   child.stderr.on("data", (d) => (stderr += d));
   const exited = new Promise((r) => child.on("exit", (code, signal) => r((exit = { code, signal }))));
-  const out = { http: [], servers: [], logs: {} };
+  const out = { http: [], servers: [], logs: {}, clients: [] };
 
   let serverPid = child.pid;
   if (c.background) {
@@ -684,6 +825,18 @@ async function runSide(side, c) {
     out.http.push(mask(await http(port, r), base));
   }
   if (fake) fake.state.reply = null;
+  // The same side's `gmax search` while this server is registered.
+  for (const a of c.clients ?? []) {
+    if (down()) break;
+    const cl = spawn(command, side === "node" ? [NODE_ENTRY, ...a] : a, { cwd: c.cwd ?? repo, env, stdio: ["ignore", "pipe", "pipe"] });
+    let so = "";
+    let se = "";
+    cl.stdout.on("data", (d) => (so += d));
+    cl.stderr.on("data", (d) => (se += d));
+    const code = await Promise.race([new Promise((r) => cl.on("exit", (code, signal) => r(code ?? signal))), sleep(30_000).then(() => "running")]);
+    if (code === "running") cl.kill("SIGKILL");
+    out.clients.push(mask(`$ gmax ${a.join(" ")}\n${so}${se}[exit ${code}]`, base));
+  }
   let open = null;
   if (c.open && !down()) {
     open = http(port, c.open);
@@ -717,12 +870,14 @@ async function runSide(side, c) {
   await Promise.race([exited, sleep(5000)]);
   stopScratchProcesses(realDaemon ? [realDaemon.pid] : []);
   if (fake && !(c.requests ?? []).some((r) => r.dropDaemon)) await fake.close();
+  if (stub) await stub.close();
   const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];
   return {
     stdout: mask(stdout, base),
     stderr: mask(stderr, base),
     exit: exit ? `${exit.code ?? exit.signal}` : "running",
     ...out,
+    stub: stub ? stub.lines.map((l) => mask(l, base)) : [],
     ipc: fake ? (c.ipcSet ? [...new Set(fake.lines.map((l) => mask(l, base)))].sort() : fake.lines.map((l) => mask(l, base))) : [],
     handoffs,
   };
@@ -731,7 +886,19 @@ async function runSide(side, c) {
 let realDaemon = null;
 const results = [];
 const label = (c) => `[${c.phase}] ${c.name ? `${c.name}: ` : ""}gmax ${c.argv.join(" ")}${c.env ? ` ${JSON.stringify(c.env)}` : ""}${c.cwd ? ` (cwd ${c.cwd})` : ""}`;
-const KEYS = ["stdout", "stderr", "exit", "http", "servers", "logs", "shutdown", "killed", "ipc", "handoffs", "procs"];
+const KEYS = ["stdout", "stderr", "exit", "http", "servers", "logs", "shutdown", "killed", "stub", "clients", "ipc", "handoffs", "procs"];
+
+// An intended difference: Rust's side against the case's expectation.
+function intendedMet(c, rust) {
+  const want = c.intended;
+  const misses = [];
+  if (rust.stdout !== (want.stdout ?? "")) misses.push("stdout");
+  if (rust.stderr !== want.stderr) misses.push("stderr");
+  if (rust.exit !== String(want.exit)) misses.push("exit");
+  if (want.servers && JSON.stringify(rust.servers) !== JSON.stringify(want.servers)) misses.push("servers");
+  if (rust.handoffs.length) misses.push("handoffs");
+  return misses;
+}
 try {
   for (const c of cases) {
     const name = label(c);
@@ -739,11 +906,17 @@ try {
     if (c.phase === "real" && !realDaemon) realDaemon = await startRealDaemon();
     let node, rust;
     try {
-      node = await runSide("node", c);
+      node = c.intended?.nodeSkip ? null : await runSide("node", c);
       rust = await runSide("rust", c);
     } catch (e) {
       results.push({ label: name, same: false, error: String(e.stack) });
       console.log(`DIFF  ${name}  harness(${e.message})`);
+      continue;
+    }
+    if (c.intended) {
+      const misses = intendedMet(c, rust);
+      results.push({ label: name, same: misses.length === 0, intended: c.intended.reason, misses, node, rust });
+      console.log(`${misses.length ? "DIFF" : "intended"}  ${name}  (${misses.length ? `not as expected: ${misses.join(", ")}` : c.intended.reason})`);
       continue;
     }
     const differs = KEYS.filter((k) => JSON.stringify(node[k]) !== JSON.stringify(rust[k]));
@@ -762,6 +935,11 @@ try {
 
 fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
 const diff = results.filter((r) => !r.same).length;
+const intended = results.filter((r) => r.intended);
+const compared = results.length - intended.length;
 const requests = results.reduce((n, r) => n + (r.node?.http?.length ?? 0), 0);
-console.log(`\n${results.length - diff} of ${results.length} cases byte-equal (${requests} HTTP exchanges); results in ${path.join(OUT, "results.json")}`);
+console.log(
+  `\n${compared - results.filter((r) => !r.same && !r.intended).length} of ${compared} cases byte-equal (${requests} HTTP exchanges); ` +
+    `${intended.filter((r) => r.same).length} of ${intended.length} intended differences as expected; results in ${path.join(OUT, "results.json")}`,
+);
 process.exit(diff ? 1 : 0);

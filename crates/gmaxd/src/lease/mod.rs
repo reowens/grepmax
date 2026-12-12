@@ -258,22 +258,32 @@ fn read_owner(path: &Path) -> Option<Owner> {
 
 /// `writeOwnerAtomic`: exclusive create of `<file>.<nonce>.tmp` at 0600,
 /// rename over the target; `durable` syncs the file and its folder.
-fn write_owner_atomic(path: &Path, owner: &Owner, durable: bool) -> io::Result<()> {
+/// `writeOwnerAtomic`. A failed `open` or `rename` reads as Node's error
+/// and still downcasts to its `io::Error`, so the errno checks keep working.
+fn write_owner_atomic(path: &Path, owner: &Owner, durable: bool) -> Result<()> {
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".{}.tmp", owner.nonce));
     let temp = PathBuf::from(temp);
     {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp)?;
+        let mut file =
+            fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e| node_error(e, "open", &temp, None))?;
         file.write_all(format!("{}\n", owner.to_json()).as_bytes())?;
         if durable {
             file.sync_all()?;
         }
     }
-    fs::rename(&temp, path)?;
+    fs::rename(&temp, path).map_err(|e| node_error(e, "rename", &temp, Some(path)))?;
     if durable {
         fs::File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
     }
     Ok(())
+}
+
+/// `e` with Node's `fs` error text as its message.
+fn node_error(e: io::Error, syscall: &str, path: &Path, dest: Option<&Path>) -> anyhow::Error {
+    let dest = dest.map(|d| d.to_string_lossy().into_owned());
+    let text = crate::cli::out::node_fs_error(&e, syscall, &path.to_string_lossy(), dest.as_deref());
+    anyhow::Error::new(e).context(text)
 }
 
 fn rm_force(path: &Path) -> io::Result<()> {
@@ -354,10 +364,10 @@ impl StoreLease {
                     let mut temp = ctx.paths.intent_dir.as_os_str().to_owned();
                     temp.push(format!(".{}.tmp", ctx.owner.nonce));
                     let temp = PathBuf::from(temp);
-                    let made = (|| {
-                        fs::create_dir(&temp)?;
+                    let made = (|| -> Result<()> {
+                        fs::create_dir(&temp).map_err(|e| node_error(e, "mkdir", &temp, None))?;
                         write_owner_atomic(&temp.join("owner.json"), &ctx.owner, false)?;
-                        fs::rename(&temp, &ctx.paths.intent_dir)
+                        fs::rename(&temp, &ctx.paths.intent_dir).map_err(|e| node_error(e, "rename", &temp, Some(&ctx.paths.intent_dir)))
                     })();
                     let cleaned = rm_rf(&temp);
                     made?;

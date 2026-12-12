@@ -6,9 +6,10 @@
 //! `417`, and the parser's `400`/`431` refusals.
 //!
 //! The idle timer is armed unless `--no-idle-timeout`: 30 minutes, or
-//! `GMAX_SERVE_IDLE_TIMEOUT_MS`. Node's CLI runs, before anything prints, for a
-//! `servers.json` that Node would throw on (not an array, a `null` entry) or
-//! whose `pid` is neither a number nor missing.
+//! `GMAX_SERVE_IDLE_TIMEOUT_MS`. A `servers.json` that Node throws on (not an
+//! array, an entry that is not an object) is refused with 1 line and exit 1,
+//! the file left as it was; a `pid` that is not a whole number from 1 up is
+//! never signalled and its entry is pruned (`valid_pid`).
 
 use super::add::{BLOCKED_ROOTS_DESCRIPTION, is_blocked_project_root};
 use crate::cli::admin::jsobj::{js_parse, js_pretty};
@@ -19,7 +20,7 @@ use crate::cli::parse::Invocation;
 use crate::cli::read::common::{flag, opt_str, resolve_scope, trim};
 use crate::cli::read::search_libs::format_search_warnings;
 use crate::cli::store_access::js_string;
-use crate::cli::{hand_off, ipc, js_json, original_argv};
+use crate::cli::{ipc, js_json, original_argv};
 use crate::paths::{ContainOptions, resolve_contained_path};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -71,19 +72,23 @@ fn registry_path() -> std::path::PathBuf {
     global_root().join("servers.json")
 }
 
-/// `loadRegistry()`: `None` when Node would throw on the entries
-/// (`servers.filter` on a non-array, `s.pid` on `null`), or a `pid` whose
-/// `process.kill` coercion this port does not follow.
-fn load_registry() -> Option<Vec<Value>> {
-    let Ok(text) = std::fs::read_to_string(registry_path()) else { return Some(vec![]) };
-    let Some(parsed) = js_parse(&text) else { return Some(vec![]) };
-    let Value::Array(items) = parsed else { return None };
-    let readable = items.iter().all(|s| match s {
-        Value::Null => false,
-        Value::Object(o) => matches!(o.get("pid"), None | Some(Value::Null) | Some(Value::Number(_))),
-        _ => true,
-    });
-    readable.then_some(items)
+/// The 1 line a command prints, exiting 1, for a registry Node throws on.
+fn unreadable_registry() -> String {
+    format!("Cannot read the server registry {}: it must be a JSON array of server objects.", registry_path().display())
+}
+
+/// `loadRegistry()` over the file's text: a missing file or bad JSON is no
+/// servers, as in Node. A file that is not an array, or an entry that is not
+/// an object, is `Err`: Node throws a TypeError there, and this port refuses
+/// and leaves the file alone instead.
+fn parse_registry(text: Option<&str>) -> Result<Vec<Value>, ()> {
+    let Some(parsed) = text.and_then(js_parse) else { return Ok(vec![]) };
+    let Value::Array(items) = parsed else { return Err(()) };
+    if items.iter().all(Value::is_object) { Ok(items) } else { Err(()) }
+}
+
+fn load_registry() -> Result<Vec<Value>, String> {
+    parse_registry(std::fs::read_to_string(registry_path()).ok().as_deref()).map_err(|_| unreadable_registry())
 }
 
 fn save_registry(servers: &[Value]) {
@@ -94,14 +99,19 @@ fn save_registry(servers: &[Value]) {
     }
 }
 
+/// A pid this port may signal: a whole JSON number from 1 to `i32::MAX`.
+/// Node's `process.kill` coerces text, `[]` (0) and negatives, and 0 or -1
+/// would signal a process group or every process; those entries count as
+/// not running here, so they are pruned and never signalled.
+fn valid_pid(pid: Option<&Value>) -> Option<i32> {
+    let n = pid?.as_f64()?;
+    (n.fract() == 0.0 && n >= 1.0 && n <= i32::MAX as f64).then_some(n as i32)
+}
+
 /// `isProcessRunning(pid)`: `process.kill(pid, 0)` succeeding.
 fn is_process_running(pid: Option<&Value>) -> bool {
-    let Some(n) = pid.and_then(Value::as_f64) else { return false };
-    if n.fract() != 0.0 || n < i32::MIN as f64 || n > i32::MAX as f64 {
-        return false;
-    }
     // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(n as i32, 0) == 0 }
+    valid_pid(pid).is_some_and(|n| unsafe { libc::kill(n, 0) == 0 })
 }
 
 fn pid_of(s: &Value) -> Option<&Value> {
@@ -109,33 +119,32 @@ fn pid_of(s: &Value) -> Option<&Value> {
 }
 
 /// `listServers()`: the live entries, saving the registry when it pruned any.
-fn list_servers() -> Option<Vec<Value>> {
+pub(crate) fn list_servers() -> Result<Vec<Value>, String> {
     let servers = load_registry()?;
     let active: Vec<Value> = servers.iter().filter(|s| is_process_running(pid_of(s))).cloned().collect();
     if active.len() != servers.len() {
         save_registry(&active);
     }
-    Some(active)
+    Ok(active)
 }
 
-fn server_for_project(servers: &[Value], root: &str) -> Option<Value> {
+pub(crate) fn server_for_project(servers: &[Value], root: &str) -> Option<Value> {
     servers.iter().find(|s| s.get("projectRoot").and_then(Value::as_str) == Some(root)).cloned()
 }
 
+/// `registerServer(info)`; an unreadable registry is left as it is.
 fn register_server(pid: u32, port: u16, root: &str, start: f64) {
-    let mut servers: Vec<Value> = load_registry()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| is_process_running(pid_of(s)))
-        .filter(|s| s.get("projectRoot").and_then(Value::as_str) != Some(root))
-        .collect();
+    let Ok(servers) = load_registry() else { return };
+    let mut servers: Vec<Value> =
+        servers.into_iter().filter(|s| is_process_running(pid_of(s))).filter(|s| s.get("projectRoot").and_then(Value::as_str) != Some(root)).collect();
     servers.push(json!({"pid": pid, "port": port, "projectRoot": root, "startTime": start}));
     save_registry(&servers);
 }
 
+/// `unregisterServer(pid)`; an unreadable registry is left as it is.
 fn unregister_server(pid: u32) {
-    let servers: Vec<Value> =
-        load_registry().unwrap_or_default().into_iter().filter(|s| pid_of(s).and_then(Value::as_f64) != Some(pid as f64)).collect();
+    let Ok(servers) = load_registry() else { return };
+    let servers: Vec<Value> = servers.into_iter().filter(|s| pid_of(s).and_then(Value::as_f64) != Some(pid as f64)).collect();
     save_registry(&servers);
 }
 
@@ -146,7 +155,13 @@ fn js_str(v: Option<&Value>) -> String {
 // --- serve status / serve stop ----------------------------------------------
 
 fn status() -> i32 {
-    let Some(servers) = list_servers() else { return hand_off() };
+    let servers = match list_servers() {
+        Ok(s) => s,
+        Err(e) => {
+            out::error(&e);
+            return 1;
+        }
+    };
     if servers.is_empty() {
         out::log("No running servers found.");
         return 0;
@@ -160,9 +175,9 @@ fn status() -> i32 {
 
 /// `process.kill(pid, "SIGTERM")`; `Err` is its error's text.
 fn kill_term(pid: Option<&Value>) -> Result<(), String> {
-    let n = pid.and_then(Value::as_f64).unwrap_or(f64::NAN);
-    // SAFETY: SIGTERM to a pid the registry lists as live.
-    if unsafe { libc::kill(n as i32, libc::SIGTERM) } == 0 {
+    let Some(n) = valid_pid(pid) else { return Err("Error: kill EINVAL".into()) };
+    // SAFETY: SIGTERM to a positive pid the registry lists as live.
+    if unsafe { libc::kill(n, libc::SIGTERM) } == 0 {
         Ok(())
     } else {
         Err(format!("Error: kill {}", ipc::errno_name(&std::io::Error::last_os_error())))
@@ -170,11 +185,14 @@ fn kill_term(pid: Option<&Value>) -> Result<(), String> {
 }
 
 fn stop(inv: &Invocation) -> i32 {
-    if load_registry().is_none() {
-        return hand_off();
-    }
+    let servers = match list_servers() {
+        Ok(s) => s,
+        Err(e) => {
+            out::error(&e);
+            return 1;
+        }
+    };
     if flag(inv, "all") {
-        let servers = list_servers().unwrap_or_default();
         let mut count = 0;
         for s in &servers {
             match kill_term(s.get("pid")) {
@@ -186,7 +204,7 @@ fn stop(inv: &Invocation) -> i32 {
         return 0;
     }
     let root = crate::cli::project::find_project_root(&cwd());
-    let Some(server) = list_servers().and_then(|s| server_for_project(&s, &root)) else {
+    let Some(server) = server_for_project(&servers, &root) else {
         out::log(&format!("No server found for {root}"));
         return 0;
     };
@@ -244,7 +262,13 @@ fn serve(inv: &Invocation) -> i32 {
         out::error("--cpu is now configured on the daemon. Run `gmax config --embed-mode cpu`, then start serve again.");
         return 1;
     }
-    let Some(servers) = list_servers() else { return hand_off() };
+    let servers = match list_servers() {
+        Ok(s) => s,
+        Err(e) => {
+            out::error(&e);
+            return 1;
+        }
+    };
     if let Some(existing) = server_for_project(&servers, &root)
         && is_process_running(existing.get("pid"))
     {
@@ -1299,6 +1323,33 @@ mod tests {
         assert_eq!(idle_timeout(Some("999999999")), Duration::from_millis(999_999_999));
         for bad in ["", "0", "-5", "05", "1.5", " 500", "5e2", "1000000000", "+5"] {
             assert_eq!(idle_timeout(Some(bad)), Duration::from_secs(30 * 60), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_a_whole_positive_pid_is_ever_signalled() {
+        assert_eq!(valid_pid(Some(&json!(1234))), Some(1234));
+        assert_eq!(valid_pid(Some(&json!(1234.0))), Some(1234));
+        assert_eq!(valid_pid(Some(&json!(i32::MAX))), Some(i32::MAX));
+        for bad in [json!(0), json!(-1), json!(1.5), json!("1234"), json!([]), json!(true), json!(null), json!(2147483648i64), json!({})] {
+            assert_eq!(valid_pid(Some(&bad)), None, "{bad}");
+        }
+        assert_eq!(valid_pid(None), None);
+        assert!(!is_process_running(Some(&json!([]))));
+        assert!(!is_process_running(Some(&json!(0))));
+        assert!(!is_process_running(Some(&json!(-1))));
+        assert_eq!(kill_term(Some(&json!([]))), Err("Error: kill EINVAL".into()));
+        assert_eq!(kill_term(Some(&json!(0))), Err("Error: kill EINVAL".into()));
+    }
+
+    #[test]
+    fn a_registry_node_throws_on_is_refused() {
+        assert_eq!(parse_registry(None), Ok(vec![]));
+        assert_eq!(parse_registry(Some("{nope")), Ok(vec![]));
+        assert_eq!(parse_registry(Some("[]")), Ok(vec![]));
+        assert_eq!(parse_registry(Some(r#"[{"pid":true},{}]"#)), Ok(vec![json!({"pid": true}), json!({})]));
+        for bad in ["{}", "\"str\"", "5", "null", "[null]", "[5]", r#"[{"pid":1},"x"]"#, "[[]]"] {
+            assert_eq!(parse_registry(Some(bad)), Err(()), "{bad}");
         }
     }
 }

@@ -18,6 +18,7 @@ pub(crate) mod search;
 pub(crate) mod search_format;
 pub(crate) mod search_libs;
 mod search_render;
+mod search_server;
 pub(crate) mod impact;
 mod trace;
 mod trace_evidence;
@@ -33,7 +34,7 @@ pub const COMMANDS: &[&str] = &["peek", "dead", "audit", "similar", "surprises",
 pub fn run(inv: &Invocation) -> i32 {
     match inv.cmd.name.as_str() {
         "peek" => peek::run(inv),
-        "search" => search::run(inv),
+        "search" => search::run(piped_agent(inv).as_ref().unwrap_or(inv)),
         "trace" => trace::run(inv),
         "impact" => impact::run(inv),
         "dead" => dead::run(inv),
@@ -50,6 +51,20 @@ pub fn run(inv: &Invocation) -> i32 {
         "diff" | "recent" => deprecated(&inv.cmd.name),
         other => unreachable!("{other} is not a ported read command"),
     }
+}
+
+/// `SEARCH_VIEW_FLAGS` in `search.ts`: piped output with none of the options
+/// that choose a view gets `--agent`'s view, since the reader is most likely
+/// an agent. `None` keeps the invocation as given.
+fn piped_agent(inv: &Invocation) -> Option<Invocation> {
+    use std::io::IsTerminal;
+    const VIEW_FLAGS: [&str; 7] = ["agent", "compact", "plain", "content", "scores", "contextForLlm", "skeleton"];
+    if std::io::stdout().is_terminal() || VIEW_FLAGS.iter().any(|f| common::flag(inv, f)) {
+        return None;
+    }
+    let mut opts = inv.opts.clone();
+    opts.insert("agent".into(), serde_json::Value::Bool(true));
+    Some(Invocation { path: inv.path.clone(), cmd: inv.cmd, opts, globals: inv.globals.clone(), args: inv.args.clone(), raw: inv.raw.clone() })
 }
 
 /// `diff.ts` and `recent.ts`: retired, each says so and exits 1.

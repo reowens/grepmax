@@ -322,11 +322,13 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let idle_every = std::time::Duration::from_millis(daemon::control::idle::CHECK_INTERVAL_MS);
     let mut idle = tokio::time::interval_at(tokio::time::Instant::now() + idle_every, idle_every);
     let mut compromised = false;
+    let mut by_signal = false;
     loop {
         tokio::select! {
             _ = stop_rx.recv() => break,
             _ = tick.tick() => {
                 if walk::watch::cli::SIGNALLED.load(std::sync::atomic::Ordering::SeqCst) {
+                    by_signal = true;
                     break;
                 }
                 if control.as_ref().is_some_and(|c| c.compromised()) {
@@ -434,7 +436,13 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     if compromised {
         std::process::exit(0);
     }
-    watched.and(stopped)
+    let result = watched.and(stopped);
+    // `gracefulExit(0, { bySignal })`: a clean stop on SIGTERM or SIGINT ends
+    // by that signal, which a service manager counts as clean.
+    if by_signal && result.is_ok() {
+        walk::watch::cli::exit_by_signal();
+    }
+    result
 }
 
 /// Peak resident memory and CPU time of this process, from /proc.

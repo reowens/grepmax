@@ -94,22 +94,27 @@ fn check(store: &Path) -> Result<()> {
     }
 }
 
-/// `prune.py` prune: the protected set, the bounded eligible list, the
-/// explicit-version cleanup and the checks after it.
-async fn prune(
+/// `prune.py` prune: the protected set, the eligible list (the oldest
+/// `max_versions` of it when given), the explicit-version cleanup and the
+/// checks after it. `admit` is the deletion admission, run just before
+/// anything is deleted: the daemon's own disk and mutation check, or
+/// `gmax recover`'s recovery admission.
+#[allow(clippy::too_many_arguments)]
+pub async fn prune<F: Fn() -> Result<()>>(
     store: &Path,
     root: &Path,
     expected: u64,
     cutoff_ms: i64,
-    max_versions: usize,
+    max_versions: Option<usize>,
     owner: &ExclusiveCheck,
     stop: Option<&AtomicBool>,
+    admit: &F,
 ) -> Result<Value> {
     ensure!(root.is_dir() && root.extension().is_some_and(|e| e == "lance"), "Cleanup requires a local Lance table directory");
     owner.verify(store)?;
     ensure!(expected >= 1, "Cleanup requires a positive current version");
     ensure!(cutoff_ms <= now_ms(), "Cleanup cutoff must not be in the future");
-    ensure!((1..=128).contains(&max_versions), "Invalid bounded prune version count");
+    ensure!(max_versions.is_none_or(|n| (1..=128).contains(&n)), "Invalid bounded prune version count");
     let (before_bytes, before_allocated, before_free) = host::measure(root)?;
     let ds = open(root, None).await?;
     ensure!(ds.version().version == expected && ds.latest_version_id().await? == expected, "Table changed before cleanup");
@@ -132,8 +137,10 @@ async fn prune(
         }
     }
     let eligible = versions.len();
-    versions.sort_unstable();
-    versions.truncate(max_versions);
+    if let Some(n) = max_versions {
+        versions.sort_unstable();
+        versions.truncate(n);
+    }
     let retained: BTreeSet<u64> = all_versions.iter().map(|v| v.version).filter(|v| !versions.contains(v)).collect();
     ensure!(ds.latest_version_id().await? == expected, "Table or exclusive ownership changed during cleanup admission");
     owner.verify(store)?;
@@ -144,7 +151,7 @@ async fn prune(
     }
     // The deletion admission: the parent's check again before deleting.
     ensure!(!stopped(stop), CANCELLED);
-    check(store)?;
+    admit()?;
     ensure!(ds.latest_version_id().await? == expected, "Table or exclusive ownership changed at deletion boundary");
     owner.verify(store)?;
     let stats = if versions.is_empty() {
@@ -217,7 +224,7 @@ pub fn read_prune_state(store: &Path) -> Result<Option<Value>> {
     Ok(Some(state))
 }
 
-fn write_prune_state(state: &Value) -> Result<()> {
+pub fn write_prune_state(state: &Value) -> Result<()> {
     let dir = std::path::PathBuf::from(state["storeIdentity"].as_str().context("storeIdentity")?);
     let target = prune_state_path(&dir);
     host::read_receipt(&target, false)?;
@@ -338,7 +345,7 @@ async fn run_leased(
     write_prune_state(&attempt)?;
     let outcome = async {
         ensure!(!stopped(stop), "Cleanup cancelled before launch");
-        let r = prune(store_dir, table, version, cutoff, max_versions, &owner, stop).await?;
+        let r = prune(store_dir, table, version, cutoff, Some(max_versions), &owner, stop, &|| check(store_dir)).await?;
         ensure!(!stopped(stop), CANCELLED);
         Ok(r)
     }

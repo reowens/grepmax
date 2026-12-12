@@ -4,7 +4,8 @@
 //! or with no key this binary itself. `--daemon -b` checks the running
 //! daemon's version and restarts it on a mismatch, or starts one through
 //! `spawnDaemonProcess`. A read-only foreground daemon with no key and the
-//! per-project watcher (no `--daemon`) run in Node.
+//! per-project watcher (no `--daemon`) run in Node; the subcommands are
+//! `watch_ctl.rs`.
 
 use super::daemon_restart::{format_restart_result, is_draining, may_exist, restart_daemon, spawn_daemon_process, systemd_service_unit};
 use super::index_local::{hand_off, onnx_runtime_library};
@@ -23,9 +24,8 @@ use std::path::Path;
 const READ_ONLY_PAUSE_TIMEOUT_MS: u64 = 30_000;
 
 pub fn run(inv: &Invocation) -> i32 {
-    // `watch status`, `watch stop` and `watch restart` run in Node.
     if inv.path.len() > 1 {
-        return hand_off();
+        return super::watch_ctl::run(inv);
     }
     let (daemon, read_only) = (flag(inv, "daemon"), flag(inv, "readOnly"));
     if ipc::gemma2_profile() {

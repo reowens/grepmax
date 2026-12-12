@@ -47,6 +47,8 @@ settle() {
   kill -TERM "$pid" 2>/dev/null
   wait "$pid"
   local code=$?
+  # gmaxd serve ends by the SIGTERM it stopped cleanly on (128 + 15).
+  [ $code = 143 ] && code=0
   [ "$i" = 300 ] && return 124
   return $code
 }

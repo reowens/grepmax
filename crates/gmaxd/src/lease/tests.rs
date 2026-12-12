@@ -356,3 +356,20 @@ fn the_real_probe_sees_this_process_and_a_dead_one() {
     child.wait().unwrap();
     assert_eq!(probe_owner(&owner(pid, "x", None), &deps), ProbeResult::Dead);
 }
+
+#[test]
+fn owner_write_errors_read_as_node_and_keep_the_errno() {
+    let dir = scratch();
+    let o = owner(1.0, "s", None);
+    let missing = dir.join("absent").join("x.json");
+    let e = write_owner_atomic(&missing, &o, false).unwrap_err();
+    assert_eq!(e.to_string(), format!("ENOENT: no such file or directory, open '{}.n.tmp'", missing.display()));
+    assert_eq!(e.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error), Some(libc::ENOENT));
+    fs::create_dir_all(dir.join("taken")).unwrap();
+    fs::write(dir.join("taken").join("keep"), "").unwrap();
+    let e = write_owner_atomic(&dir.join("taken"), &o, false).unwrap_err();
+    let temp = format!("{}.n.tmp", dir.join("taken").display());
+    let io = e.downcast_ref::<io::Error>().and_then(io::Error::raw_os_error);
+    assert!(matches!(io, Some(libc::EISDIR | libc::ENOTEMPTY | libc::EEXIST)), "{io:?}");
+    assert!(e.to_string().ends_with(&format!(", rename '{temp}' -> '{}'", dir.join("taken").display())), "{e}");
+}

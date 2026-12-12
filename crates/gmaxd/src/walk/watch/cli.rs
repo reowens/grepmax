@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::Write;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -45,8 +45,30 @@ use std::time::{Duration, Instant};
 /// every watched project's own stop flag when it is set.
 pub static SIGNALLED: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn on_stop(_: libc::c_int) {
+/// The first stop signal's number, 0 before one arrives.
+pub static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn on_stop(sig: libc::c_int) {
+    let _ = SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
     SIGNALLED.store(true, Ordering::SeqCst);
+}
+
+/// Ends the process by the stop signal that arrived, with its default
+/// action, as Node's daemon does after a clean shutdown (`gracefulExit`'s
+/// `bySignal`); returns when none did.
+pub fn exit_by_signal() {
+    let sig = SIGNAL.load(Ordering::SeqCst);
+    if sig == 0 {
+        return;
+    }
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    // SAFETY: restores the default action, then sends the signal to this process.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
 }
 
 /// SIGTERM and SIGINT set [`SIGNALLED`].

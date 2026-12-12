@@ -1,21 +1,21 @@
 //! `src/commands/setup.ts`: the setup wizard, with clack's prompts from
 //! `setup_clack.rs`.
 //!
-//! Hand-offs to Node, decided before anything prints:
-//! - a model, the ColBERT `skiplist.json` or a grammar at its pinned hash is
-//!   missing, or a gmax directory is (`ensureSetup` and `ensureGrammars`
-//!   would create or download it);
-//! - stdin or stdout is a TTY (raw-mode keys and the terminal's own size);
-//! - `FORCE_COLOR` is set (clack's colors).
+//! Missing directories, models, the skiplist and grammars are downloaded
+//! as Node's `ensureSetup` and `ensureGrammars` do (`download.rs`). Node's
+//! grammar spinner reads stdin while a download awaits the network, so keys
+//! already sent are lost then; they are drained here too. `FORCE_COLOR` is
+//! not followed: clack's colors are not drawn. On a terminal the prompts
+//! read keys in raw mode (`setup_clack::RawMode`).
 
 use super::globalcfg::{config_path, default_embed_mode, read_global_config, read_index_config, write_global_config, write_setup_config};
-use super::index_local::setup_ready;
+use super::download;
 use super::jsobj::Obj;
-use super::setup_clack::{Keys, Outcome, Prompt, Stdin, Ui};
+use super::setup_clack::{Keys, Outcome, Prompt, RawMode, Stdin, Ui};
 use crate::cli::commands::uncaught;
 use crate::cli::footer::truthy;
 use crate::cli::home::{global_root, shared_root};
-use crate::cli::out::{is_tty, node_fs_error};
+use crate::cli::out::{node_fs_error, stdout};
 use crate::cli::parse::Invocation;
 use crate::cli::store_access::js_string;
 use crate::generation::{MODEL_TIERS, ModelTier};
@@ -32,13 +32,38 @@ fn model_dir(id: &str) -> PathBuf {
     id.split('/').fold(shared_root().join("models"), |p, s| p.join(s))
 }
 
-/// Whether a step before the first prompt has no Rust equivalent.
-fn needs_node() -> bool {
-    is_tty(0)
-        || is_tty(1)
-        || std::env::var_os("FORCE_COLOR").is_some()
-        || !setup_ready()
-        || !model_dir(crate::embed::COLBERT_MODEL).join("skiplist.json").exists()
+/// Clack's spinner `block()`, from the first turn of Node's event loop:
+/// stdin's keys already sent are read and lost, and only the first gets an
+/// answer (the listener is armed again only once that write completes).
+/// Ctrl-C cancels the spinner and exits 0; a lone Escape waits 500 ms for
+/// more of a sequence, longer than a download from a near server takes.
+fn drain_keys(ui: &mut Ui) {
+    let mut buf = [0u8; 65536];
+    let mut first = None;
+    loop {
+        let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd, no timeout.
+        if unsafe { libc::poll(&mut fd, 1, 0) } <= 0 {
+            break;
+        }
+        // SAFETY: buf is valid for its length.
+        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 {
+            break;
+        }
+        first.get_or_insert(buf[0]);
+    }
+    match first {
+        None | Some(0x1b) => {}
+        Some(0x03) => {
+            stdout("\x1b[?25h");
+            ui.spinner_stop("Canceled", false);
+            ui.flush();
+            std::process::exit(0);
+        }
+        Some(b'\r') => stdout("\x1b[1A\x1b[0K"),
+        Some(_) => stdout("\x1b[1D\x1b[0K"),
+    }
 }
 
 fn field<'a>(v: &'a Option<Value>, k: &str) -> Option<&'a Value> {
@@ -50,15 +75,35 @@ fn tier(id: &str) -> &'static ModelTier {
 }
 
 pub fn run(_inv: &Invocation) -> i32 {
-    if needs_node() {
-        return crate::cli::hand_off();
-    }
     let mut ui = Ui::from_env();
     ui.intro("gmax setup");
-    ui.spinner("Checking Tree-sitter grammars...", "Grammars ready");
+    ui.flush();
+    if let Err(message) = download::ensure_setup() {
+        ui.cancel("Setup failed");
+        ui.flush();
+        return uncaught(message);
+    }
+    ui.spinner_start("Checking Tree-sitter grammars...");
+    ui.flush();
+    let fetched = match download::ensure_grammars_with(&mut || drain_keys(&mut ui)) {
+        Ok(fetched) => fetched,
+        Err(message) => return uncaught(message),
+    };
+    ui.spinner_stop("Grammars ready", fetched);
     for id in [tier(crate::generation::DEFAULT_MODEL_TIER).onnx_model, crate::embed::COLBERT_MODEL] {
         let mark = if model_dir(id).exists() { "\u{2713}" } else { "\u{2717}" };
         ui.info(&format!("{mark} {id}"));
+    }
+    let skiplist = model_dir(crate::embed::COLBERT_MODEL).join("skiplist.json");
+    if !skiplist.exists() {
+        match download::fetch_skiplist() {
+            Ok(Some(body)) => match std::fs::write(&skiplist, body) {
+                Ok(()) => ui.success("Skiplist downloaded"),
+                Err(_) => ui.warn("Skiplist download failed"),
+            },
+            Ok(None) => {}
+            Err(()) => ui.warn("Skiplist download failed"),
+        }
     }
     ui.flush();
 
@@ -84,7 +129,12 @@ pub fn run(_inv: &Invocation) -> i32 {
         .collect();
     let mut keys = Keys::default();
     let mut select = Prompt::select("Model size", options, initial);
-    let Some(answer) = keys.ask(&mut select, &mut ui, &mut Stdin) else { return 0 };
+    let Some(answer) = ({
+        let _raw = RawMode::enable();
+        keys.ask(&mut select, &mut ui, &mut Stdin)
+    }) else {
+        return 0;
+    };
     if answer == Outcome::Cancel {
         ui.cancel("Setup cancelled");
         ui.flush();
@@ -130,7 +180,12 @@ pub fn run(_inv: &Invocation) -> i32 {
     }
 
     let mut confirm = Prompt::confirm("Install plugins for detected clients?", true);
-    let Some(answer) = keys.ask(&mut confirm, &mut ui, &mut Stdin) else { return 0 };
+    let Some(answer) = ({
+        let _raw = RawMode::enable();
+        keys.ask(&mut confirm, &mut ui, &mut Stdin)
+    }) else {
+        return 0;
+    };
     if answer == Outcome::Submit && confirm.value() == 1 {
         ui.flush();
         if let Err(code) = super::install_plugin::install_all() {
