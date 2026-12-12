@@ -249,6 +249,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     );
     drop(store);
     let encoder = encode::Encoder::on(embedder);
+    index::pool::set_dense(&generation::config::read_global_config(&home));
     // Startup step 6: the model server is made, not started.
     daemon::commands::llm::init(home.clone())?;
     if socket.exists() {

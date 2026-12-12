@@ -222,11 +222,11 @@ export async function isMlxUp(expectedModel?: string): Promise<boolean> {
 
   // On first check (cold start), retry once after 3s — server may still be loading
   if (!result && mlxAvailable === null) {
-    console.log("[mlx] Embed server not ready, retrying in 3s...");
+    console.warn("[mlx] Embed server not ready, retrying in 3s...");
     await new Promise((r) => setTimeout(r, 3000));
     result = await checkHealth(expectedModel);
     if (result) {
-      console.log("[mlx] Embed server ready");
+      console.warn("[mlx] Embed server ready");
     } else {
       console.warn("[mlx] Embed server not available after retry");
     }

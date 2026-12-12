@@ -152,7 +152,7 @@ pub fn status(server: &crate::Server) -> Value {
     m.insert("boundedMaintenance".into(), crate::daemon::maintenance::bounded::status().unwrap_or(Value::Null));
     m.insert("workerThreads".into(), service.workers.setting.clone());
     m.insert("cpuConfiguration".into(), if paused { Value::Null } else { service.workers.cpu.clone() });
-    let embedding = json!({"generation": server.generation.to_json(), "embedMode": "cpu"});
+    let embedding = json!({"generation": server.generation.to_json(), "embedMode": crate::index::pool::embed_mode()});
     m.insert("embeddingConfiguration".into(), if paused { Value::Null } else { embedding });
     m.insert("service".into(), service_status());
     Value::Object(m)

@@ -26,7 +26,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -313,6 +313,42 @@ pub fn installed() -> Option<Arc<EmbedderPool>> {
     POOL.get().cloned()
 }
 
+/// The serving daemon's embed mode and dense backend, read once from the
+/// global config at start as Node's `activeConfig` is: an embed mode other
+/// than `cpu` asks the MLX sidecar first (`embed/mlx.rs`), as Node's workers do.
+static DENSE: OnceLock<(String, Option<crate::embed::mlx::Backend>)> = OnceLock::new();
+static MLX: crate::embed::mlx::Client = crate::embed::mlx::Client::new();
+static MLX_WARNED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_dense(config: &serde_json::Map<String, Value>) {
+    let _ = DENSE.set((crate::cli::embed_local::embed_mode(config), crate::cli::embed_local::dense_backend(config)));
+}
+
+/// `workerPool.embedMode`: `cpu` in a process that never called [`set_dense`].
+pub fn embed_mode() -> &'static str {
+    DENSE.get().map_or("cpu", |d| d.0.as_str())
+}
+
+/// The MLX client and backend a daemon's files and queries embed on first.
+pub fn mlx() -> Option<(&'static crate::embed::mlx::Client, &'static crate::embed::mlx::Backend)> {
+    DENSE.get().and_then(|d| d.1.as_ref()).map(|b| (&MLX, b))
+}
+
+fn process_on(
+    embedder: &Arc<Embedder>,
+    abs_path: &str,
+    project_root: &str,
+    reusable_keys: Option<&HashSet<String>>,
+    stop: &dyn Fn() -> bool,
+) -> Result<FileResult, WorkerError> {
+    match mlx() {
+        Some((client, backend)) => crate::index::worker::process_with(abs_path, project_root, |rows| {
+            crate::embed::embed_rows_mlx(embedder, rows, reusable_keys, stop, client, backend, &MLX_WARNED)
+        }),
+        None => EmbedWorker { embedder: embedder.clone() }.process_file_until(abs_path, project_root, reusable_keys, stop),
+    }
+}
+
 /// The worker a sync or a watcher runs files on: through the installed pool,
 /// else on `embedder` alone (a process with no pool).
 pub struct PoolWorker {
@@ -335,19 +371,14 @@ impl Worker for PoolWorker {
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
         let Some(pool) = &self.pool else {
-            return EmbedWorker { embedder: self.embedder.clone() }.process_file_until(
-                abs_path,
-                project_root,
-                reusable_keys,
-                stop,
-            );
+            return process_on(&self.embedder, abs_path, project_root, reusable_keys, stop);
         };
         let set = match pool.acquire(stop) {
             Ok(Some(set)) => set,
             Ok(None) => return Err(WorkerError::Failed("Aborted".into())),
             Err(e) => return Err(WorkerError::Failed(format!("{e:#}"))),
         };
-        EmbedWorker { embedder: set.item.clone() }.process_file_until(abs_path, project_root, reusable_keys, stop)
+        process_on(&set.item, abs_path, project_root, reusable_keys, stop)
     }
 
     fn shared(&self) -> Option<Arc<dyn Worker + Send + Sync>> {

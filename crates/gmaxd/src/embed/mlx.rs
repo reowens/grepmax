@@ -8,7 +8,7 @@
 //! the CLI's own (the syncer's preflight) and the pool's worker. A
 //! [`Client`] is 1 such process's state.
 
-use crate::cli::out::{json_stringify, stderr, stdout};
+use crate::cli::out::{json_stringify, stderr};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::io::{ErrorKind, Read, Write};
@@ -285,7 +285,7 @@ impl Client {
     }
 
     /// `isMlxUp(expectedModel)`: a fresh answer is reused for 30 s; the
-    /// first check, failing, says so on stdout, waits 3 s and asks again.
+    /// first check, failing, says so on stderr, waits 3 s and asks again.
     pub fn is_up(&self, backend: &Backend) -> bool {
         let mut st = self.lock();
         self.is_up_locked(&mut st, backend)
@@ -302,11 +302,11 @@ impl Client {
         }
         let mut up = check_health(backend);
         if !up && st.available.is_none() {
-            stdout("[mlx] Embed server not ready, retrying in 3s...\n");
+            warn("[mlx] Embed server not ready, retrying in 3s...".into());
             std::thread::sleep(RETRY_DELAY);
             up = check_health(backend);
             if up {
-                stdout("[mlx] Embed server ready\n");
+                warn("[mlx] Embed server ready".into());
             } else {
                 warn("[mlx] Embed server not available after retry".into());
             }

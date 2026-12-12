@@ -315,6 +315,7 @@ if (!LIVE) {
       env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_NO_DAEMON: "1", ...gitEnv },
       before: (s) => {
         s.env.MLX_EMBED_PORT = mode === "down" ? "1" : mlxPort();
+        fs.mkdirSync(mlxDir, { recursive: true });
         fs.writeFileSync(config, '{"modelTier":"small","vectorDim":384,"embedMode":"gpu"}\n');
         fs.writeFileSync(mlxModeFile, mode);
         fs.writeFileSync(mlxLog, "");
@@ -1253,6 +1254,7 @@ const results = [];
 let messages = 0;
 let same = 0;
 let daemon = null;
+let strayStdout = 0;
 try {
   for (const s of sessions) {
     if (s.state === "up" && !daemon) daemon = await startDaemon();
@@ -1264,6 +1266,23 @@ try {
     s.before?.(s);
     const rust = await runSession("rust", s);
     s.after?.(s);
+    // stdout is the JSON-RPC stream: a log line there breaks the client on
+    // both sides alike, so it is checked on its own, not against Node.
+    for (const [side, run] of s.mlx ? [["node", node], ["rust", rust]] : []) {
+      const stray = run.steps.flat().concat(run.tail).filter((l) => {
+        try {
+          JSON.parse(l);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+      if (stray.length) {
+        strayStdout++;
+        console.log(`BAD   ${s.label} ${side} stdout line not JSON-RPC: ${stray[0]}`);
+        results.push({ label: s.label, side, strayStdout: stray });
+      }
+    }
     if (s.mlx && fs.readFileSync(mlxLog, "utf8") !== nodeRequests) {
       console.log(`DIFF  ${s.label} mlx requests`);
       results.push({ label: s.label, requests: { node: nodeRequests, rust: fs.readFileSync(mlxLog, "utf8") } });
@@ -1301,4 +1320,4 @@ try {
 }
 fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
 console.log(`\n${same} of ${messages} replayed messages byte-equal over ${sessions.length} sessions; differences in ${path.join(OUT, "results.json")}`);
-process.exit(same === messages ? 0 : 1);
+process.exit(same === messages && strayStdout === 0 ? 0 : 1);

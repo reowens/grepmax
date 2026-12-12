@@ -46,7 +46,7 @@ pub fn setup_ready() -> bool {
 
 /// `readGlobalConfig().embedMode`: the stored mode when truthy, else the
 /// host's default.
-fn embed_mode(config: &Map<String, Value>) -> String {
+pub fn embed_mode(config: &Map<String, Value>) -> String {
     match config.get("embedMode") {
         Some(Value::String(s)) if !s.is_empty() => s.clone(),
         Some(v) if crate::cli::footer::truthy(Some(v)) => crate::cli::out::json_stringify(v),

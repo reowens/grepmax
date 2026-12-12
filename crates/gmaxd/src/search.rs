@@ -670,7 +670,7 @@ pub async fn search(
     filters: Option<&Value>,
     path_prefix: Option<&str>,
 ) -> Result<SearchResponse> {
-    let embedded = embed(encoder, query)?;
+    let embedded = embed_on(encoder, query, crate::index::pool::mlx())?;
     search_embedded(store, embedded, query, top_k.map(|k| k as f64), opts, filters, path_prefix).await
 }
 
@@ -686,12 +686,8 @@ pub struct Embedded {
 /// which never carries the backend's own error text.
 pub const QUERY_EMBEDDING_FAILED: &str = "Query embedding failed \u{2014} search could not run; no lexical-only fallback was used. Check `gmax config` and `gmax status --json`; have the operator restore the configured backend or resolve model compatibility without switching models.";
 
-/// `pool.encodeQuery(query)`, the search's first step.
-pub fn embed(encoder: &Encoder, query: &str) -> Result<Embedded> {
-    embed_on(encoder, query, None)
-}
-
-/// [`embed`] on the worker's dense backend: MLX through `mlx` when given.
+/// `pool.encodeQuery(query)`, the search's first step, on the worker's
+/// dense backend: MLX through `mlx` when given.
 pub fn embed_on(encoder: &Encoder, query: &str, mlx: Option<(&crate::embed::mlx::Client, &crate::embed::mlx::Backend)>) -> Result<Embedded> {
     let started = std::time::Instant::now();
     let enc = match mlx {
@@ -710,7 +706,7 @@ pub fn carried_limit(limit: f64) -> Option<f64> {
     (limit.is_finite() && (limit.fract() == 0.0 || limit * 5.0 <= 500.0 || pre_k_set)).then_some(limit)
 }
 
-/// `Searcher.search` after the query is embedded ([`embed`]): what runs
+/// `Searcher.search` after the query is embedded ([`embed_on`]): what runs
 /// against the store. `top_k` is a JavaScript number, a fraction included;
 /// one whose `top_k * 5` passes 500 needs `GMAX_PRE_K` ([`carried_limit`]).
 pub async fn search_embedded(
