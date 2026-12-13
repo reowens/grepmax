@@ -2,13 +2,14 @@
 //! the local `llama-server`. Nothing here runs a model unless `llmEnabled`
 //! is true in the gmax config and `llm-start` or a review asks for one.
 //!
-//! The resource budget (`resourceBudget.check` and `reserve`) is Node's
-//! non-darwin branch: `check` admits, and `reserve` refuses only an invalid
-//! size (over 6,144 MiB, which the default model is). Node's darwin ledger
-//! is not ported, so on macOS a start is refused.
+//! The resource budget (`resourceBudget.check`, `reserve` and `attach`):
+//! off macOS `check` admits and `reserve` refuses only an invalid size (over
+//! 6,144 MiB, which the default model is); on macOS both go through the
+//! shared ledger in `cli::admin::budget`.
 
 use super::config::{LlmConfig, get_llm_config};
 use super::http;
+use crate::cli::admin::budget::{Budget, Refusal, Reservation};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -106,7 +107,7 @@ impl LlmServer {
             bail!("LLM is disabled. Run `gmax llm on` to enable.");
         }
         if self.healthy().await {
-            budget_check(self.read_pid())?;
+            budget_check(self.read_pid()).map_err(|e| anyhow!(e.message))?;
             let now = now_ms();
             {
                 let mut s = self.state();
@@ -136,8 +137,14 @@ impl LlmServer {
             bail!("Model file not found: \"{}\". Set GMAX_LLM_MODEL to a valid .gguf path", self.config.model);
         }
         let size = std::fs::metadata(model)?.len() as f64;
-        budget_reserve((size / 1_048_576.0).ceil() + 512.0)?;
-        let log = open_rotated_log(&self.log_file())?;
+        let mut reservation = budget_reserve((size / 1_048_576.0).ceil() + 512.0, "llm").map_err(|e| anyhow!(e.message))?;
+        let log = match open_rotated_log(&self.log_file()) {
+            Ok(log) => log,
+            Err(e) => {
+                reservation.release().map_err(|e| anyhow!(e))?;
+                return Err(e);
+            }
+        };
         let mut args: Vec<String> = vec![
             "-m".into(),
             self.config.model.clone(),
@@ -154,8 +161,13 @@ impl LlmServer {
             args.push("--reasoning-format".into());
             args.push(self.config.reasoning_format.clone());
         }
-        let child = spawn_detached(binary, &args, log)
-            .map_err(|_| anyhow!("Failed to spawn llama-server — no PID returned"))?;
+        let child = match spawn_detached(binary, &args, log) {
+            Ok(child) => child,
+            Err(_) => {
+                reservation.release().map_err(|e| anyhow!(e))?;
+                bail!("Failed to spawn llama-server — no PID returned");
+            }
+        };
         let pid = child.id() as i32;
         // Node's child_process reaps an exited child; a thread waiting on it
         // does the same, so `kill(pid, 0)` fails once it is gone.
@@ -163,6 +175,14 @@ impl LlmServer {
             let mut child = child;
             let _ = child.wait();
         });
+        // Group reservations are reaped only once the whole detached group
+        // is confirmed dead; a launcher exit cannot free its children.
+        if let Err(e) = budget_attach(&mut reservation, pid) {
+            if crate::daemon::mlx::live::terminate_process_group(pid).await {
+                reservation.release().map_err(|e| anyhow!(e))?;
+            }
+            bail!("{}", e.message);
+        }
         std::fs::write(self.pid_file(), pid.to_string())?;
         eprintln!("[llm] Starting llama-server (PID: {pid}, port: {})", super::js::number_string(self.config.port));
         let deadline = now_ms() as f64 + self.config.startup_wait_sec * 1000.0;
@@ -221,7 +241,7 @@ impl LlmServer {
             bail!("LLM is disabled. Run `gmax llm on` to enable.");
         }
         if self.healthy().await {
-            budget_check(self.read_pid())?;
+            budget_check(self.read_pid()).map_err(|e| anyhow!(e.message))?;
             self.touch_idle();
             return Ok(());
         }
@@ -305,20 +325,32 @@ impl LlmServer {
     }
 }
 
-/// `resourceBudget.check(pid)` off darwin: admitted.
-pub(crate) fn budget_check(_pid: Option<i32>) -> Result<()> {
+/// `resourceBudget.check(pid)`, `pid` being Node's `number | null`: off
+/// macOS admitted, on macOS the ledger's check of the adopted process.
+pub(crate) fn budget_check(pid: Option<i32>) -> Result<(), Refusal> {
     if cfg!(target_os = "macos") {
-        bail!("heavy work refused: the resource ledger is not ported to gmaxd");
+        return Budget::daemon().check_pid(Some(pid.map(i64::from))).map(|_| ());
     }
     Ok(())
 }
 
-/// `resourceBudget.reserve(mb, "llm")` off darwin: only the size is checked.
-pub(crate) fn budget_reserve(mb: f64) -> Result<()> {
-    if !mb.is_finite() || mb <= 0.0 || mb > DEFAULT_RESOURCE_BUDGET_MB {
-        bail!("invalid resource reservation");
+/// `resourceBudget.reserve(mb, kind)`: off macOS only the size is checked.
+pub(crate) fn budget_reserve(mb: f64, kind: &str) -> Result<Reservation, Refusal> {
+    if cfg!(target_os = "macos") {
+        return Budget::daemon().reserve(mb, kind);
     }
-    budget_check(None)
+    if !mb.is_finite() || mb <= 0.0 || mb > DEFAULT_RESOURCE_BUDGET_MB {
+        return Err(Refusal { message: "invalid resource reservation".into(), critical: false, admission: true });
+    }
+    Ok(Reservation::none())
+}
+
+/// `reservation.attach(pid, true)`: the spawned group takes the charge.
+pub(crate) fn budget_attach(reservation: &mut Reservation, pid: i32) -> Result<(), Refusal> {
+    if cfg!(target_os = "macos") {
+        return reservation.attach(&Budget::daemon(), i64::from(pid), true);
+    }
+    Ok(())
 }
 
 /// `openRotatedLog`: the folder made, the log moved to `.prev` past 5 MB,

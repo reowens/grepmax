@@ -68,6 +68,9 @@ fn budget(root: &std::path::Path, sampler: Sampler, latched: Rc<Cell<bool>>) -> 
         allow_memory_warning: Box::new(|| false),
         budget_mb: None,
         sample_max_age_ms: 10_000.0,
+        policy: Box::new(|| "strict"),
+        critical_sample: Box::new(|| panic!("strict never samples critical pressure alone")),
+        require_client_registration: false,
     }
 }
 

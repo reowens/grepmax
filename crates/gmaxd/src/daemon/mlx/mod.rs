@@ -11,12 +11,14 @@
 //! Node's `child_process` reaps it.
 //!
 //! The resource budget is the LLM server's port of it: off darwin `check`
-//! and `reserve` admit; on macOS, where Node's ledger is not ported, they
-//! refuse.
+//! and `reserve` admit; on macOS they go through the shared ledger, and the
+//! spawned group takes the reservation (`attach`), which is released once
+//! that group has stopped.
 
 #[cfg(test)]
 mod tests;
 
+use crate::cli::admin::budget::Reservation;
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -68,7 +70,9 @@ pub trait Deps: Send + Sync {
     fn owner_token(&self) -> String;
     fn assert_expansion_admission(&self) -> Result<(), String>;
     fn budget_check(&self, pid: Option<i32>) -> Result<(), String>;
-    fn budget_reserve(&self, mb: f64) -> Result<(), BudgetRefusal>;
+    fn budget_reserve(&self, mb: f64) -> Result<Reservation, BudgetRefusal>;
+    /// `reservation.attach(pid, true)`: the spawned group takes the charge.
+    fn budget_attach(&self, reservation: &mut Reservation, pid: i32) -> Result<(), BudgetRefusal>;
     /// `resolveMlxHfHome(model)`.
     fn hf_home(&self, model: &str) -> String;
     fn now_ms(&self) -> u64;
@@ -79,6 +83,7 @@ struct Owned {
     pid: i32,
     owner: String,
     last_healthy_at: u64,
+    reservation: Reservation,
 }
 
 enum Stable {
@@ -170,16 +175,28 @@ impl MlxServerManager {
         s.phase = Some(Phase::Failed);
     }
 
-    /// `terminateOwned(server)`.
+    /// `terminateOwned(server)` for the server already owned.
     async fn terminate_owned(&self, child: Arc<dyn Child>) {
+        self.terminate_owned_with(child, None).await;
+    }
+
+    /// `terminateOwned(server)`: the reservation (the owned server's, or a
+    /// starting child's) is released only once its group has stopped.
+    async fn terminate_owned_with(&self, child: Arc<dyn Child>, mut reservation: Option<Reservation>) {
         let pid = child.pid();
         let stopped = self.deps.terminate_group(child.clone()).await;
         if !stopped {
             eprintln!("[daemon] Failed to fully stop owned MLX process group {pid}");
         }
         let mut s = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(&s.stable, Stable::Owned(o) if Arc::ptr_eq(&o.child, &child)) {
-            s.stable = Stable::Stopped;
+        if matches!(&s.stable, Stable::Owned(o) if Arc::ptr_eq(&o.child, &child))
+            && let Stable::Owned(o) = std::mem::replace(&mut s.stable, Stable::Stopped)
+        {
+            reservation = reservation.or(Some(o.reservation));
+        }
+        drop(s);
+        if stopped && let Some(mut reservation) = reservation {
+            let _ = reservation.release();
         }
     }
 
@@ -329,18 +346,36 @@ impl MlxServerManager {
                 }
                 Err(refusal.message)
             }
-            Ok(()) => self.deps.spawn(&dir, &env, log.as_ref()),
+            Ok(mut reservation) => match self.deps.spawn(&dir, &env, log.as_ref()) {
+                Ok(child) => Ok((child, reservation)),
+                Err(e) => {
+                    // No child was created, so there is no group to keep charged.
+                    let _ = reservation.release();
+                    Err(e)
+                }
+            },
         };
         // The parent's copy of the log closes whether or not the spawn worked.
         drop(log);
-        let child = match spawned {
-            Ok(child) => child,
+        let (child, mut reservation) = match spawned {
+            Ok(spawned) => spawned,
             Err(error) => {
                 eprintln!("[daemon] MLX embed server failed to spawn: {error} — falling back to CPU embeddings");
                 self.fail(error);
                 return Ok(());
             }
         };
+        if let Err(refusal) = self.deps.budget_attach(&mut reservation, child.pid()) {
+            if self.deps.terminate_group(child.clone()).await {
+                let _ = reservation.release();
+            }
+            if refusal.admission {
+                self.lock().enabled = false;
+            }
+            eprintln!("[daemon] MLX embed server failed to spawn: {} — falling back to CPU embeddings", refusal.message);
+            self.fail(refusal.message);
+            return Ok(());
+        }
 
         let pid = child.pid();
         println!("[daemon] Starting MLX embed server (PID: {pid})");
@@ -366,7 +401,7 @@ impl MlxServerManager {
                 break;
             }
             if ready_owner.as_deref() != Some(owner.as_str()) {
-                self.terminate_owned(child.clone()).await;
+                self.terminate_owned_with(child.clone(), Some(reservation)).await;
                 self.deps.budget_check(self.deps.port_pid(port))?;
                 let now = self.deps.now_ms();
                 self.lock().stable = Stable::Adopted { last_healthy_at: now };
@@ -375,14 +410,14 @@ impl MlxServerManager {
             }
             let now = self.deps.now_ms();
             let mut s = self.lock();
-            s.stable = Stable::Owned(Owned { child, pid, owner, last_healthy_at: now });
+            s.stable = Stable::Owned(Owned { child, pid, owner, last_healthy_at: now, reservation });
             s.last_error = None;
             drop(s);
             println!("[daemon] MLX embed server ready");
             return Ok(());
         }
 
-        self.terminate_owned(child).await;
+        self.terminate_owned_with(child, Some(reservation)).await;
         let stopping = self.should_stop();
         let error = startup_error.unwrap_or_else(|| if stopping { "MLX startup cancelled" } else { "MLX startup timed out" }.into());
         let mut s = self.lock();
@@ -511,4 +546,4 @@ pub async fn stop() {
     }
 }
 
-mod live;
+pub(crate) mod live;

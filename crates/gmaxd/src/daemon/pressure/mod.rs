@@ -11,10 +11,9 @@
 //! heartbeat, a search or a paused read that finds a new quarantine pauses
 //! the daemon. On macOS the probes in [`probe`] run as Node runs them.
 //!
-//! Not ported: the macOS reservation ledger behind `resourceBudget.check()`
-//! (`resource-budget.ts`, `host-resource.ts`); gmaxd fails closed there and
-//! pauses with "aggregate resource admission unavailable". A safety stop's
-//! latch carries no `diagnostics` (`pressure-diagnostics.ts`).
+//! On macOS `resourceBudget.check()` is the shared ledger in
+//! `cli::admin::budget` (`resource-budget.ts`, `host-resource.ts`). A
+//! safety stop's latch carries no `diagnostics` (`pressure-diagnostics.ts`).
 
 pub mod probe;
 
@@ -238,7 +237,7 @@ impl Host for Live {
 
     fn aggregate(&self) -> Result<(), (String, bool)> {
         if cfg!(target_os = "macos") {
-            return Err(("aggregate resource admission unavailable".into(), false));
+            return crate::cli::admin::budget::Budget::daemon().check().map(|_| ()).map_err(|e| (e.message, e.critical));
         }
         Ok(())
     }

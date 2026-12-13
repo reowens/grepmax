@@ -1,14 +1,19 @@
-//! The recovery budget of `gmax recover` (`recovery-admission.ts`
-//! `createRecoveryBudget`): `resource-budget.ts` `ResourceBudget` under the
-//! strict policy (`check`, `reserve` and a reservation's `release`) and
-//! `host-resource.ts` `sampleHostResources`. Every host call goes through
-//! [`Sampler`] and [`Budget`]'s fields, so the macOS path runs on any host
-//! in tests. A reservation is never moved to a child (`attach`): the prune
-//! runs in this process. A critical latch carries no `diagnostics`
-//! (`pressure-diagnostics.ts`), as the daemon's does not.
+//! The macOS resource ledger: `resource-budget.ts` `ResourceBudget`
+//! (`check`, `reserve`, a reservation's `attach` and `release`, the strict
+//! and critical-only policies) and `host-resource.ts`
+//! `sampleHostResources`, for the daemon, the LLM server and the MLX manager
+//! ([`Budget::daemon`]) and for `gmax recover` ([`Budget::recovery`],
+//! `recovery-admission.ts` `createRecoveryBudget`). Every host call goes
+//! through [`Sampler`] and [`Budget`]'s fields, so the macOS path runs on
+//! any host in tests. Not ported: `registerClient` (an MCP served by gmaxd
+//! records no client) and `checkExisting`. A critical latch carries no
+//! `diagnostics` (`pressure-diagnostics.ts`).
 
 use crate::cli::out::node_fs_error;
-use crate::daemon::pressure::probe::{classify_zone_pressure, parse_zprint_output, run_bounded_with};
+use crate::daemon::pressure::probe::{
+    Deps, KernelProbe, MemoryProbe, classify_zone_pressure, parse_zprint_output, probe_kernel_zone_usage, probe_memory_pressure,
+    run_bounded_with,
+};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -19,15 +24,17 @@ const DEFAULT_RESOURCE_BUDGET_MB: f64 = 6144.0;
 const MAX_PROCESSES: usize = 64;
 const PS_ARGS: [&str; 2] = ["-axo", "uid=,pid=,ppid=,pgid=,lstart=,comm="];
 
-/// A `ResourceAdmissionError`'s message and whether it is critical.
+/// A refusal's message, whether it is critical, and whether it is a
+/// `ResourceAdmissionError` (`admission`) rather than a file or `kill` error.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
     pub message: String,
-    critical: bool,
+    pub critical: bool,
+    pub admission: bool,
 }
 
 fn refuse(message: impl Into<String>) -> Refusal {
-    Refusal { message: message.into(), critical: false }
+    Refusal { message: message.into(), critical: false, admission: true }
 }
 
 impl From<String> for Refusal {
@@ -434,7 +441,7 @@ fn resolve_budget_mb(raw: Option<&str>) -> Result<f64, Refusal> {
 /// `assertResourceSnapshot`.
 pub fn assert_resource_snapshot(s: &Snapshot, charged: f64, budget: f64, now: f64, max_age: f64, allow_warning: bool) -> Result<(), Refusal> {
     if s.memory_pressure == "critical" || s.kernel_pressure == "critical" {
-        return Err(Refusal { message: "critical host pressure; heavy work refused".into(), critical: true });
+        return Err(Refusal { message: "critical host pressure; heavy work refused".into(), critical: true, admission: true });
     }
     if (s.memory_pressure == "warn" && !allow_warning) || s.kernel_pressure == "warn" {
         return Err(refuse("warning host pressure; heavy work paused"));
@@ -461,6 +468,7 @@ pub fn assert_resource_snapshot(s: &Snapshot, charged: f64, budget: f64, now: f6
 }
 
 /// A ledger record (`ReservationRecord`), in Node's key order.
+/// `unverified` and `groupPid` are written only once an attach sets them.
 #[derive(Debug, Clone)]
 struct Record {
     pid: i64,
@@ -468,12 +476,13 @@ struct Record {
     nonce: String,
     mb: f64,
     kind: String,
+    unverified: Option<bool>,
     group_pid: Option<i64>,
-    unverified: bool,
 }
 
-/// `ResourceBudget` with `createRecoveryBudget`'s strict policy: no
-/// critical-only path, no client registration.
+/// `ResourceBudget`: the shared ledger under `resource-budget`, with the
+/// daemon's defaults ([`Budget::daemon`]) or `createRecoveryBudget`'s
+/// ([`Budget::recovery`]).
 pub struct Budget {
     pub root: PathBuf,
     pub platform: String,
@@ -487,31 +496,180 @@ pub struct Budget {
     pub allow_memory_warning: Box<dyn Fn() -> bool>,
     pub budget_mb: Option<String>,
     pub sample_max_age_ms: f64,
+    /// `hostGuardPolicy()`: `strict` or `critical-only`.
+    pub policy: Box<dyn Fn() -> &'static str>,
+    /// `sampleCriticalPressure()`, the critical-only policy's only reading.
+    pub critical_sample: Box<dyn Fn() -> Snapshot>,
+    /// A `gmax-mcp` process with no `client` record refuses (Node's MCP
+    /// registers itself; one from before the ledger must reconnect).
+    pub require_client_registration: bool,
 }
 
-/// A held reservation; [`Reservation::release`] removes its ledger record.
+/// A held reservation (`ResourceReservation`): plain data, so it can be
+/// kept across an `await`. One with no record (off macOS, or under the
+/// critical-only policy) does nothing.
+#[derive(Debug, Default)]
 pub struct Reservation {
-    file: Option<PathBuf>,
+    root: PathBuf,
+    record: Option<Record>,
+    /// The size asked for, which an attached child is charged.
+    mb: f64,
+    released: bool,
 }
 
 impl Reservation {
+    /// The no-op reservation of a host without the ledger.
+    pub fn none() -> Self {
+        Reservation::default()
+    }
+
+    /// A held record named `<nonce>.json` under `root`, for the tests of
+    /// a reservation's holders.
+    #[cfg(test)]
+    pub fn held(root: &std::path::Path, nonce: &str) -> Self {
+        let record = Record { pid: 1, start: "s".into(), nonce: nonce.into(), mb: 1.0, kind: "test".into(), unverified: None, group_pid: None };
+        Reservation { root: root.to_path_buf(), record: Some(record), mb: 1.0, released: false }
+    }
+
+    /// `release()`: removes the record once the child or helper has closed.
     pub fn release(&mut self) -> Result<(), String> {
-        let Some(file) = self.file.take() else { return Ok(()) };
+        let Some(record) = self.record.as_ref().filter(|_| !self.released) else { return Ok(()) };
+        let file = self.root.join(format!("{}.json", record.nonce));
         match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                self.file = Some(file.clone());
-                Err(node_fs_error(&e, "unlink", &file.to_string_lossy(), None))
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(node_fs_error(&e, "unlink", &file.to_string_lossy(), None)),
+            _ => {
+                self.released = true;
+                Ok(())
             }
-            _ => Ok(()),
         }
+    }
+
+    /// `attach(pid, processGroup)`: moves the pending charge to the child.
+    /// The record is marked unverified before the lock, so a failed check
+    /// or a dead parent still accounts for the child until it is gone.
+    pub fn attach(&mut self, budget: &Budget, pid: i64, process_group: bool) -> Result<(), Refusal> {
+        if self.released {
+            return Err(refuse("resource reservation released"));
+        }
+        let mb = self.mb;
+        let Some(record) = self.record.as_mut() else { return Ok(()) };
+        if pid < 1 {
+            return Err(refuse("resource child PID unavailable"));
+        }
+        let uncertain = |r: &Record| Record {
+            pid,
+            start: "unverified".into(),
+            mb,
+            unverified: Some(true),
+            group_pid: if process_group { Some(pid) } else { r.group_pid },
+            ..r.clone()
+        };
+        *record = uncertain(record);
+        budget.persist(record)?;
+        budget.with_lock(|| {
+            let snapshot = budget.sample(&[])?;
+            let child = snapshot.processes.iter().find(|p| p.pid == pid);
+            let Some(child) = child.filter(|c| c.parent_pid == budget.pid && (!process_group || c.group_pid == c.pid)) else {
+                *record = uncertain(record);
+                budget.persist(record)?;
+                return Err(refuse("resource child identity unavailable"));
+            };
+            *record = Record {
+                pid: child.pid,
+                start: child.start.clone(),
+                mb,
+                unverified: Some(false),
+                group_pid: if process_group { Some(child.pid) } else { record.group_pid },
+                ..record.clone()
+            };
+            budget.persist(record)
+        })
     }
 }
 
+/// `process.kill(pid, 0)`'s error message.
+fn kill_error(errno: i32) -> Refusal {
+    let code = match errno {
+        libc::ESRCH => "ESRCH".to_string(),
+        libc::EPERM => "EPERM".to_string(),
+        n => format!("errno {n}"),
+    };
+    Refusal { message: format!("kill {code}"), critical: false, admission: false }
+}
+
+/// `sampleCriticalPressure()` from 2 memory readings around 1 kernel zone
+/// reading: no footprint scan and no ledger.
+pub fn critical_pressure_snapshot(
+    platform: &str,
+    now: &dyn Fn() -> f64,
+    memory: &mut dyn FnMut() -> MemoryProbe,
+    kernel: &mut dyn FnMut() -> KernelProbe,
+) -> Snapshot {
+    let at = now();
+    let first = memory();
+    let zone = kernel();
+    let fresh = memory();
+    let critical = [&first, &fresh].iter().any(|p| p.known().is_some_and(|r| r.pressure == "critical"));
+    let memory_pressure = if critical { "critical" } else { fresh.known().map_or("unknown", |r| r.pressure) };
+    Snapshot {
+        at,
+        completed_at: now(),
+        platform: platform.to_string(),
+        processes: vec![],
+        aggregate_footprint_mb: None,
+        physical_free_mb: None,
+        swap_used_mb: None,
+        memory_pressure,
+        kernel_pressure: zone.known().map_or("unknown", |u| u.pressure),
+        kernel_bytes: zone.known().map(|u| u.bytes),
+        incomplete_reasons: vec!["aggregate admission disabled by explicit critical-only policy".into()],
+    }
+}
+
+/// The live `sampleCriticalPressure()`.
+fn sample_critical_pressure() -> Snapshot {
+    let deps = Deps::live();
+    let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS };
+    critical_pressure_snapshot(
+        platform,
+        &|| crate::maint::host::now_ms() as f64,
+        &mut || probe_memory_pressure(&deps),
+        &mut || probe_kernel_zone_usage(&deps),
+    )
+}
+
+fn live_policy() -> &'static str {
+    let env = std::env::var("GMAX_HOST_GUARD_POLICY").ok();
+    crate::daemon::pressure::host_guard_policy(env.as_deref(), &crate::cli::home::shared_root())
+}
+
 impl Budget {
-    /// `createRecoveryBudget()`.
+    /// `createRecoveryBudget()`: the strict policy, longer probes, an OS
+    /// warning allowed under critical-only, no client registration.
     pub fn recovery() -> Self {
+        let mut budget = Budget::daemon();
+        budget.sampler = Sampler::live();
+        budget.quarantine = Box::new(crate::cli::ipc::safety_stop_reason);
+        budget.allow_memory_warning = Box::new(|| live_policy() == "critical-only");
+        budget.sample_max_age_ms = 10_000.0;
+        budget.policy = Box::new(|| "strict");
+        budget.require_client_registration = false;
+        budget
+    }
+
+    /// The default `resourceBudget` the daemon, the LLM server and the MLX
+    /// manager use: Node's sampler defaults, a 5 s sample age, the host
+    /// guard policy, `daemonStartDeniedReason` as the quarantine.
+    pub fn daemon() -> Self {
         let shared = crate::cli::home::shared_root();
-        let sampler = Sampler::live();
+        let sampler = Sampler {
+            sample_timeout_ms: 3000.0,
+            kernel_probe_timeout_ms: 500.0,
+            command_probe_timeout_ms: 500.0,
+            footprint_probe_timeout_ms: 1500.0,
+            retry_warning_pressure: false,
+            ..Sampler::live()
+        };
         Budget {
             root: shared.join("resource-budget"),
             platform: sampler.platform.clone(),
@@ -519,19 +677,19 @@ impl Budget {
             now: Box::new(|| crate::maint::host::now_ms() as f64),
             sampler,
             signal: Box::new(kill0),
-            quarantine: Box::new(crate::cli::ipc::safety_stop_reason),
+            quarantine: Box::new(crate::daemon::pressure::start_denied_reason),
             latch: Box::new(move |reason| crate::daemon::pressure::latch_safety_stop(&shared, reason)),
-            allow_memory_warning: Box::new(|| {
-                let env = std::env::var("GMAX_HOST_GUARD_POLICY").ok();
-                crate::daemon::pressure::host_guard_policy(env.as_deref(), &crate::cli::home::shared_root()) == "critical-only"
-            }),
+            allow_memory_warning: Box::new(|| false),
             budget_mb: std::env::var("GMAX_RESOURCE_BUDGET_MB").ok(),
-            sample_max_age_ms: 10_000.0,
+            sample_max_age_ms: 5000.0,
+            policy: Box::new(live_policy),
+            critical_sample: Box::new(sample_critical_pressure),
+            require_client_registration: true,
         }
     }
 
     fn fs_err(e: std::io::Error, syscall: &str, path: &std::path::Path) -> Refusal {
-        refuse(node_fs_error(&e, syscall, &path.to_string_lossy(), None))
+        Refusal { admission: false, ..refuse(node_fs_error(&e, syscall, &path.to_string_lossy(), None)) }
     }
 
     /// `withLock`: the ledger folder checked, then `proper-lockfile` on its
@@ -610,8 +768,8 @@ impl Budget {
         let nonce = text("nonce").filter(|n| name == format!("{n}.json"))?;
         let mb = v.get("mb").and_then(Value::as_f64).filter(|m| *m > 0.0 && *m <= DEFAULT_RESOURCE_BUDGET_MB)?;
         let unverified = match v.get("unverified") {
-            None => false,
-            Some(Value::Bool(b)) => *b,
+            None => None,
+            Some(Value::Bool(b)) => Some(*b),
             Some(_) => return None,
         };
         let kind = text("kind")?;
@@ -619,13 +777,13 @@ impl Budget {
             return None;
         }
         let group_pid = v.get("groupPid").map(|g| g.as_f64().map_or(-1, |g| g as i64));
-        Some(Record { pid, start, nonce, mb, kind, group_pid, unverified })
+        Some(Record { pid, start, nonce, mb, kind, unverified, group_pid })
     }
 
     /// `deps.sample(extraPids)`: the ledger's pids and groups are measured too.
-    fn sample(&self) -> Result<Snapshot, Refusal> {
+    fn sample(&self, extra_pids: &[i64]) -> Result<Snapshot, Refusal> {
         let records = self.read_existing_records()?;
-        let pids: Vec<i64> = records.iter().map(|r| r.pid).collect();
+        let pids: Vec<i64> = records.iter().map(|r| r.pid).chain(extra_pids.iter().copied()).collect();
         let groups: Vec<i64> = records.iter().filter_map(|r| r.group_pid).collect();
         Ok(self.sampler.sample(&pids, &groups))
     }
@@ -639,7 +797,7 @@ impl Budget {
             let live = snapshot.processes.iter().find(|p| p.pid == record.pid);
             let reap = |file: &std::path::Path| std::fs::remove_file(file).map_err(|e| Self::fs_err(e, "unlink", file));
             let target = record.group_pid.map_or(record.pid, |g| -g);
-            if record.unverified {
+            if record.unverified == Some(true) {
                 if (self.signal)(target) == Err(libc::ESRCH) {
                     reap(&file)?;
                     continue;
@@ -675,9 +833,16 @@ impl Budget {
         use crate::sys::fs::OpenOptionsExt;
         let file = self.root.join(format!("{}.json", r.nonce));
         let temp = self.root.join(format!("{}.json.tmp", r.nonce));
-        let body = crate::cli::out::json_stringify(&json!({
+        let mut body = json!({
             "version": 1, "pid": r.pid, "start": r.start, "nonce": r.nonce, "mb": r.mb, "kind": r.kind,
-        }));
+        });
+        if let Some(unverified) = r.unverified {
+            body["unverified"] = json!(unverified);
+        }
+        if let Some(group) = r.group_pid {
+            body["groupPid"] = json!(group);
+        }
+        let body = crate::cli::out::json_stringify(&body);
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp).map_err(|e| Self::fs_err(e, "open", &temp))?;
         f.write_all(body.as_bytes()).and_then(|()| f.sync_all()).map_err(|e| Self::fs_err(e, "write", &temp))?;
         drop(f);
@@ -699,6 +864,13 @@ impl Budget {
                 (self.allow_memory_warning)(),
             )
         });
+        let result = result.and_then(|()| {
+            let legacy = snapshot.processes.iter().filter(|p| p.role == "mcp" && !records.iter().any(|r| r.pid == p.pid && r.kind == "client")).count();
+            if legacy > 0 && self.require_client_registration {
+                return Err(refuse(format!("{legacy} MCP client(s) need to reconnect after upgrading; heavy work paused")));
+            }
+            Ok(())
+        });
         if let Err(mut e) = result {
             if e.critical && (self.latch)(&e.message).is_err() {
                 e.message.push_str("; safety stop persistence failed");
@@ -713,15 +885,59 @@ impl Budget {
 
     /// `check()`: `None` off macOS.
     pub fn check(&self) -> Result<Option<Snapshot>, Refusal> {
+        self.check_pid(None)
+    }
+
+    /// `check(requiredPid)`: `required` is `None` for Node's `undefined`
+    /// and `Some(None)` for its `null`, an adopted process whose pid is
+    /// unknown, which refuses.
+    pub fn check_pid(&self, required: Option<Option<i64>>) -> Result<Option<Snapshot>, Refusal> {
         if self.platform != "darwin" {
             return Ok(None);
         }
+        let required = match required {
+            None => None,
+            Some(Some(pid)) if pid >= 1 => Some(pid),
+            Some(_) => return Err(refuse("adopted model process identity unavailable; heavy work paused")),
+        };
+        if (self.policy)() == "critical-only" {
+            return self.check_critical_only(required).map(Some);
+        }
         self.with_lock(|| {
-            let snapshot = self.sample()?;
+            let snapshot = self.sample(required.as_slice())?;
+            if let Some(pid) = required
+                && !snapshot.processes.iter().any(|p| p.pid == pid)
+            {
+                return Err(refuse("adopted model process missing; heavy work paused"));
+            }
             let records = self.records(&snapshot)?;
             self.checked(&snapshot, &records)?;
             Ok(Some(snapshot))
         })
+    }
+
+    /// The critical-only branch of `check`: the quarantine, the adopted
+    /// process alive, 1 critical-pressure reading (a critical one latched),
+    /// then the quarantine again. No ledger.
+    fn check_critical_only(&self, required: Option<i64>) -> Result<Snapshot, Refusal> {
+        if let Some(denied) = (self.quarantine)() {
+            return Err(refuse(format!("heavy work refused: {denied}")));
+        }
+        if let Some(pid) = required {
+            (self.signal)(pid).map_err(kill_error)?;
+        }
+        let snapshot = (self.critical_sample)();
+        if snapshot.memory_pressure == "critical" || snapshot.kernel_pressure == "critical" {
+            let mut e = Refusal { critical: true, ..refuse("critical host pressure; heavy work refused") };
+            if (self.latch)(&e.message).is_err() {
+                e.message.push_str("; safety stop persistence failed");
+            }
+            return Err(e);
+        }
+        if let Some(denied) = (self.quarantine)() {
+            return Err(refuse(format!("heavy work refused: {denied}")));
+        }
+        Ok(snapshot)
     }
 
     /// `reserve(mb, kind)`: this process's working set plus `mb`, recorded
@@ -731,13 +947,17 @@ impl Budget {
             return Err(refuse("invalid resource reservation"));
         }
         if self.platform != "darwin" {
-            return Ok(Reservation { file: None });
+            return Ok(Reservation::none());
+        }
+        if (self.policy)() == "critical-only" {
+            self.check_critical_only(None)?;
+            return Ok(Reservation::none());
         }
         let record = self.with_lock(|| {
             if let Some(denied) = (self.quarantine)() {
                 return Err(refuse(format!("heavy work refused: {denied}")));
             }
-            let snapshot = self.sample()?;
+            let snapshot = self.sample(&[])?;
             let owner = snapshot.processes.iter().find(|p| p.pid == self.pid).ok_or_else(|| refuse("resource owner identity unavailable"))?;
             let mut records = self.records(&snapshot)?;
             let reserved: f64 = records.iter().filter(|r| r.pid == owner.pid).map(|r| r.mb).sum();
@@ -747,17 +967,19 @@ impl Budget {
                 nonce: uuid::Uuid::new_v4().to_string(),
                 mb: mb + js_max(0.0, owner.footprint_mb.unwrap_or(f64::NAN) - reserved),
                 kind: kind.to_string(),
+                unverified: None,
                 group_pid: None,
-                unverified: false,
             };
             records.push(next.clone());
             self.checked(&snapshot, &records)?;
             self.persist(&next)?;
             Ok(next)
         })?;
-        Ok(Reservation { file: Some(self.root.join(format!("{}.json", record.nonce))) })
+        Ok(Reservation { root: self.root.clone(), record: Some(record), mb, released: false })
     }
 }
 
+#[cfg(test)]
+mod ledger_tests;
 #[cfg(test)]
 mod tests;

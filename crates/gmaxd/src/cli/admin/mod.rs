@@ -3,7 +3,7 @@
 //! here; any other runs Node's CLI.
 
 pub(crate) mod add;
-mod budget;
+pub(crate) mod budget;
 mod compact;
 mod config;
 mod daemon_restart;

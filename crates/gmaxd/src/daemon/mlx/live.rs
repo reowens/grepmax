@@ -2,7 +2,7 @@
 //! port's owner, `uv run python server.py` in its own session, the group
 //! stopped as `terminateProcessGroup` stops it, and `resolveMlxHfHome`.
 
-use super::{BudgetRefusal, Child, Deps, Health};
+use super::{BudgetRefusal, Child, Deps, Health, Reservation};
 use futures::future::BoxFuture;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -44,7 +44,7 @@ fn group(pgid: i32) -> i32 {
 }
 
 /// `terminateProcessGroup(pgid)`: SIGTERM, 3 s, SIGKILL, 1 s.
-async fn terminate_process_group(pgid: i32) -> bool {
+pub(crate) async fn terminate_process_group(pgid: i32) -> bool {
     use crate::sys::process::{SIGKILL, kill, no_such_process};
     use libc::SIGTERM;
     async fn wait_for_exit(pgid: i32, timeout_ms: u64) -> bool {
@@ -211,11 +211,17 @@ impl Deps for Live {
     }
 
     fn budget_check(&self, pid: Option<i32>) -> Result<(), String> {
-        crate::daemon::commands::llm::server::budget_check(pid).map_err(|e| e.to_string())
+        crate::daemon::commands::llm::server::budget_check(pid).map_err(|e| e.message)
     }
 
-    fn budget_reserve(&self, mb: f64) -> Result<(), BudgetRefusal> {
-        crate::daemon::commands::llm::server::budget_reserve(mb).map_err(|e| BudgetRefusal { message: e.to_string(), admission: true })
+    fn budget_reserve(&self, mb: f64) -> Result<Reservation, BudgetRefusal> {
+        crate::daemon::commands::llm::server::budget_reserve(mb, "embedding")
+            .map_err(|e| BudgetRefusal { message: e.message, admission: e.admission })
+    }
+
+    fn budget_attach(&self, reservation: &mut Reservation, pid: i32) -> Result<(), BudgetRefusal> {
+        crate::daemon::commands::llm::server::budget_attach(reservation, pid)
+            .map_err(|e| BudgetRefusal { message: e.message, admission: e.admission })
     }
 
     fn hf_home(&self, model: &str) -> String {

@@ -41,6 +41,10 @@ struct Fake {
     sleep_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     denied: Mutex<Option<String>>,
     admission_calls: AtomicUsize,
+    /// When set, `reserve` hands out a record in this folder.
+    ledger: Mutex<Option<PathBuf>>,
+    attach_refusal: Mutex<Option<BudgetRefusal>>,
+    stuck: AtomicBool,
 }
 
 struct D(Arc<Fake>);
@@ -97,7 +101,7 @@ impl Deps for D {
             if let Some(hook) = hook {
                 hook(&self.0);
             }
-            true
+            !self.0.stuck.load(Ordering::SeqCst)
         })
     }
     fn sleep(&self, _ms: u64) -> BoxFuture<'_, ()> {
@@ -123,8 +127,15 @@ impl Deps for D {
     fn budget_check(&self, _pid: Option<i32>) -> Result<(), String> {
         Ok(())
     }
-    fn budget_reserve(&self, _mb: f64) -> Result<(), BudgetRefusal> {
-        Ok(())
+    fn budget_reserve(&self, _mb: f64) -> Result<Reservation, BudgetRefusal> {
+        let ledger = self.0.ledger.lock().unwrap().clone();
+        Ok(ledger.map_or_else(Reservation::none, |root| {
+            std::fs::write(root.join("r.json"), "{}").unwrap();
+            Reservation::held(&root, "r")
+        }))
+    }
+    fn budget_attach(&self, _reservation: &mut Reservation, _pid: i32) -> Result<(), BudgetRefusal> {
+        self.0.attach_refusal.lock().unwrap().take().map_or(Ok(()), Err)
     }
     fn hf_home(&self, _model: &str) -> String {
         "/fake/hf".into()
@@ -372,4 +383,45 @@ fn status_reads_as_a_never_enabled_manager_before_any_ensure() {
     let keys: Vec<&str> = s.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, ["enabled", "state", "port", "model", "pid"]);
     assert_eq!((s["enabled"].clone(), s["state"].clone(), s["model"].clone()), (json!(false), json!("stopped"), json!(DEFAULT_MLX_EMBED_MODEL)));
+}
+
+fn ledger(f: &Fake) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("gmaxd-mlx-ledger-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    *f.ledger.lock().unwrap() = Some(root.clone());
+    root
+}
+
+#[tokio::test]
+async fn a_refused_attach_stops_the_group_and_disables_only_on_an_admission_refusal() {
+    for admission in [true, false] {
+        let (m, f) = harness();
+        let root = ledger(&f);
+        spawns(&f, [child(1234)]);
+        queue(&f, [unavailable()]);
+        *f.attach_refusal.lock().unwrap() = Some(BudgetRefusal { message: "resource child identity unavailable".into(), admission });
+        m.ensure(Some("model-a")).await.unwrap();
+        assert_eq!(terminated(&f), vec![1234]);
+        assert!(!root.join("r.json").exists());
+        let s = m.status();
+        assert_eq!(s["state"], json!("failed"));
+        assert_eq!(s["enabled"], json!(!admission));
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_owned_server_releases_its_reservation_only_once_its_group_is_gone() {
+    for stuck in [false, true] {
+        let (m, f) = harness();
+        let root = ledger(&f);
+        spawns(&f, [child(1234)]);
+        queue(&f, [unavailable(), owned_ready()]);
+        m.ensure(Some("model-a")).await.unwrap();
+        assert!(root.join("r.json").exists());
+        f.stuck.store(stuck, Ordering::SeqCst);
+        m.stop().await;
+        assert_eq!(root.join("r.json").exists(), stuck);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
