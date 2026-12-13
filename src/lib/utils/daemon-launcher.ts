@@ -15,7 +15,11 @@ import {
  * Returns the child PID, or null on failure.
  */
 export async function spawnDaemon(): Promise<number | null> {
-  if (isGemma2Profile(PATHS.globalRoot) || daemonStartDeniedReason() !== null)
+  if (
+    isGemma2Profile(PATHS.globalRoot) ||
+    process.env.GMAX_SECONDARY_STORE === "1" ||
+    daemonStartDeniedReason() !== null
+  )
     return null;
   // Keep errors visible: null permits watcher-launcher to start a per-project
   // watcher, which would escape an installed service's resource limits too.

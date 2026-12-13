@@ -179,11 +179,21 @@ pub fn safety_stop_reason() -> Option<String> {
     Some(String::from_utf16_lossy(&units))
 }
 
+fn secondary_store() -> bool {
+    std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1")
+}
+
 /// `autostartDisabledReason()`.
 pub fn autostart_disabled_reason() -> Option<&'static str> {
     if std::env::var("GMAX_NO_AUTOSTART").as_deref() == Ok("1") {
         return Some("env");
     }
+    quarantine_reason()
+}
+
+/// `autostartDisabledReason({ quarantineOnly: true })` in a secondary store:
+/// every reason but the store's own `GMAX_NO_AUTOSTART`.
+fn quarantine_reason() -> Option<&'static str> {
     if safety_stop_reason().is_some() {
         return Some("safety");
     }
@@ -202,12 +212,15 @@ pub fn autostart_disabled_reason() -> Option<&'static str> {
     gemma2_profile().then_some("profile")
 }
 
-/// `daemonStartDeniedReason()`.
+/// `daemonStartDeniedReason()`. A secondary store's own
+/// `GMAX_NO_AUTOSTART` (`home::select`) keeps daemons away but is not a
+/// quarantine of in-process work.
 pub fn daemon_start_denied_reason() -> Option<String> {
     if let Some(s) = safety_stop_reason() {
         return Some(format!("host safety stop: {s}"));
     }
-    match autostart_disabled_reason() {
+    let reason = if secondary_store() { quarantine_reason() } else { autostart_disabled_reason() };
+    match reason {
         Some(r) if r != "profile" => Some("daemon startup is quarantined".into()),
         _ => None,
     }
@@ -283,7 +296,7 @@ pub fn start_user_service(name: &str) -> Result<i64, String> {
 /// `spawnDaemon()`: the user service when installed, else `gmax watch
 /// --daemon -b` detached with its output in `logs/daemon.log`.
 pub fn spawn_daemon() -> Result<Option<i64>, String> {
-    if gemma2_profile() || daemon_start_denied_reason().is_some() {
+    if gemma2_profile() || secondary_store() || daemon_start_denied_reason().is_some() {
         return Ok(None);
     }
     if let Some(unit) = installed_user_service()? {

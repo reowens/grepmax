@@ -56,7 +56,7 @@ export function assertFreshDiskMutationAllowed(storeDir: string): number {
 export function storeMutationDeniedReason(): string | null {
   const safety = safetyStopReason();
   if (safety !== null) return `host safety stop: ${safety}`;
-  const autostart = autostartDisabledReason();
+  const autostart = autostartDisabledReason({ quarantineOnly: true });
   return autostart !== null && autostart !== "profile"
     ? "store mutations are quarantined while daemon autostart is disabled"
     : null;

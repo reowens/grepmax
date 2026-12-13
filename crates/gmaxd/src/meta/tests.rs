@@ -231,3 +231,17 @@ fn reconcile_follows_cache_coherence() {
         Reconciliation::Reprocess { must_rewrite_vectors: false }
     );
 }
+
+#[test]
+fn a_secondary_store_writes_with_its_own_autostart_off() {
+    let root = scratch("secondary").parent().unwrap().to_path_buf();
+    let (shared, global) = (root.join("shared"), root.join("store"));
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::create_dir_all(&global).unwrap();
+    let quarantined = Some("store mutations are quarantined while daemon autostart is disabled".to_string());
+    assert_eq!(denied_reason(&shared, &global, true, true), None);
+    assert_eq!(denied_reason(&shared, &global, true, false), quarantined);
+    std::fs::write(global.join("autostart-disabled"), "").unwrap();
+    assert_eq!(denied_reason(&shared, &global, true, true), quarantined);
+    std::fs::remove_dir_all(&root).unwrap();
+}

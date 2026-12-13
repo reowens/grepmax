@@ -19,13 +19,15 @@ import { isDaemonBypassed } from "./store-access";
  * (env var checked first, then the file) because a SessionStart hook cannot
  * import from dist. Keep the two in sync.
  */
-export function autostartDisabledReason():
-  | "env"
-  | "file"
-  | "safety"
-  | "profile"
-  | null {
-  if (process.env.GMAX_NO_AUTOSTART === "1") return "env";
+export function autostartDisabledReason({
+  quarantineOnly = false,
+}: { quarantineOnly?: boolean } = {}): "env" | "file" | "safety" | "profile" | null {
+  // A secondary store turns autostart off itself (src/bin.ts) so no daemon
+  // holds its drive; that keeps daemons away but is not a quarantine of its
+  // writes or of in-process work.
+  const secondaryOwnsEnv =
+    quarantineOnly && process.env.GMAX_SECONDARY_STORE === "1";
+  if (process.env.GMAX_NO_AUTOSTART === "1" && !secondaryOwnsEnv) return "env";
   if (safetyStopReason() !== null) return "safety";
   const markers = new Set([
     PATHS.autostartDisabledFile,
@@ -51,7 +53,7 @@ export function isAutostartDisabled(): boolean {
 export function daemonStartDeniedReason(): string | null {
   const safety = safetyStopReason();
   if (safety !== null) return `host safety stop: ${safety}`;
-  const reason = autostartDisabledReason();
+  const reason = autostartDisabledReason({ quarantineOnly: true });
   // A standalone profile disables implicit daemons, not admitted in-process
   // work. Explicit env/file quarantines and safety stops still block both.
   return reason && reason !== "profile"

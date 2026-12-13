@@ -111,11 +111,20 @@ pub(crate) fn store_mutation_denied_reason() -> Option<String> {
 
 /// [`store_mutation_denied_reason`] for explicit shared and global roots.
 pub(crate) fn store_mutation_denied_reason_in(shared: &Path, global: &Path) -> Option<String> {
+    let no_autostart = std::env::var("GMAX_NO_AUTOSTART").as_deref() == Ok("1");
+    let secondary = std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1");
+    denied_reason(shared, global, no_autostart, secondary)
+}
+
+/// A secondary store turns autostart off itself (`cli::home::select`) so no
+/// daemon holds its drive; that is not a quarantine of its writes, while a
+/// marker or a safety stop still is.
+fn denied_reason(shared: &Path, global: &Path, no_autostart: bool, secondary: bool) -> Option<String> {
     if let Some(reason) = safety_stop_reason(shared) {
         return Some(format!("host safety stop: {reason}"));
     }
     let quarantined = "store mutations are quarantined while daemon autostart is disabled".to_string();
-    if std::env::var("GMAX_NO_AUTOSTART").as_deref() == Ok("1") {
+    if no_autostart && !secondary {
         return Some(quarantined);
     }
     for root in [global, shared] {
