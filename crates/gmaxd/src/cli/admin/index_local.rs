@@ -118,7 +118,7 @@ impl Progress {
 /// entry's folder is read, so the entry file itself need not exist.
 pub fn onnx_runtime_library() -> String {
     let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", std::env::var("HOME").unwrap_or_default())
+        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", crate::sys::host::home_dir())
     });
     let start = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
     let pkg = start
@@ -128,12 +128,23 @@ pub fn onnx_runtime_library() -> String {
         .find(|d| d.join("package.json").is_file())
         .and_then(|d| std::fs::canonicalize(d).ok())
         .unwrap_or_else(|| start.join("node_modules").join("onnxruntime-node"));
-    let arch = match std::env::consts::ARCH {
+    let (os, arch, file) = onnx_runtime_file(std::env::consts::OS, std::env::consts::ARCH);
+    pkg.join("bin").join("napi-v6").join(os).join(arch).join(file).display().to_string()
+}
+
+/// `bin/napi-v6/<process.platform>/<process.arch>/<library>` as
+/// `onnxruntime-node` ships it for a Rust target's OS and arch.
+fn onnx_runtime_file<'a>(os: &'a str, arch: &'a str) -> (&'a str, &'a str, &'static str) {
+    let arch = match arch {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         other => other,
     };
-    pkg.join("bin/napi-v6").join(std::env::consts::OS).join(arch).join("libonnxruntime.so.1").display().to_string()
+    match os {
+        "windows" => ("win32", arch, "onnxruntime.dll"),
+        "macos" => ("darwin", arch, "libonnxruntime.1.dylib"),
+        other => (other, arch, "libonnxruntime.so.1"),
+    }
 }
 
 /// The pool's worker as Node runs it: with an embed mode other than `cpu`
@@ -303,4 +314,16 @@ pub fn stamp(root: &str, name: &str, synced: &LocalSync, chunker_version: f64) -
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::onnx_runtime_file;
+
+    #[test]
+    fn onnx_runtime_names_each_platforms_library() {
+        assert_eq!(onnx_runtime_file("linux", "x86_64"), ("linux", "x64", "libonnxruntime.so.1"));
+        assert_eq!(onnx_runtime_file("windows", "x86_64"), ("win32", "x64", "onnxruntime.dll"));
+        assert_eq!(onnx_runtime_file("macos", "aarch64"), ("darwin", "arm64", "libonnxruntime.1.dylib"));
+    }
 }

@@ -164,11 +164,19 @@ pub fn find_git_root(start: &str) -> Option<String> {
     }
 }
 
+/// A root with a trailing separator, the prefix of every path under it:
+/// `/` as Node writes it on Unix, `\` on Windows, where the stored paths
+/// are `path.win32`'s.
+fn with_sep(p: &str) -> String {
+    let sep = std::path::MAIN_SEPARATOR;
+    if p.ends_with(sep) { p.to_string() } else { format!("{p}{sep}") }
+}
+
 /// `getDistinctPathsForPrefix`: opens (or creates) the table, as Node's
 /// `ensureTable` does.
 pub async fn distinct_paths_for_prefix(db: &WriteTable, prefix: &str) -> Result<IndexSet<String>> {
     let table = db.ensure_table().await?;
-    let prefix = if prefix.ends_with('/') { prefix.to_string() } else { format!("{prefix}/") };
+    let prefix = with_sep(prefix);
     let mut stream =
         table.query().select(Select::columns(&["path"])).only_if(path_starts_with(&prefix)).execute().await?;
     let mut out = IndexSet::new();
@@ -588,7 +596,7 @@ async fn sync(db: &WriteTable, meta: &mut dyn MetaStore, files: Files<'_>, optio
     };
     let stop = options.stop.as_deref();
     let stopped = || stop.is_some_and(|s| s.load(Ordering::SeqCst));
-    let root_prefix = if resolved_root.ends_with('/') { resolved_root.clone() } else { format!("{resolved_root}/") };
+    let root_prefix = with_sep(&resolved_root);
     // findProjectRoot with no registered project: the nearest .git, else the root.
     let walk_root = find_git_root(&resolved_root).unwrap_or_else(|| resolved_root.clone());
     let mark = options.generation_mark.as_deref();

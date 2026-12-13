@@ -1,7 +1,8 @@
 //! The daemon socket. On Unix it is `daemon.sock`, a Unix domain socket, and
 //! these are std's and tokio's own types. On Windows the transport is not
-//! built yet: every connect and bind fails with `Unsupported`, so the CLI
-//! answers as if no daemon runs and `gmaxd` refuses to start. The Windows
+//! built yet: every connect fails as a missing pipe (`ENOENT`), so the CLI
+//! answers as if no daemon runs, and every bind with `Unsupported`, so
+//! `gmaxd` refuses to start. The Windows
 //! types carry exactly the methods the callers use, so a named pipe
 //! (`tokio::net::windows::named_pipe`) can take their place behind them.
 
@@ -12,6 +13,14 @@ pub use tokio::net::{UnixListener as Listener, UnixStream as AsyncStream};
 
 #[cfg(windows)]
 pub use windows::{AsyncStream, Listener, Stream};
+
+/// A connect with no daemon to answer: `ERROR_FILE_NOT_FOUND` on Windows,
+/// as for a named pipe nobody created, which libuv and `errno_name` read as
+/// `ENOENT`, so callers take Node's no-daemon paths.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn no_daemon() -> std::io::Error {
+    std::io::Error::from_raw_os_error(libc::ENOENT)
+}
 
 #[cfg(windows)]
 mod windows {
@@ -32,7 +41,7 @@ mod windows {
 
     impl Stream {
         pub fn connect<P: AsRef<Path>>(_path: P) -> io::Result<Self> {
-            Err(not_yet())
+            Err(super::no_daemon())
         }
         pub fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
             match self.0 {}
@@ -77,7 +86,7 @@ mod windows {
 
     impl AsyncStream {
         pub async fn connect<P: AsRef<Path>>(_path: P) -> io::Result<Self> {
-            Err(not_yet())
+            Err(super::no_daemon())
         }
         pub fn into_split(self) -> (AsyncStream, AsyncStream) {
             match self.0 {}
@@ -112,5 +121,13 @@ mod windows {
         pub async fn accept(&self) -> io::Result<(AsyncStream, ())> {
             match self.0 {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_daemon_reads_as_enoent() {
+        assert_eq!(crate::cli::ipc::errno_name(&super::no_daemon()), "ENOENT");
     }
 }

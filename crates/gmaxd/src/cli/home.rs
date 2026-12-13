@@ -20,7 +20,7 @@ fn physical_cwd() -> String {
 }
 
 fn user_home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default())
+    PathBuf::from(crate::sys::host::home_dir())
 }
 
 /// `PATHS.globalRoot`, read after `select` has run.

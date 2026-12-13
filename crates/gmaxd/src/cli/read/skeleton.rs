@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 /// `os.homedir()/.gmax`, where Node keeps models and grammars.
 pub(super) fn models_home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax")
+    PathBuf::from(crate::sys::host::home_dir()).join(".gmax")
 }
 
 /// `isFilePath(target)`.

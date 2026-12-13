@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 
 fn primary_home() -> String {
-    format!("{}/.gmax", std::env::var("HOME").unwrap_or_default())
+    format!("{}/.gmax", crate::sys::host::home_dir())
 }
 
 fn env_set(name: &str) -> Option<String> {
@@ -70,7 +70,7 @@ pub fn selected_home(dir: &str) -> Result<String, String> {
     if let Some(h) = std::env::var("GMAX_HOME").ok().filter(|v| !v.is_empty()) {
         return Ok(node_path::resolve(&h));
     }
-    let primary = format!("{}/.gmax", std::env::var("HOME").unwrap_or_default());
+    let primary = format!("{}/.gmax", crate::sys::host::home_dir());
     let routes = match read_json(&node_path::join(&primary, "stores.json")) {
         Ok(v) => v,
         Err((true, _)) => return Ok(primary),

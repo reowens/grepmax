@@ -133,7 +133,7 @@ fn doctor(out: &mut Out, fix: bool, agent: bool) -> i32 {
 
     let project_root = find_project_root(&cwd());
     let base = if project_root.is_empty() { cwd() } else { project_root };
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::sys::host::home_dir();
     if let Some(sandbox) = check_claude_sandbox(&home, &base, &root) {
         if agent {
             out.line(&sandbox.agent_row);

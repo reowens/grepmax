@@ -149,7 +149,7 @@ fn ttl_ms() -> f64 {
 pub fn global_root() -> PathBuf {
     match std::env::var("GMAX_HOME").ok().filter(|v| !v.is_empty()) {
         Some(h) => PathBuf::from(crate::paths::resolve(".", &h)),
-        None => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax"),
+        None => PathBuf::from(crate::sys::host::home_dir()).join(".gmax"),
     }
 }
 

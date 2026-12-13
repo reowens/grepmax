@@ -45,7 +45,7 @@ pub struct Leases {
 
 impl Leases {
     pub fn from_env() -> Leases {
-        Leases::at(&node_path::join(&std::env::var("HOME").unwrap_or_default(), ".gmax"))
+        Leases::at(&node_path::join(&crate::sys::host::home_dir(), ".gmax"))
     }
 
     pub fn at(gmax: &str) -> Leases {

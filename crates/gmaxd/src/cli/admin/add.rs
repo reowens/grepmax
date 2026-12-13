@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 pub(crate) const BLOCKED_ROOTS_DESCRIPTION: &str = "home, /, /Users, /tmp, /private, /var, /usr, /opt, /etc, /System, /Library, /Applications";
 
 fn home_dir() -> String {
-    std::env::var("HOME").unwrap_or_default()
+    crate::sys::host::home_dir()
 }
 
 /// `isBlockedProjectRoot(root)`.

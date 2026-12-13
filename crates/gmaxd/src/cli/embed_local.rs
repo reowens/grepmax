@@ -27,7 +27,7 @@ use std::time::Instant;
 
 /// `os.homedir()/.gmax`, where Node keeps models.
 fn models_home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax")
+    PathBuf::from(crate::sys::host::home_dir()).join(".gmax")
 }
 
 /// Whether `ensureSetup()` would do nothing: its directories exist and both

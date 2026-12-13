@@ -70,7 +70,7 @@ pub const GRAMMARS: &[Grammar] = &[
 
 /// `os.homedir()/.gmax`, where Node's worker and grammar loader write.
 pub fn models_home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax")
+    PathBuf::from(crate::sys::host::home_dir()).join(".gmax")
 }
 
 fn under(base: PathBuf, rel: &str) -> PathBuf {
@@ -324,7 +324,7 @@ pub fn ensure_setup() -> Result<(), String> {
 /// The package's `grammars/` folder, beside Node's CLI entry's `dist/`.
 fn bundled_dir() -> PathBuf {
     let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", std::env::var("HOME").unwrap_or_default())
+        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", crate::sys::host::home_dir())
     });
     let dist = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
     dist.parent().map(Path::to_path_buf).unwrap_or(dist).join("grammars")

@@ -93,7 +93,7 @@ pub fn ago(then_ms: f64) -> String {
 
 /// `shortenPath(p)`: the home folder as `~`, by string prefix.
 pub fn shorten_path(p: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::sys::host::home_dir();
     match p.strip_prefix(home.as_str()) {
         Some(rest) => format!("~{rest}"),
         None => p.to_string(),

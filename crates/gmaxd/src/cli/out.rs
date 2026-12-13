@@ -85,10 +85,25 @@ fn stringify(v: &Value) -> String {
     }
 }
 
+/// libuv's `uv_translate_sys_error` for the Windows errors a file call
+/// meets, as the C library's errno values the Unix table below matches.
+fn uv_errno_for_windows(code: i32) -> Option<i32> {
+    Some(match code {
+        2 | 3 | 15 | 53 | 123 | 161 | 267 => libc::ENOENT,
+        5 => libc::EPERM,
+        80 | 183 => libc::EEXIST,
+        112 => libc::ENOSPC,
+        206 => libc::ENAMETOOLONG,
+        19 => libc::EROFS,
+        _ => return None,
+    })
+}
+
 /// Node's message for a failed `fs` call: `CODE: description, syscall 'path'`
 /// (libuv's `uv_strerror` text), with ` -> 'dest'` for a rename.
 pub fn node_fs_error(e: &std::io::Error, syscall: &str, path: &str, dest: Option<&str>) -> String {
-    let (code, text) = match e.raw_os_error() {
+    let raw = if cfg!(windows) { e.raw_os_error().and_then(uv_errno_for_windows) } else { e.raw_os_error() };
+    let (code, text) = match raw {
         Some(libc::EACCES) => ("EACCES", "permission denied"),
         Some(libc::EPERM) => ("EPERM", "operation not permitted"),
         Some(libc::ENOENT) => ("ENOENT", "no such file or directory"),
@@ -190,6 +205,13 @@ pub fn locale_compare(a: &str, b: &str) -> Ordering {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_path_not_found_reads_as_enoent() {
+        assert_eq!(super::uv_errno_for_windows(3), Some(libc::ENOENT));
+        assert_eq!(super::uv_errno_for_windows(5), Some(libc::EPERM));
+        assert_eq!(super::uv_errno_for_windows(9999), None);
+    }
+
     use super::*;
 
     #[test]

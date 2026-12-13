@@ -228,7 +228,7 @@ pub fn daemon_start_denied_reason() -> Option<String> {
 
 /// `installedUserDaemonService()`. `Err` is its refusal.
 pub fn installed_user_service() -> Result<Option<&'static str>, String> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let home = PathBuf::from(crate::sys::host::home_dir());
     if !cfg!(target_os = "linux") || global_root() != home.join(".gmax") || std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1") {
         return Ok(None);
     }
@@ -296,7 +296,9 @@ pub fn start_user_service(name: &str) -> Result<i64, String> {
 /// `spawnDaemon()`: the user service when installed, else `gmax watch
 /// --daemon -b` detached with its output in `logs/daemon.log`.
 pub fn spawn_daemon() -> Result<Option<i64>, String> {
-    if gemma2_profile() || secondary_store() || daemon_start_denied_reason().is_some() {
+    // On Windows the daemon cannot bind its socket yet (`sys::ipc`), so a
+    // spawn would only be waited on; callers go on as with no daemon.
+    if cfg!(windows) || gemma2_profile() || secondary_store() || daemon_start_denied_reason().is_some() {
         return Ok(None);
     }
     if let Some(unit) = installed_user_service()? {

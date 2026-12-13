@@ -66,7 +66,7 @@ pub(crate) fn assert_fresh_disk_mutation_allowed(path: &Path) -> Result<()> {
 /// `SHARED_ROOT` and `GLOBAL_ROOT` (`src/config.ts`): `~/.gmax` under the
 /// process's `HOME`, and `GMAX_HOME` when set, else the shared root.
 fn gmax_roots() -> (PathBuf, PathBuf) {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = PathBuf::from(crate::sys::host::home_dir());
     let shared = home.join(".gmax");
     let global = match std::env::var_os("GMAX_HOME").filter(|v| !v.is_empty()) {
         Some(g) => std::path::absolute(PathBuf::from(g)).unwrap_or_default(),

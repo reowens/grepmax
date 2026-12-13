@@ -6,6 +6,13 @@
 
 use std::path::{Component, Path, PathBuf};
 
+pub mod win32;
+
+/// `process.cwd()` as a string, for the `win32` functions.
+pub fn cwd_string() -> String {
+    std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PathContainmentError {
     pub root: String,
@@ -45,6 +52,9 @@ fn normalize(p: &Path) -> String {
 
 /// `path.resolve(...segments)` with the process working directory as the base.
 pub fn resolve(base: &str, input: &str) -> String {
+    if cfg!(windows) {
+        return win32::resolve(&[base, input], &cwd_string());
+    }
     let joined = if Path::new(input).is_absolute() {
         PathBuf::from(input)
     } else if Path::new(base).is_absolute() {
@@ -58,6 +68,9 @@ pub fn resolve(base: &str, input: &str) -> String {
 /// `isWithinResolved`: `path.relative(root, candidate)` is empty or does not
 /// climb out of the root.
 fn is_within(root: &str, candidate: &str) -> bool {
+    if cfg!(windows) {
+        return win32::is_within(root, candidate, &cwd_string());
+    }
     if root == candidate {
         return true;
     }
@@ -77,7 +90,16 @@ fn canonicalize_existing(candidate: &str) -> String {
     }
     let Ok(canonical) = std::fs::canonicalize(&existing) else { return candidate.to_string() };
     let rest = Path::new(candidate).strip_prefix(&existing).map(Path::to_path_buf).unwrap_or_default();
+    if cfg!(windows) {
+        let canonical = win32::strip_verbatim(&canonical.to_string_lossy());
+        return win32::resolve(&[&canonical, &rest.to_string_lossy()], &cwd_string());
+    }
     normalize(&canonical.join(rest))
+}
+
+/// `fs.realpathSync`'s spelling: std's verbatim prefix dropped on Windows.
+fn win32_realpath(p: &str) -> String {
+    if cfg!(windows) { win32::strip_verbatim(p) } else { p.to_string() }
 }
 
 pub fn resolve_contained_path(root: &str, input: &str, opts: ContainOptions) -> Result<String, PathContainmentError> {
@@ -91,7 +113,7 @@ pub fn resolve_contained_path(root: &str, input: &str, opts: ContainOptions) -> 
     }
     if opts.verify_existing_target {
         let canonical_root = std::fs::canonicalize(&resolved_root)
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| win32_realpath(&p.to_string_lossy()))
             .map_err(|_| PathContainmentError { root: resolved_root.clone(), candidate: candidate.clone() })?;
         if !is_within(&canonical_root, &canonicalize_existing(&candidate)) {
             return Err(PathContainmentError { root: resolved_root, candidate });

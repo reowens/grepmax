@@ -5,7 +5,7 @@
 //! loaded the moment it is read.
 
 use super::gitignore::Ignore;
-use super::node_path::{basename, dirname, is_path_within, join, relative, resolve};
+use super::node_path::{basename, dirname, is_path_within, join, relative, resolve, to_slash};
 use super::patterns::{MAX_FILE_SIZE_BYTES, is_indexable_file, root_ignore_patterns};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -114,7 +114,7 @@ impl ProjectFilePolicy {
     }
 
     fn rel(&self, abs_path: &str) -> String {
-        relative(&self.project_root, abs_path)
+        to_slash(relative(&self.project_root, abs_path))
     }
 
     /// `isIgnoredByLoadedPolicy`: defaults plus scopes already read; never
@@ -136,7 +136,7 @@ impl ProjectFilePolicy {
         for dir in self.scope_directories(&dirname(&resolved)) {
             let Some(scope) = scopes.get(&dir) else { continue };
             let Some(filter) = &scope.filter else { continue };
-            let relative = relative(&scope.dir, &resolved);
+            let relative = to_slash(relative(&scope.dir, &resolved));
             if !relative.is_empty() && filter.ignores(&format!("{relative}{suffix}")) {
                 return true;
             }
@@ -174,7 +174,7 @@ impl ProjectFilePolicy {
     }
 
     fn scope_directories(&self, through_dir: &str) -> Vec<String> {
-        let rel = relative(&self.project_root, through_dir);
+        let rel = to_slash(relative(&self.project_root, through_dir));
         if rel.is_empty() {
             return vec![self.project_root.clone()];
         }
@@ -266,7 +266,7 @@ impl ProjectFilePolicy {
         let n = if include_last_scope { scopes.len() } else { scopes.len().saturating_sub(1) };
         for scope in &scopes[..n] {
             let Some(filter) = &scope.filter else { continue };
-            let relative = relative(&scope.dir, abs_path);
+            let relative = to_slash(relative(&scope.dir, abs_path));
             if relative.is_empty() {
                 continue;
             }

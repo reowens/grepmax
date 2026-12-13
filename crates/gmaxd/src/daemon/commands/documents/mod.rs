@@ -73,7 +73,7 @@ impl handler::Deps for ServerDeps<'_> {
     }
 
     fn stores_file(&self) -> PathBuf {
-        PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax").join("stores.json")
+        PathBuf::from(crate::sys::host::home_dir()).join(".gmax").join("stores.json")
     }
 
     fn secondary_store(&self) -> bool {

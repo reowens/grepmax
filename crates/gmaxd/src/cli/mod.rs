@@ -102,7 +102,7 @@ pub(crate) fn hand_off() -> i32 {
 pub(crate) fn node_fallback(argv: &[String]) -> i32 {
     let node = std::env::var("GMAX_NODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "node".into());
     let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", std::env::var("HOME").unwrap_or_default())
+        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", crate::sys::host::home_dir())
     });
     let err = crate::sys::process::exec(std::process::Command::new(&node).arg(&entry).args(argv));
     out::error(&format!("gmax: could not run Node's CLI ({node} {entry}): {err}"));

@@ -1,6 +1,9 @@
 //! The few `node:path` (posix) functions the walker and watcher lean on, with
 //! Node's exact results: `relative`, `basename`, `dirname`, `extname`, `join`,
-//! plus `isPathWithin` from `src/lib/utils/path-containment.ts`.
+//! plus `isPathWithin` from `src/lib/utils/path-containment.ts`. On
+//! Windows each is `path.win32`'s (`crate::paths::win32`).
+
+use crate::paths::win32;
 
 /// `path.resolve(p)` for a path the caller already holds.
 pub fn resolve(p: &str) -> String {
@@ -8,6 +11,9 @@ pub fn resolve(p: &str) -> String {
 }
 
 pub fn join(a: &str, b: &str) -> String {
+    if cfg!(windows) {
+        return win32::join(a, b);
+    }
     if b.is_empty() {
         return resolve_lexical(a);
     }
@@ -26,6 +32,9 @@ fn split(p: &str) -> Vec<&str> {
 
 /// `path.relative(from, to)` for two absolute paths.
 pub fn relative(from: &str, to: &str) -> String {
+    if cfg!(windows) {
+        return win32::relative(from, to, &crate::paths::cwd_string());
+    }
     let from = resolve(from);
     let to = resolve(to);
     if from == to {
@@ -45,13 +54,25 @@ pub fn relative(from: &str, to: &str) -> String {
     parts.join("/")
 }
 
+/// `.split(path.sep).join("/")`: a relative path as ignore rules read it.
+pub fn to_slash(p: String) -> String {
+    if cfg!(windows) { p.replace('\\', "/") } else { p }
+}
+
 /// `isPathWithin(root, candidate)`.
 pub fn is_path_within(root: &str, candidate: &str) -> bool {
+    if cfg!(windows) {
+        let cwd = crate::paths::cwd_string();
+        return win32::is_within(&win32::resolve(&[root], &cwd), &win32::resolve(&[candidate], &cwd), &cwd);
+    }
     let rel = relative(root, candidate);
     rel.is_empty() || (rel != ".." && !rel.starts_with("../") && !rel.starts_with('/'))
 }
 
 pub fn basename(p: &str) -> &str {
+    if cfg!(windows) {
+        return win32::basename(p);
+    }
     let t = p.trim_end_matches('/');
     match t.rfind('/') {
         Some(i) => &t[i + 1..],
@@ -60,6 +81,9 @@ pub fn basename(p: &str) -> &str {
 }
 
 pub fn dirname(p: &str) -> String {
+    if cfg!(windows) {
+        return win32::dirname(p);
+    }
     let t = p.trim_end_matches('/');
     match t.rfind('/') {
         Some(0) => "/".into(),
@@ -80,7 +104,7 @@ pub fn extname(p: &str) -> &str {
     let mut i = b.len() as isize - 1;
     while i >= 0 {
         let code = b[i as usize];
-        if code == b'/' {
+        if code == b'/' || (cfg!(windows) && code == b'\\') {
             if !matched_slash {
                 start_part = i as usize + 1;
                 break;

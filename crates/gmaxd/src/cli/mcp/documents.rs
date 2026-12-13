@@ -31,7 +31,7 @@ pub fn serve() -> i32 {
 /// `path.resolve(process.env.GMAX_HOME ?? path.join(os.homedir(), ".gmax"))`:
 /// an empty `GMAX_HOME` is the working directory.
 fn home() -> String {
-    let given = std::env::var("GMAX_HOME").ok().unwrap_or_else(|| format!("{}/.gmax", std::env::var("HOME").unwrap_or_default()));
+    let given = std::env::var("GMAX_HOME").ok().unwrap_or_else(|| format!("{}/.gmax", crate::sys::host::home_dir()));
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "/".into());
     crate::paths::resolve(&cwd, &given)
 }
@@ -81,7 +81,7 @@ fn respond(name: &str, args: &Map<String, Value>, until: &Until) -> Result<Value
     let home = home();
     let socket = node_path::join(&home, "daemon.sock");
     let cwd = std::env::current_dir().map_err(|e| format!("io: {e}"))?;
-    let stores = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".gmax").join("stores.json");
+    let stores = std::path::PathBuf::from(crate::sys::host::home_dir()).join(".gmax").join("stores.json");
     let secondary = std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1");
     let ctx = contract::select_context(&home, &cwd.to_string_lossy(), &stores, secondary)?;
     let status = name == "document_search_status";
