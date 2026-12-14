@@ -35,7 +35,7 @@ fn upper(s: &str) -> String {
 
 /// `path.isAbsolute(p) ? path.relative(root, p) : p`.
 fn rel_if_absolute(root: &str, p: &str) -> String {
-    if p.starts_with('/') { node_path::relative(root, p) } else { p.to_string() }
+    if node_path::is_absolute(p) { node_path::relative(root, p) } else { p.to_string() }
 }
 
 /// `n.toFixed(d)` for a JSON value (`undefined` reads as NaN).
@@ -661,5 +661,15 @@ mod tests {
     fn prefix_cuts_in_utf16_units() {
         assert_eq!(js_prefix("a😀b", 2), "a\u{FFFD}");
         assert_eq!(js_len("a😀b"), 4);
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn relative_on_windows() {
+        crate::paths::as_windows(|| assert_eq!(rel_if_absolute(r"C:\p", r"C:\p\src\a.ts"), r"src\a.ts"));
     }
 }

@@ -54,7 +54,7 @@ fn verify() -> ContainOptions {
 /// `resolveContainedExistingPath(root, target)`.
 pub(super) fn existing_path(root: &str, target: &str) -> Option<String> {
     let base = cwd();
-    let first = if target.starts_with('/') { resolve(target, "") } else { resolve(&base, target) };
+    let first = if crate::walk::node_path::is_absolute(target) { resolve(target, "") } else { resolve(&base, target) };
     [first, resolve(root, target)]
         .into_iter()
         .filter(|c| Path::new(c).exists())

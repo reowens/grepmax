@@ -59,7 +59,7 @@ fn command_target(argv: &[String], cwd: &str) -> String {
     }
     if matches!(argv.first().map(String::as_str), Some("add" | "remove"))
         && let Some(p) = argv[1..].iter().find(|a| !a.starts_with('-'))
-        && (p.contains('/') || Path::new(&crate::paths::resolve(cwd, p)).exists())
+        && (p.contains(node_path::sep()) || Path::new(&crate::paths::resolve(cwd, p)).exists())
     {
         return crate::paths::resolve(cwd, p);
     }
@@ -161,7 +161,7 @@ fn seed_config(home: &str) {
 }
 
 fn realpath_or(p: &str) -> String {
-    std::fs::canonicalize(p).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| node_path::resolve(p))
+    node_path::realpath(p).unwrap_or_else(|_| node_path::resolve(p))
 }
 
 /// `registeredForm`.
@@ -171,7 +171,7 @@ fn registered_form(cwd: &str, roots: &[String]) -> Option<String> {
         if rel.is_empty() {
             return Some(root.clone());
         }
-        if !rel.starts_with("..") && !rel.starts_with('/') {
+        if !rel.starts_with("..") && !node_path::is_absolute(&rel) {
             return Some(node_path::join(root, &rel));
         }
     }
@@ -198,4 +198,26 @@ pub fn legacy_project_index() -> Option<String> {
     }
     let global = global_root().to_string_lossy().into_owned();
     (realpath_or(&dir) != realpath_or(&global)).then_some(dir)
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn registered_form_on_windows() {
+        crate::paths::as_windows(|| {
+            let roots = vec![r"C:\w\repo".to_string()];
+            assert_eq!(registered_form(r"C:\w\repo\src", &roots).as_deref(), Some(r"C:\w\repo\src"));
+            assert_eq!(registered_form(r"D:\w\repo\src", &roots), None);
+        });
+    }
+
+    #[test]
+    fn add_target_on_windows() {
+        crate::paths::as_windows(|| {
+            let argv = vec!["add".to_string(), r"sub\dir".to_string()];
+            assert_eq!(command_target(&argv, r"C:\p"), r"C:\p\sub\dir");
+        });
+    }
 }

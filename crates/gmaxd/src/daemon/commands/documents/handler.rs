@@ -185,7 +185,7 @@ async fn search(
     let mut matches = Vec::new();
     for row in rows.iter().take(CANDIDATES) {
         let Some(path) = row.get("path").and_then(Value::as_str) else { continue };
-        if !prefixes.iter().any(|p| path == p || path.starts_with(&format!("{p}/"))) {
+        if !prefixes.iter().any(|p| path == p || path.starts_with(&format!("{p}{}", crate::walk::node_path::sep()))) {
             continue;
         }
         let Some(file) = contract::canonical_pointer(path, ctx) else { continue };

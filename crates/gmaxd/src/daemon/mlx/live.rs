@@ -92,7 +92,7 @@ pub fn resolve_hf_home(model: &str, local: &Path) -> String {
     }
     let inherited = std::env::var_os("HF_HOME")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache").join("huggingface"));
+        .unwrap_or_else(|| PathBuf::from(crate::sys::host::home_dir()).join(".cache").join("huggingface"));
     let source = inherited.join("hub").join(&name);
     let tmp = hub.join(format!(".seed-{name}"));
     if has_snapshot(&source) {

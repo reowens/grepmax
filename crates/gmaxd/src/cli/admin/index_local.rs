@@ -238,7 +238,7 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
     // A dry run writes nothing, and Node's takes no lease.
     let mut lease = if dry_run { None } else { Some(StoreLease::acquire_shared(Options::new(&paths.lancedb_dir).role("gmax"))?) };
     let outcome = (|| {
-        let meta_path = format!("{}/meta.lmdb", paths.cache_dir);
+        let meta_path = crate::walk::node_path::join(&paths.cache_dir, "meta.lmdb");
         // A dry run reads Node's no-op MetaCache, and a quarantined run opens
         // it read-only and stops when the pool is denied (`start_pool`).
         let mut noop = crate::index::meta_port::MemoryMeta::new();

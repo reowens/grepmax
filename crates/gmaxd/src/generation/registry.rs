@@ -432,16 +432,15 @@ pub fn remove_project(home: &Path, root: &str) -> Result<()> {
 /// `canonical(dir)` of the hooks' `repo-status.js`: the real path, else the
 /// resolved one.
 fn canonical(dir: &str) -> String {
-    match std::fs::canonicalize(dir) {
-        Ok(p) => p.to_string_lossy().into_owned(),
+    match crate::walk::node_path::realpath(dir) {
+        Ok(p) => p,
         Err(_) => crate::walk::node_path::resolve(dir),
     }
 }
 
 /// `within(root, dir)`.
 fn within(root: &str, dir: &str) -> bool {
-    let rel = crate::walk::node_path::relative(root, dir);
-    rel.is_empty() || (rel != ".." && !rel.starts_with("../") && !rel.starts_with('/'))
+    crate::walk::node_path::rel_inside(&crate::walk::node_path::relative(root, dir))
 }
 
 /// `clearDeclined(dir, home)` from `plugins/grepmax/hooks/repo-status.js`:
@@ -455,7 +454,7 @@ pub fn clear_declined(dir: &str, home: &Path) -> Result<usize> {
         .filter(|b| b.len() <= 1024 * 1024)
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v.get("roots").and_then(Value::as_array).cloned())
-        .map(|a| a.into_iter().filter_map(|r| r.as_str().filter(|s| s.starts_with('/')).map(str::to_string)).collect())
+        .map(|a| a.into_iter().filter_map(|r| r.as_str().filter(|s| crate::walk::node_path::is_absolute(s)).map(str::to_string)).collect())
         .unwrap_or_default();
     let kept: Vec<&String> = roots.iter().filter(|entry| !within(&root, &canonical(entry))).collect();
     if kept.len() != roots.len() {
@@ -474,3 +473,17 @@ pub mod rebuild;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn within_on_windows() {
+        crate::paths::as_windows(|| {
+            assert!(within(r"C:\p", r"C:\p\a"));
+            assert!(!within(r"C:\p\a", r"C:\p\b"));
+            assert!(!within(r"C:\p", r"D:\p\a"));
+        });
+    }
+}

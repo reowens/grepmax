@@ -57,13 +57,12 @@ pub fn failure(state: &str) -> Value {
 
 /// `inside(parent, child)`.
 pub fn inside(parent: &str, child: &str) -> bool {
-    let rel = node_path::relative(parent, child);
-    rel.is_empty() || (!rel.starts_with("../") && rel != ".." && !rel.starts_with('/'))
+    node_path::rel_inside(&node_path::relative(parent, child))
 }
 
 /// `fs.realpathSync`, which reads `""` as the working directory.
 pub fn realpath(p: &str) -> std::io::Result<String> {
-    Ok(std::fs::canonicalize(if p.is_empty() { "." } else { p })?.to_string_lossy().into_owned())
+    node_path::realpath(if p.is_empty() { "." } else { p })
 }
 
 fn missing(e: &std::io::Error) -> bool {
@@ -143,7 +142,7 @@ fn read_stores(file: &Path) -> Vec<String> {
 /// `within(child, parent)` of `stores.ts`.
 pub(crate) fn within(child: &str, parent: &str) -> bool {
     let rel = node_path::relative(parent, child);
-    rel.is_empty() || (!rel.starts_with("..") && !rel.starts_with('/'))
+    rel.is_empty() || (!rel.starts_with("..") && !node_path::is_absolute(&rel))
 }
 
 /// `candidates(target)` of `stores.ts`: the path, its real path, and the
@@ -214,7 +213,7 @@ pub fn select_context(home: &str, cwd: &str, stores_file: &Path, secondary: bool
     let mut roots: Vec<(String, String, Option<String>)> = Vec::new();
     for project in &projects {
         let Some(wire) = project.get("root").and_then(Value::as_str) else { continue };
-        if !project.is_object() || !wire.starts_with('/') || project.get("status").and_then(Value::as_str) == Some("error") {
+        if !project.is_object() || !node_path::is_absolute(wire) || project.get("status").and_then(Value::as_str) == Some("error") {
             continue;
         }
         let Ok(root) = realpath(wire) else { continue };
@@ -254,7 +253,7 @@ fn resolve_paths(value: Option<&Value>, ctx: &Context, limit: usize, allow_missi
     let mut asked: Vec<&str> = Vec::new();
     for input in list {
         let input = match input.as_str() {
-            Some(s) if !s.is_empty() && !s.contains('\0') && s.starts_with('/') => s,
+            Some(s) if !s.is_empty() && !s.contains('\0') && node_path::is_absolute(s) => s,
             _ => return Err(no()),
         };
         if !asked.contains(&input) {
@@ -461,7 +460,7 @@ pub fn document_filter(prefixes: &[String]) -> String {
     let each: Vec<String> = prefixes
         .iter()
         .map(|prefix| {
-            let dir = if prefix.ends_with('/') { prefix.clone() } else { format!("{prefix}/") };
+            let dir = node_path::with_sep(prefix);
             format!(
                 "(path = {} OR (path >= {} AND path < {}))",
                 sql_string(prefix),
@@ -471,4 +470,20 @@ pub fn document_filter(prefixes: &[String]) -> String {
         })
         .collect();
     format!("({}) AND lower(path) LIKE '%.md'", each.join(" OR "))
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn windows_containment() {
+        crate::paths::as_windows(|| {
+            assert!(inside(r"C:\p", r"C:\p\docs\a.md"));
+            assert!(!inside(r"C:\p\a", r"C:\p\b"));
+            assert!(within(r"C:\p\a", r"C:\p"));
+            assert!(!within(r"D:\x", r"C:\p"));
+            assert!(document_filter(&[r"C:\p".to_string()]).contains(r"path >= 'C:\p\'"));
+        });
+    }
 }

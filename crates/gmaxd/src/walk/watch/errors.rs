@@ -1,7 +1,7 @@
 //! `src/lib/index/watcher-errors.ts`: which backend errors are gaps a rescan
 //! covers, and which subscribe failures came from a folder that vanished.
 
-use super::super::node_path::relative;
+use super::super::node_path::{is_absolute, relative, sep};
 use std::sync::LazyLock;
 
 /// A watcher error as the subscription sees it. `code` and `path` are the
@@ -56,7 +56,7 @@ static MISSING_WATCH: LazyLock<regex::Regex> =
 
 fn is_inside(root: &str, target: &str) -> bool {
     let rel = relative(root, target);
-    !rel.is_empty() && rel != ".." && !rel.starts_with("../") && !rel.starts_with('/')
+    !rel.is_empty() && rel != ".." && !rel.starts_with(&format!("..{}", sep())) && !is_absolute(&rel)
 }
 
 /// `vanishedSubscribePath`: the folder inside the root whose disappearance
@@ -87,5 +87,19 @@ mod tests {
         assert_eq!(vanished_subscribe_path(&WatchError::message("Not a directory"), "/r").as_deref(), Some(""));
         let enoent = WatchError { code: Some("ENOENT".into()), path: Some("/r".into()), ..WatchError::message("x") };
         assert_eq!(vanished_subscribe_path(&enoent, "/r"), None, "the root itself is not inside the root");
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn inside_on_windows() {
+        crate::paths::as_windows(|| {
+            assert!(is_inside(r"C:\p", r"C:\p\src"));
+            assert!(!is_inside(r"C:\p\a", r"C:\p\b"));
+            assert!(!is_inside(r"C:\p", r"D:\p"));
+        });
     }
 }

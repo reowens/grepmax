@@ -5,6 +5,7 @@ use super::work::{C, Obs, Trace, Work, record, reasons};
 use crate::search::num;
 use crate::store::Store;
 use crate::verbs::builtins::is_builtin_callee;
+use crate::walk::node_path::is_sep;
 use crate::verbs::{Row, escape_sql, js_to_string, json_rows, locale_compare, str_list, truthy};
 use anyhow::Result;
 use futures::future::BoxFuture;
@@ -63,7 +64,7 @@ const EXT_FAMILIES: [(&str, &str); 33] = [
 
 /// Node's `path.extname`.
 fn extname(p: &str) -> &str {
-    let base = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let base = p.trim_end_matches(is_sep).rsplit(is_sep).next().unwrap_or("");
     match base.rfind('.') {
         Some(i) if i > 0 => &base[i..],
         _ => "",
@@ -1136,5 +1137,15 @@ mod tests {
         assert_eq!(g["symbols"], json!(["Calc", "add", "run"]));
         assert_eq!(g["internalEdges"], json!([{"from": "Calc", "to": "add"}, {"from": "run", "to": "add"}]));
         assert_eq!(g["externalDeps"], json!(["Math", "log"]));
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn extname_on_windows() {
+        crate::paths::as_windows(|| assert_eq!(extname(r"C:\a.b\Makefile"), ""));
     }
 }

@@ -409,7 +409,7 @@ fn context_for_llm(r: &Render) {
         if b.is_nan() || b == 0.0 { 8000.0 } else { b }
     };
     log(&result_count_header(&r.data, r.max_count));
-    let real_root = std::fs::canonicalize(node_path::resolve(r.project_root)).map(|p| p.to_string_lossy().into_owned());
+    let real_root = node_path::realpath(&node_path::resolve(r.project_root));
     let n = r.data.len() as f64;
     let candidates: Vec<(String, f64, f64)> = r
         .data

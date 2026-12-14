@@ -108,7 +108,7 @@ pub fn is_doc_or_data(role: Option<&str>, path: &str) -> bool {
 
 /// `isMarkdownFile`: the extension after the last dot of the base name.
 pub fn is_markdown_file(path: &str) -> bool {
-    let base = path.rsplit('/').next().unwrap_or(path);
+    let base = path.rsplit(crate::walk::node_path::is_sep).next().unwrap_or(path);
     match base.rfind('.') {
         Some(i) if i > 0 => {
             let ext = base[i..].to_lowercase();
@@ -326,5 +326,18 @@ mod tests {
         assert_eq!(js_parse_float("0.5x"), 0.5);
         assert!(js_parse_float("").is_nan());
         assert_eq!(js_parse_float("2e"), 2.0);
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn markdown_on_windows() {
+        crate::paths::as_windows(|| {
+            assert!(is_markdown_file(r"C:\p\docs\a.MD"));
+            assert!(!is_markdown_file(r"C:\p\notes\.md"));
+        });
     }
 }

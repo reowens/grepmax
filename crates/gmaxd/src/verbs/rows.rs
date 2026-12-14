@@ -2,6 +2,7 @@
 //! (`src/lib/daemon/rows-handler.ts`).
 
 use super::*;
+use crate::walk::node_path::is_sep;
 use indexmap::IndexMap;
 use std::collections::HashSet;
 
@@ -98,7 +99,7 @@ pub async fn project(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
 
 /// `path.extname(p)`.
 fn extname(p: &str) -> &str {
-    let base = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let base = basename(p);
     match base.rfind('.') {
         Some(i) if i > 0 && base != ".." => &base[i..],
         _ => "",
@@ -106,7 +107,7 @@ fn extname(p: &str) -> &str {
 }
 
 fn basename(p: &str) -> &str {
-    p.trim_end_matches('/').rsplit('/').next().unwrap_or("")
+    p.trim_end_matches(is_sep).rsplit(is_sep).next().unwrap_or("")
 }
 
 pub async fn run_project(store: &Store, root: &str) -> Result<Value> {
@@ -361,5 +362,18 @@ mod tests {
         assert_eq!(extname("/a/Makefile"), "");
         assert_eq!(extname("/a/x.tar.gz"), ".gz");
         assert_eq!(basename("/a/Makefile"), "Makefile");
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn names_on_windows() {
+        crate::paths::as_windows(|| {
+            assert_eq!(extname(r"C:\a.b\Makefile"), "");
+            assert_eq!(basename(r"C:\a.b\Makefile"), "Makefile");
+        });
     }
 }

@@ -247,7 +247,7 @@ pub fn store_context(root: &str) -> Result<StoreCtx, String> {
 }
 
 fn physical(p: &str) -> String {
-    std::fs::canonicalize(p).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| node_path::resolve(p))
+    node_path::realpath(p).unwrap_or_else(|_| node_path::resolve(p))
 }
 
 /// `resolveMcpProject(requested, currentRoot, projects)`.

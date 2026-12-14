@@ -157,7 +157,7 @@ fn find_enclosing_signature(lines: &[&str], start: f64, parent: &str) -> Option<
 
 /// `resolveContainedExistingPath(projectRoot, topic, {cwd: root, onOutside: "throw"})`.
 fn path_target(project_root: &str, root: &str, topic: &str) -> Result<Option<String>, Failure> {
-    let first = if topic.starts_with('/') { resolve(topic, "") } else { resolve(root, topic) };
+    let first = if node_path::is_absolute(topic) { resolve(topic, "") } else { resolve(root, topic) };
     let mut outside = None;
     for candidate in [first, resolve(project_root, topic)] {
         if !Path::new(&candidate).exists() {

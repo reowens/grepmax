@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 
 fn primary_home() -> String {
-    format!("{}/.gmax", crate::sys::host::home_dir())
+    node_path::join(&crate::sys::host::home_dir(), ".gmax")
 }
 
 fn env_set(name: &str) -> Option<String> {
@@ -38,12 +38,11 @@ fn read_json(file: &str) -> Result<Value, (bool, String)> {
 }
 
 pub fn canonical(dir: &str) -> String {
-    std::fs::canonicalize(dir).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| crate::paths::resolve(&super::home::cwd(), dir))
+    node_path::realpath(dir).unwrap_or_else(|_| crate::paths::resolve(&super::home::cwd(), dir))
 }
 
 fn within(root: &str, dir: &str) -> bool {
-    let rel = node_path::relative(root, dir);
-    rel.is_empty() || (rel != ".." && !rel.starts_with("../") && !rel.starts_with('/'))
+    node_path::rel_inside(&node_path::relative(root, dir))
 }
 
 fn js_len(s: &str) -> usize {
@@ -70,7 +69,7 @@ pub fn selected_home(dir: &str) -> Result<String, String> {
     if let Some(h) = std::env::var("GMAX_HOME").ok().filter(|v| !v.is_empty()) {
         return Ok(node_path::resolve(&h));
     }
-    let primary = format!("{}/.gmax", crate::sys::host::home_dir());
+    let primary = primary_home();
     let routes = match read_json(&node_path::join(&primary, "stores.json")) {
         Ok(v) => v,
         Err((true, _)) => return Ok(primary),
@@ -80,8 +79,8 @@ pub fn selected_home(dir: &str) -> Result<String, String> {
     let stores = routes.get("stores").and_then(Value::as_array).ok_or_else(invalid)?;
     let mut entries: Vec<(&str, &str)> = vec![];
     for s in stores {
-        let prefix = s.get("prefix").and_then(Value::as_str).filter(|p| p.starts_with('/'));
-        let home = s.get("home").and_then(Value::as_str).filter(|p| p.starts_with('/'));
+        let prefix = s.get("prefix").and_then(Value::as_str).filter(|p| node_path::is_absolute(p));
+        let home = s.get("home").and_then(Value::as_str).filter(|p| node_path::is_absolute(p));
         match (prefix, home) {
             (Some(p), Some(h)) => entries.push((p, h)),
             _ => return Err(invalid()),
@@ -106,7 +105,7 @@ pub fn read_declined(home: &str) -> Vec<String> {
     read_json(&node_path::join(home, DECLINED_FILE))
         .ok()
         .and_then(|d| d.get("roots").and_then(Value::as_array).cloned())
-        .map(|roots| roots.iter().filter_map(Value::as_str).filter(|r| r.starts_with('/')).map(str::to_string).collect())
+        .map(|roots| roots.iter().filter_map(Value::as_str).filter(|r| node_path::is_absolute(r)).map(str::to_string).collect())
         .unwrap_or_default()
 }
 
@@ -125,7 +124,7 @@ fn is_declined(home: &str, cwd: &str) -> bool {
 
 fn valid_project(entry: &Value) -> bool {
     let Some(o) = entry.as_object() else { return false };
-    let root_ok = o.get("root").and_then(Value::as_str).is_some_and(|r| r.starts_with('/'));
+    let root_ok = o.get("root").and_then(Value::as_str).is_some_and(node_path::is_absolute);
     let status_ok = match o.get("status") {
         None => true,
         Some(Value::String(s)) => matches!(s.as_str(), "indexed" | "pending" | "error"),
@@ -429,4 +428,20 @@ pub fn run_status_cli(args: &[String]) -> i32 {
     let text = if json_out { super::out::json_stringify(&Value::Object(st)) } else { format_repo_context(&st, Audience::Full) };
     super::out::stdout(&format!("{text}\n"));
     0
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn windows_roots() {
+        crate::paths::as_windows(|| {
+            assert!(within(r"C:\w\repo", r"C:\w\repo\src"));
+            assert!(!within(r"C:\w\repo\a", r"C:\w\repo\b"));
+            assert!(valid_project(&json!({"root": r"C:\w\repo"})));
+            assert!(!valid_project(&json!({"root": r"w\repo"})));
+            assert!(primary_home().ends_with(r"\.gmax"));
+        });
+    }
 }

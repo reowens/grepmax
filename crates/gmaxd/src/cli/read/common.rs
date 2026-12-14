@@ -111,7 +111,7 @@ fn to_array(values: &[String]) -> Vec<String> {
 }
 
 fn join_subpath(project_root: &str, base: &str, sub: &str) -> Result<String, paths::PathContainmentError> {
-    let absolute = sub.starts_with('/');
+    let absolute = crate::walk::node_path::is_absolute(sub);
     let mut candidate = if absolute { paths::resolve("/", sub) } else { paths::resolve(base, sub) };
     if !absolute
         && paths::resolve(base, "") != paths::resolve(project_root, "")
@@ -121,7 +121,7 @@ fn join_subpath(project_root: &str, base: &str, sub: &str) -> Result<String, pat
         candidate = paths::resolve(project_root, sub);
     }
     let resolved = paths::contained(project_root, &candidate)?;
-    Ok(if resolved.ends_with('/') { resolved } else { format!("{resolved}/") })
+    Ok(crate::walk::node_path::with_sep(&resolved))
 }
 
 /// `resolveScope({projectRoot, base, in, exclude})`.
@@ -157,12 +157,12 @@ pub fn fs_error(e: &std::io::Error, syscall: &str, path: &str) -> String {
 pub fn contained_file(root: &str, input: &str) -> Result<String, String> {
     let candidate = paths::contained(root, input).map_err(|e| e.to_string())?;
     let resolved_root = crate::walk::node_path::resolve(root);
-    let canonical_root = std::fs::canonicalize(&resolved_root).map_err(|e| fs_error(&e, "realpath", &resolved_root))?;
-    let canonical = std::fs::canonicalize(&candidate).map_err(|e| fs_error(&e, "realpath", &candidate))?;
-    if !canonical.starts_with(&canonical_root) || !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
+    let canonical_root = crate::walk::node_path::realpath(&resolved_root).map_err(|e| fs_error(&e, "realpath", &resolved_root))?;
+    let canonical = crate::walk::node_path::realpath(&candidate).map_err(|e| fs_error(&e, "realpath", &candidate))?;
+    if !Path::new(&canonical).starts_with(&canonical_root) || !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
         return Err(format!("Path is outside project root: {candidate}"));
     }
-    Ok(canonical.to_string_lossy().into_owned())
+    Ok(canonical)
 }
 
 /// `contained_file` where the caller only needs to know it resolved.
@@ -696,5 +696,19 @@ pub fn with_footer_timeout<T: Send + 'static>(f: impl FnOnce() -> Result<T, Fail
     match rx.recv_timeout(std::time::Duration::from_millis(FOOTER_TIMEOUT_MS)) {
         Ok(r) => r.map(Some),
         Err(_) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn subpath_on_windows() {
+        crate::paths::as_windows(|| {
+            assert_eq!(join_subpath(r"C:\p", r"C:\p", "src").unwrap(), r"C:\p\src\");
+            assert_eq!(join_subpath(r"C:\p", r"C:\p", r"C:\p\lib").unwrap(), r"C:\p\lib\");
+            assert!(join_subpath(r"C:\p", r"C:\p", r"D:\x").is_err());
+        });
     }
 }

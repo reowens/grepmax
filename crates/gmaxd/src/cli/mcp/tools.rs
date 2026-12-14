@@ -82,7 +82,7 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
     if let Some(Value::String(r)) = args.get("root") {
         let raw = crate::rank::js_trim(r);
         if !raw.is_empty() {
-            if raw.contains('/') {
+            if node_path::is_absolute(raw) || raw.contains(node_path::sep()) {
                 target = node_path::resolve(raw);
             } else {
                 let mut projects = match exec::list_projects(&global_root()) {

@@ -416,7 +416,7 @@ fn bash_hint_is_due(session_id: Option<&Value>, tmp: &str) -> bool {
     };
     let id: String = id.chars().filter(|c| word_char(*c)).collect();
     let name = format!("gmax-search-hint-{id}");
-    let marker = if tmp.starts_with('/') { node_path::join(tmp, &name) } else { format!("{tmp}/{name}") };
+    let marker = if node_path::is_absolute(tmp) { node_path::join(tmp, &name) } else { format!("{tmp}/{name}") };
     if let Ok(md) = std::fs::metadata(&marker) {
         let mtime = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);

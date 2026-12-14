@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::rank::js_trim;
+use crate::walk::node_path::{self, is_sep, sep};
 use fancy_regex::Regex;
 use indexmap::IndexMap;
 use lancedb::query::{QueryBase, Select};
@@ -195,7 +196,7 @@ fn stable_hash(s: &str) -> u32 {
 }
 
 fn is_code_path(p: &str) -> bool {
-    let base = p.rsplit('/').next().unwrap_or("");
+    let base = p.rsplit(is_sep).next().unwrap_or("");
     let ext = match base.rfind('.') {
         Some(i) if i > 0 => base[i..].to_lowercase(),
         _ => String::new(),
@@ -217,6 +218,9 @@ fn is_eval_path(p: &str) -> bool {
 
 /// Node's `path.dirname`.
 fn dirname(p: &str) -> String {
+    if crate::paths::windows() {
+        return node_path::dirname(p);
+    }
     let t = p.trim_end_matches('/');
     if t.is_empty() {
         return if p.starts_with('/') { "/".into() } else { ".".into() };
@@ -233,7 +237,8 @@ fn directory_bucket(rel: &str, depth: usize) -> String {
     if dir == "." {
         return ".".into();
     }
-    let joined = dir.split('/').take(depth).collect::<Vec<_>>().join("/");
+    let sep = sep();
+    let joined = dir.split(sep).take(depth).collect::<Vec<_>>().join(sep.encode_utf8(&mut [0; 4]));
     if joined.is_empty() { ".".into() } else { joined }
 }
 
@@ -829,5 +834,19 @@ mod tests {
         assert!(is_test_path("ios/AppTests/x.swift"));
         let t = symbol_tokens("parseHTTPRequest_body");
         assert!(t.contains("parse") && t.contains("body"));
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn buckets_on_windows() {
+        crate::paths::as_windows(|| {
+            assert_eq!(directory_bucket(r"src\a\b.ts", 1), "src");
+            assert_eq!(directory_bucket(r"src\a\b.ts", 2), r"src\a");
+            assert_eq!(directory_bucket("b.ts", 2), ".");
+        });
     }
 }

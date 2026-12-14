@@ -392,6 +392,10 @@ fn expand_settings_path(entry: &str, home: &str, base: &str) -> String {
     } else if let Some(rest) = strip_home_var(&p) {
         p = format!("{home}{rest}");
     }
+    if crate::paths::windows() {
+        use crate::paths::win32;
+        return if win32::is_absolute(&p) { win32::normalize(&p) } else { win32::resolve(&[base, &p], &crate::paths::cwd_string()) };
+    }
     if p.starts_with('/') {
         crate::walk::node_path::join("/", &p)
     } else {
@@ -452,10 +456,10 @@ fn entry_allows(entry: &Value, target: &str, home: &str, base: &str) -> bool {
 fn check_claude_sandbox(home: &str, project_root: &str, store_dir: &str) -> Option<SandboxCheck> {
     let socket_path = global_root().join("daemon.sock").to_string_lossy().into_owned();
     let files = [
-        format!("{home}/.claude/settings.json"),
-        format!("{home}/.claude/settings.local.json"),
-        format!("{project_root}/.claude/settings.json"),
-        format!("{project_root}/.claude/settings.local.json"),
+        crate::walk::node_path::join(home, ".claude/settings.json"),
+        crate::walk::node_path::join(home, ".claude/settings.local.json"),
+        crate::walk::node_path::join(project_root, ".claude/settings.json"),
+        crate::walk::node_path::join(project_root, ".claude/settings.local.json"),
     ];
     let mut scopes = Vec::new();
     for file in files {
@@ -560,7 +564,7 @@ fn check_claude_sandbox(home: &str, project_root: &str, store_dir: &str) -> Opti
     if !write_allowed {
         keys.push("  \"filesystem\": { \"allowWrite\": [\"~/.gmax\"] }");
     }
-    let target = source.unwrap_or_else(|| format!("{home}/.claude/settings.json"));
+    let target = source.unwrap_or_else(|| crate::walk::node_path::join(home, ".claude/settings.json"));
     details.push(format!("add to {} (gmax doctor --fix never edits Claude Code settings):", tildify(&target, home)));
     details.push("\"sandbox\": {".into());
     for (i, line) in keys.iter().enumerate() {
@@ -654,7 +658,7 @@ pub fn find_stale_temp_files(lancedb_dir: &str) -> Vec<StaleTemp> {
         if !name.ends_with(".lance") {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(format!("{lancedb_dir}/{name}/data")) else { continue };
+        let Ok(entries) = std::fs::read_dir(crate::walk::node_path::join(lancedb_dir, &format!("{name}/data"))) else { continue };
         for e in entries.flatten() {
             if !e.file_name().to_string_lossy().starts_with(".tmp") {
                 continue;
@@ -840,7 +844,7 @@ fn status_of(p: &ProjectEntry, config: &Map<String, Value>) -> Result<ProjectSta
 
 /// The Index Health section and `--fix`.
 fn index_health(out: &mut Out, fix: bool, agent: bool, config: &Map<String, Value>, root: &str, code: &mut i32) -> Result<(), String> {
-    let lancedb = format!("{root}/lancedb");
+    let lancedb = crate::walk::node_path::join(root, "lancedb");
     // Node lists the registry after the store reads, so a store failure is
     // the one reported and a registry failure follows the coverage line.
     let listed = list_projects().map_err(|e| e.to_string());
@@ -1359,4 +1363,17 @@ fn format_doctor_optimize(report: &OptimizeReport, agent: bool) -> String {
     }
     let symbol = if report.status == "failed" { "FAIL" } else { "WARN" };
     format!("{symbol}  Optimize {} ({}): {}", report.status, report.via, reason.unwrap_or_else(|| "no outcome reported".into()))
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn settings_paths_on_windows() {
+        crate::paths::as_windows(|| {
+            assert_eq!(expand_settings_path(r"C:\Users\me\.gmax\..\x", r"C:\Users\me", r"C:\p"), r"C:\Users\me\x");
+            assert_eq!(expand_settings_path("sub/dir", r"C:\Users\me", r"C:\p"), r"C:\p\sub\dir");
+        });
+    }
 }

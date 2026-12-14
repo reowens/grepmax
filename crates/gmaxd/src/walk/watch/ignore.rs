@@ -6,7 +6,7 @@
 //! is searched in that relative path.
 
 use super::super::gitignore::Ignore;
-use super::super::node_path::{basename, join, relative};
+use super::super::node_path::{basename, join, relative, to_slash};
 use super::super::patterns::root_ignore_patterns;
 use super::super::policy::{DEFAULT_IGNORE_POLICY, DirStatus, PROJECT_IGNORE_POLICY, ProjectFilePolicy};
 use super::super::walker::walk_directories;
@@ -175,7 +175,7 @@ pub fn read_native_watcher_ignores(root: &str, platform: Platform) -> Vec<Native
     let mut literals: Vec<(String, i64)> = Vec::new();
     let mut project_excluded: Vec<String> = Vec::new();
     walk_directories(root, &policy, &mut |d| {
-        let rel = relative(root, &d.path);
+        let rel = to_slash(relative(root, &d.path));
         if !rel.is_empty() && !PLAIN_PATH.is_match(&rel) {
             return true;
         }

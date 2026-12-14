@@ -114,7 +114,7 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
             "{place}, and gmaxd has no read-only start; remove gmaxd from config.json to start Node's read-only daemon"
         ));
     }
-    if !binary.starts_with('/') {
+    if !crate::walk::node_path::is_absolute(binary) {
         return Err(format!("{place}, which is not an absolute path"));
     }
     #[cfg(unix)]

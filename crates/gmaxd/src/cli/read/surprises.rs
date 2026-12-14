@@ -63,8 +63,11 @@ pub(crate) fn fixed3(v: &Value, key: &str) -> String {
     to_fixed(num(v.get(key)), 3)
 }
 
-/// `path.dirname(p)` for a POSIX path.
+/// `path.dirname(p)`.
 fn dirname(p: &str) -> String {
+    if crate::paths::windows() {
+        return crate::walk::node_path::dirname(p);
+    }
     let trimmed = p.trim_end_matches('/');
     if trimmed.is_empty() {
         return if p.starts_with('/') { "/".into() } else { ".".into() };
@@ -82,9 +85,10 @@ fn directory_bucket(rel: &str, depth: f64) -> String {
     if dir == "." {
         return dir;
     }
-    let parts: Vec<&str> = dir.split('/').collect();
+    let sep = crate::walk::node_path::sep();
+    let parts: Vec<&str> = dir.split(sep).collect();
     let n = if depth.is_nan() || depth <= 0.0 { 0 } else { (depth as usize).min(parts.len()) };
-    let joined = parts[..n].join("/");
+    let joined = parts[..n].join(sep.encode_utf8(&mut [0; 4]));
     if joined.is_empty() { ".".into() } else { joined }
 }
 
@@ -361,5 +365,18 @@ mod tests {
             "tiny:0.25,wrapper:0.1"
         );
         assert_eq!(skeleton_hint(&json!({"fileA": "a.ts", "fileB": "b \"x\".ts"})), "gmax skeleton \"a.ts\" | gmax skeleton \"b \\\"x\\\".ts\"");
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn buckets_on_windows() {
+        crate::paths::as_windows(|| {
+            assert_eq!(directory_bucket(r"src\a\b.ts", 1.0), "src");
+            assert_eq!(directory_bucket(r"src\a\b.ts", 2.0), r"src\a");
+        });
     }
 }

@@ -148,13 +148,13 @@ pub fn parse_int(s: &str) -> f64 {
     sign * digits.parse::<f64>().unwrap_or(f64::NAN)
 }
 
-/// Node's POSIX `path.basename(p)`.
+/// Node's `path.basename(p)`: posix, or win32 on Windows.
 pub fn basename(p: &str) -> &str {
-    let trimmed = p.trim_end_matches('/');
+    let trimmed = p.trim_end_matches(crate::walk::node_path::is_sep);
     if trimmed.is_empty() {
         return "";
     }
-    trimmed.rsplit('/').next().unwrap_or(trimmed)
+    trimmed.rsplit(crate::walk::node_path::is_sep).next().unwrap_or(trimmed)
 }
 
 /// Node's POSIX `path.extname(p)`: from the last `.` of the base name, unless
@@ -174,5 +174,15 @@ pub fn basename_without(p: &str, ext: &str) -> String {
     match base.strip_suffix(ext) {
         Some(stem) if !ext.is_empty() && !stem.is_empty() => stem.to_string(),
         _ => base.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn basename_on_windows() {
+        crate::paths::as_windows(|| assert_eq!(basename(r"C:\models\x.gguf"), "x.gguf"));
     }
 }

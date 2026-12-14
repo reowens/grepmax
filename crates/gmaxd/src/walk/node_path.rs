@@ -3,7 +3,7 @@
 //! plus `isPathWithin` from `src/lib/utils/path-containment.ts`. On
 //! Windows each is `path.win32`'s (`crate::paths::win32`).
 
-use crate::paths::win32;
+use crate::paths::{win32, windows};
 
 /// `path.resolve(p)` for a path the caller already holds.
 pub fn resolve(p: &str) -> String {
@@ -11,7 +11,7 @@ pub fn resolve(p: &str) -> String {
 }
 
 pub fn join(a: &str, b: &str) -> String {
-    if cfg!(windows) {
+    if windows() {
         return win32::join(a, b);
     }
     if b.is_empty() {
@@ -32,7 +32,7 @@ fn split(p: &str) -> Vec<&str> {
 
 /// `path.relative(from, to)` for two absolute paths.
 pub fn relative(from: &str, to: &str) -> String {
-    if cfg!(windows) {
+    if windows() {
         return win32::relative(from, to, &crate::paths::cwd_string());
     }
     let from = resolve(from);
@@ -56,12 +56,12 @@ pub fn relative(from: &str, to: &str) -> String {
 
 /// `.split(path.sep).join("/")`: a relative path as ignore rules read it.
 pub fn to_slash(p: String) -> String {
-    if cfg!(windows) { p.replace('\\', "/") } else { p }
+    if windows() { p.replace('\\', "/") } else { p }
 }
 
 /// `isPathWithin(root, candidate)`.
 pub fn is_path_within(root: &str, candidate: &str) -> bool {
-    if cfg!(windows) {
+    if windows() {
         let cwd = crate::paths::cwd_string();
         return win32::is_within(&win32::resolve(&[root], &cwd), &win32::resolve(&[candidate], &cwd), &cwd);
     }
@@ -70,7 +70,7 @@ pub fn is_path_within(root: &str, candidate: &str) -> bool {
 }
 
 pub fn basename(p: &str) -> &str {
-    if cfg!(windows) {
+    if windows() {
         return win32::basename(p);
     }
     let t = p.trim_end_matches('/');
@@ -81,7 +81,7 @@ pub fn basename(p: &str) -> &str {
 }
 
 pub fn dirname(p: &str) -> String {
-    if cfg!(windows) {
+    if windows() {
         return win32::dirname(p);
     }
     let t = p.trim_end_matches('/');
@@ -91,6 +91,40 @@ pub fn dirname(p: &str) -> String {
         None if p.starts_with('/') => "/".into(),
         None => ".".into(),
     }
+}
+
+/// `path.sep`.
+pub fn sep() -> char {
+    if windows() { '\\' } else { '/' }
+}
+
+/// Whether `c` separates segments: `/`, and `\` too on Windows.
+pub fn is_sep(c: char) -> bool {
+    c == '/' || (windows() && c == '\\')
+}
+
+/// `path.isAbsolute(p)`.
+pub fn is_absolute(p: &str) -> bool {
+    if windows() { win32::is_absolute(p) } else { p.starts_with('/') }
+}
+
+/// `p.endsWith(path.sep) ? p : p + path.sep`.
+pub fn with_sep(p: &str) -> String {
+    let sep = sep();
+    if p.ends_with(sep) { p.to_string() } else { format!("{p}{sep}") }
+}
+
+/// `rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))`:
+/// a `path.relative` result that stays inside its base.
+pub fn rel_inside(rel: &str) -> bool {
+    rel.is_empty() || (rel != ".." && !rel.starts_with(&format!("..{}", sep())) && !is_absolute(rel))
+}
+
+/// `fs.realpathSync(p)`: std's canonical path, its verbatim `\\?\` prefix
+/// dropped on Windows.
+pub fn realpath(p: &str) -> std::io::Result<String> {
+    let r = std::fs::canonicalize(p)?.to_string_lossy().into_owned();
+    Ok(if windows() { win32::strip_verbatim(&r) } else { r })
 }
 
 /// `path.extname`, Node's posix algorithm: a leading dot names no extension.
@@ -104,7 +138,7 @@ pub fn extname(p: &str) -> &str {
     let mut i = b.len() as isize - 1;
     while i >= 0 {
         let code = b[i as usize];
-        if code == b'/' || (cfg!(windows) && code == b'\\') {
+        if code == b'/' || (windows() && code == b'\\') {
             if !matched_slash {
                 start_part = i as usize + 1;
                 break;
@@ -156,5 +190,24 @@ mod tests {
         assert_eq!(dirname("/a/b/c"), "/a/b");
         assert_eq!(dirname("/a"), "/");
         assert_eq!(basename("/a/b/c.ts"), "c.ts");
+    }
+
+    #[test]
+    fn win32_helpers() {
+        crate::paths::as_windows(|| {
+            assert_eq!(sep(), '\\');
+            assert!(is_sep('\\') && is_sep('/'));
+            assert!(is_absolute(r"C:\p") && is_absolute(r"\p") && !is_absolute("C:p"));
+            assert_eq!(with_sep(r"C:\p"), r"C:\p\");
+            assert_eq!(with_sep(r"C:\p\"), r"C:\p\");
+            assert!(rel_inside(&relative(r"C:\p", r"C:\p\a")));
+            assert!(rel_inside(&relative(r"C:\p", r"C:\p")));
+            assert!(!rel_inside(&relative(r"C:\p\a", r"C:\p\b")));
+            assert!(!rel_inside(&relative(r"C:\p", r"D:\p\a")));
+            assert_eq!(join(r"C:\Users\me", ".gmax/logs"), r"C:\Users\me\.gmax\logs");
+            assert_eq!(basename(r"C:\m\x.gguf"), "x.gguf");
+            assert_eq!(dirname(r"src\a\b.ts"), r"src\a");
+        });
+        assert_eq!(sep(), std::path::MAIN_SEPARATOR);
     }
 }

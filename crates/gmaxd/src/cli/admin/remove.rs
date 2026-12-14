@@ -80,14 +80,14 @@ fn remove(inv: &Invocation) -> Result<i32, String> {
         let paths = ensure_project_paths(&root);
         let prefix = if root.ends_with('/') { root.clone() } else { format!("{root}/") };
         local_store_write(&paths.lancedb_dir, async |table| table.delete_paths_with_prefix(&prefix).await)?;
-        let meta = crate::index::cli::open_meta(&format!("{}/meta.lmdb", paths.cache_dir)).map_err(|e| e.to_string())?;
+        let meta = crate::index::cli::open_meta(&crate::walk::node_path::join(&paths.cache_dir, "meta.lmdb")).map_err(|e| e.to_string())?;
         for key in meta.keys_with_prefix(&prefix).map_err(|e| e.to_string())? {
             meta.delete(&key).map_err(|e| e.to_string())?;
         }
     }
 
     remove_project(&global_root(), &root).map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(format!("{root}/.gmax.json"));
+    let _ = std::fs::remove_file(crate::walk::node_path::join(&root, ".gmax.json"));
     log(&format!("Removed {name}{chunks}."));
     Ok(0)
 }

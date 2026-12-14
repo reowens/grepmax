@@ -34,7 +34,7 @@ pub(super) fn contained(root: &str, target: &str, verify: bool) -> Result<String
 
 /// `containMcpTarget(root, target)`.
 pub(super) fn contain_mcp_target(root: &str, target: &str) -> Result<String, Failure> {
-    if target.starts_with('/') || target.contains('/') || target.contains('\\') {
+    if crate::walk::node_path::is_absolute(target) || target.contains('/') || target.contains('\\') {
         contained(root, target, false)
     } else {
         Ok(target.to_string())

@@ -361,7 +361,7 @@ fn session_holder(input: &Value) -> Option<String> {
 /// `isWithin(root, dir)` of `watch-lease.js`.
 fn is_within(root: &str, dir: &str) -> bool {
     let rel = node_path::relative(root, dir);
-    rel.is_empty() || (!rel.starts_with("..") && !rel.starts_with('/'))
+    rel.is_empty() || (!rel.starts_with("..") && !node_path::is_absolute(&rel))
 }
 
 /// `spawn("gmax", ["watch", "--daemon", "-b"], { detached, stdio: "ignore",
@@ -460,5 +460,18 @@ mod tests {
         reclaim_dead_lock(&lock);
         assert!(std::path::Path::new(&lock).exists());
         let _ = std::fs::remove_dir_all(&gmax);
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn within_on_windows() {
+        crate::paths::as_windows(|| {
+            assert!(is_within(r"C:\w\repo", r"C:\w\repo\src"));
+            assert!(!is_within(r"C:\w\repo", r"D:\w\repo"));
+        });
     }
 }

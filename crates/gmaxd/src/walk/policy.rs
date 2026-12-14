@@ -60,7 +60,7 @@ pub struct ProjectFilePolicy {
 }
 
 fn realpath(p: &str) -> std::io::Result<String> {
-    std::fs::canonicalize(p).map(|c| c.to_string_lossy().into_owned())
+    super::node_path::realpath(p)
 }
 
 fn io_message(e: &std::io::Error) -> String {

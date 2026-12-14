@@ -34,7 +34,7 @@ fn line_of(v: Option<&Value>) -> String {
 fn collect_symbols(project_root: &str, limit: i64, path_prefix: Option<&str>, pattern: Option<&str>) -> Result<Vec<Value>, Failure> {
     let paths = ensure_project_paths(project_root);
     let abs_prefix = path_prefix.filter(|p| !p.is_empty()).map(|p| {
-        if p.starts_with('/') { p.to_string() } else { crate::paths::resolve(project_root, p) }
+        if crate::walk::node_path::is_absolute(p) { p.to_string() } else { crate::paths::resolve(project_root, p) }
     });
     let mut cmd = Map::new();
     cmd.insert("cmd".into(), json!("rows.symbols"));

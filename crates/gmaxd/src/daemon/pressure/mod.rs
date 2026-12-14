@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// `PATHS.sharedRoot`: `$HOME/.gmax`.
 fn shared_root() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".gmax")
+    PathBuf::from(crate::sys::host::home_dir()).join(".gmax")
 }
 
 /// `hostGuardPolicy()`: `GMAX_HOST_GUARD_POLICY`, else the shared

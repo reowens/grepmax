@@ -52,7 +52,7 @@ pub(crate) fn is_blocked_project_root(root: &str) -> bool {
 /// `logBlockedAttempt(reason, attempted, extra)`: 1 JSON line in
 /// `~/.gmax/logs/blocked-add.log`; a failure is ignored.
 fn log_blocked_attempt(reason: &str, attempted: &str, extra: Option<(&str, Value)>) {
-    let dir = format!("{}/.gmax/logs", home_dir());
+    let dir = crate::walk::node_path::join(&home_dir(), ".gmax/logs");
     let env = |k: &str| std::env::var(k).map(Value::String).unwrap_or(Value::Null);
     let mut entry = Map::new();
     entry.insert("ts".into(), json!(crate::generation::registry::iso_now()));
@@ -70,7 +70,7 @@ fn log_blocked_attempt(reason: &str, attempted: &str, extra: Option<(&str, Value
     let _ = std::fs::create_dir_all(&dir);
     let line = format!("{}\n", Value::Object(entry));
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{dir}/blocked-add.log")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(crate::walk::node_path::join(&dir, "blocked-add.log")) {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -96,7 +96,7 @@ fn create_marker(root: &str) -> Result<(), String> {
         "{}\n",
         serde_json::to_string_pretty(&json!({"version": 1, "addedAt": crate::generation::registry::iso_now()})).unwrap_or_default()
     );
-    let file = format!("{root}/.gmax.json");
+    let file = crate::walk::node_path::join(root, ".gmax.json");
     std::fs::write(&file, body).map_err(|e| super::node_fs_error(&e, "open", &file, None))
 }
 
@@ -213,7 +213,7 @@ fn add(inv: &Invocation) -> Result<i32, String> {
                 let paths = ensure_project_paths(&child_root);
                 let prefix = with_slash(&child_root);
                 local_store_write(&paths.lancedb_dir, async |table| table.delete_paths_with_prefix(&prefix).await)?;
-                let meta = crate::index::cli::open_meta(&format!("{}/meta.lmdb", paths.cache_dir)).map_err(|e| e.to_string())?;
+                let meta = crate::index::cli::open_meta(&crate::walk::node_path::join(&paths.cache_dir, "meta.lmdb")).map_err(|e| e.to_string())?;
                 for key in meta.keys_with_prefix(&prefix).map_err(|e| e.to_string())? {
                     meta.delete(&key).map_err(|e| e.to_string())?;
                 }

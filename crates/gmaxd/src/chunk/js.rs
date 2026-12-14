@@ -110,7 +110,7 @@ pub fn starts_upper(s: &str) -> bool {
 
 /// Node's `path.extname`: the last `.` of the basename, unless it leads it.
 pub fn extname(p: &str) -> &str {
-    let base = p.rsplit('/').next().unwrap_or(p);
+    let base = p.rsplit(crate::walk::node_path::is_sep).next().unwrap_or(p);
     match base.rfind('.') {
         Some(0) | None => "",
         Some(i) => &base[i..],
@@ -133,5 +133,18 @@ pub fn repair_lone_surrogates(s: &mut U16) {
             s[i] = 0xFFFD;
         }
         i += 1;
+    }
+}
+
+#[cfg(test)]
+mod win32_tests {
+    use super::*;
+
+    #[test]
+    fn extname_on_windows() {
+        crate::paths::as_windows(|| {
+            assert_eq!(extname(r"C:\a.b\Makefile"), "");
+            assert_eq!(extname(r"C:\a\b.ts"), ".ts");
+        });
     }
 }

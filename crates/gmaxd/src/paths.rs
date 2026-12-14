@@ -8,6 +8,33 @@ use std::path::{Component, Path, PathBuf};
 
 pub mod win32;
 
+/// Whether paths follow `path.win32`: the host's answer, which a test can
+/// switch on for its own thread with `as_windows`.
+#[cfg(not(test))]
+#[inline]
+pub fn windows() -> bool {
+    cfg!(windows)
+}
+
+#[cfg(test)]
+thread_local! {
+    static WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(cfg!(windows)) };
+}
+
+#[cfg(test)]
+pub fn windows() -> bool {
+    WINDOWS.with(std::cell::Cell::get)
+}
+
+/// Runs `f` with this thread's paths read as `path.win32` reads them.
+#[cfg(test)]
+pub fn as_windows<T>(f: impl FnOnce() -> T) -> T {
+    let before = WINDOWS.with(|w| w.replace(true));
+    let out = f();
+    WINDOWS.with(|w| w.set(before));
+    out
+}
+
 /// `process.cwd()` as a string, for the `win32` functions.
 pub fn cwd_string() -> String {
     std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
@@ -52,7 +79,7 @@ fn normalize(p: &Path) -> String {
 
 /// `path.resolve(...segments)` with the process working directory as the base.
 pub fn resolve(base: &str, input: &str) -> String {
-    if cfg!(windows) {
+    if windows() {
         return win32::resolve(&[base, input], &cwd_string());
     }
     let joined = if Path::new(input).is_absolute() {
@@ -68,7 +95,7 @@ pub fn resolve(base: &str, input: &str) -> String {
 /// `isWithinResolved`: `path.relative(root, candidate)` is empty or does not
 /// climb out of the root.
 fn is_within(root: &str, candidate: &str) -> bool {
-    if cfg!(windows) {
+    if windows() {
         return win32::is_within(root, candidate, &cwd_string());
     }
     if root == candidate {
@@ -90,7 +117,7 @@ fn canonicalize_existing(candidate: &str) -> String {
     }
     let Ok(canonical) = std::fs::canonicalize(&existing) else { return candidate.to_string() };
     let rest = Path::new(candidate).strip_prefix(&existing).map(Path::to_path_buf).unwrap_or_default();
-    if cfg!(windows) {
+    if windows() {
         let canonical = win32::strip_verbatim(&canonical.to_string_lossy());
         return win32::resolve(&[&canonical, &rest.to_string_lossy()], &cwd_string());
     }
@@ -99,7 +126,7 @@ fn canonicalize_existing(candidate: &str) -> String {
 
 /// `fs.realpathSync`'s spelling: std's verbatim prefix dropped on Windows.
 fn win32_realpath(p: &str) -> String {
-    if cfg!(windows) { win32::strip_verbatim(p) } else { p.to_string() }
+    if windows() { win32::strip_verbatim(p) } else { p.to_string() }
 }
 
 pub fn resolve_contained_path(root: &str, input: &str, opts: ContainOptions) -> Result<String, PathContainmentError> {

@@ -240,7 +240,7 @@ fn matches(result: &Value, ctx: &Context, values: &[String]) -> Value {
     for row in rows.iter().take(contract::CANDIDATES) {
         let Some(p) = row.get("path").and_then(Value::as_str).and_then(|p| contract::canonical_pointer(p, ctx)) else { continue };
         let wire = node_path::join(&ctx.wire_root, &node_path::relative(&ctx.root, &p));
-        let under = values.iter().any(|prefix| wire == *prefix || wire.starts_with(&format!("{prefix}/")));
+        let under = values.iter().any(|prefix| wire == *prefix || wire.starts_with(&format!("{prefix}{}", node_path::sep())));
         let start = integer(row.get("startLine")).filter(|s| *s > 0.0);
         let lines = start.is_some_and(|s| integer(row.get("endLine")).is_some_and(|e| e >= s));
         if !under || !lines || !row.get("score").is_some_and(Value::is_number) {
