@@ -502,6 +502,8 @@ async fn run_refresh(table: &Path, request: &Request, lease: &StoreLease) -> Res
         );
     }
     let before_bytes = table_bytes(table)?;
+    // Node charges its refresh helper; the refresh runs in this process.
+    let _reservation = crate::cli::admin::budget::hold(1024.0, "fts-refresh")?;
     let attempt = std::cell::RefCell::new(None::<Value>);
     let admit = || -> Result<()> {
         check(&store, Some(initial_swap), true)?;

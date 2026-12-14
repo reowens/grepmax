@@ -19,6 +19,13 @@ fn lstart(label: &str) -> String {
     format!("Mon Dec  7 10:00:{second:02} 2026")
 }
 
+/// Node's `processStart` for `pid`: its row's start as the sampler
+/// parses it (`ps` pads the day; the parsed `start` has single spaces).
+fn started(host: &Shared, pid: i64) -> String {
+    let host = host.borrow();
+    host.rows.iter().find(|r| r.0 == pid).map(|r| lstart(r.3).split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
 /// What the sampler's commands answer; tests change it between calls as
 /// Node's tests change `s`.
 struct Host {
@@ -112,6 +119,7 @@ impl Fixture {
         let latched = self.latched.clone();
         let fails = self.latch_fails;
         let host = self.host.clone();
+        let rows = self.host.clone();
         Budget {
             root: self.root.clone(),
             platform: "darwin".into(),
@@ -134,6 +142,7 @@ impl Fixture {
             policy: Box::new(|| "strict"),
             critical_sample: Box::new(|| panic!("the strict policy never samples critical pressure alone")),
             require_client_registration: true,
+            process_start: Box::new(move || started(&rows, pid)),
         }
     }
 
@@ -155,6 +164,15 @@ impl Fixture {
                 let memory = match level {
                     "4" => reading("critical", 4),
                     "2" => reading("warn", 2),
+                    "0" => MemoryProbe {
+                        status: crate::daemon::pressure::probe::Status::Unknown {
+                            reason: "unparsable",
+                            error_code: None,
+                            exit_code: None,
+                            signal: None,
+                        },
+                        ..reading("normal", 1)
+                    },
                     _ => reading("normal", 1),
                 };
                 let kernel = KernelProbe {
@@ -404,4 +422,165 @@ fn critical_only_snapshot_takes_a_critical_first_reading_and_the_fresh_one_other
     let mut seq = vec![reading("warn", 2), reading("normal", 1)];
     let s = critical_pressure_snapshot("darwin", &|| 7.0, &mut || seq.pop().unwrap(), &mut || unknown.clone());
     assert_eq!(s.memory_pressure, "warn");
+}
+
+#[test]
+fn keeps_registration_available_under_warning_but_requires_old_mcp_clients_to_reconnect() {
+    let f = Fixture::new();
+    f.host.borrow_mut().rows[1].4 = "gmax-mcp";
+    assert!(message(f.make(10).reserve(512.0, "worker")).contains("need to reconnect"));
+    f.host.borrow_mut().pressure = "2";
+    let mut client = f.make(20).register_client().unwrap();
+    let records = f.records();
+    assert_eq!((records.len(), records[0]["kind"].as_str(), records[0]["mb"].as_f64(), records[0]["pid"].as_i64()), (1, Some("client"), Some(128.0), Some(20)));
+    assert!(f.latched.borrow().is_empty());
+    f.host.borrow_mut().pressure = "1";
+    let mut worker = f.make(10).reserve(512.0, "worker").unwrap();
+    assert_eq!(message(client.attach(&f.make(20), 30, false)), "client registration cannot transfer");
+    client.release().unwrap();
+    worker.release().unwrap();
+    assert!(f.records().is_empty());
+}
+
+#[test]
+fn registration_needs_the_process_identity_refuses_at_128_records_and_is_a_no_op_off_macos() {
+    let f = Fixture::new();
+    let unknown = Budget { process_start: Box::new(String::new), ..f.make(20) };
+    assert_eq!(message(unknown.register_client()), "MCP process identity unavailable");
+    let linux = Budget { platform: "linux".into(), ..f.make(20) };
+    linux.register_client().unwrap().release().unwrap();
+    assert!(!f.root.exists());
+    std::fs::create_dir_all(&f.root).unwrap();
+    for i in 0..128 {
+        std::fs::write(f.root.join(format!("r{i}.json")), format!(r#"{{"version":1,"pid":20,"start":"s","nonce":"r{i}","mb":1,"kind":"client"}}"#)).unwrap();
+    }
+    assert_eq!(message(f.make(20).register_client()), "resource reservation limit exceeded");
+    assert_eq!(f.records().len(), 128);
+}
+
+#[test]
+fn existing_inference_admission_never_seeds_locks_prunes_or_latches() {
+    let f = Fixture::new();
+    let s = f.make(10).check_existing().unwrap().unwrap();
+    assert_eq!(s.processes.len(), 2);
+    assert!(!f.root.exists());
+    f.host.borrow_mut().pressure = "4";
+    assert!(message(f.make(10).check_existing()).contains("critical"));
+    assert!(f.latched.borrow().is_empty());
+    assert!(!f.root.exists());
+    f.host.borrow_mut().pressure = "1";
+    std::fs::create_dir_all(&f.root).unwrap();
+    std::fs::write(f.root.join("interrupted.tmp"), "partial").unwrap();
+    assert!(message(f.make(10).check_existing()).contains("interrupted"));
+    assert_eq!(std::fs::read_to_string(f.root.join("interrupted.tmp")).unwrap(), "partial");
+    assert_eq!(std::fs::read_dir(&f.root).unwrap().count(), 1);
+}
+
+#[test]
+fn existing_critical_only_inference_admits_warn_and_unknown_without_aggregate_sampling() {
+    for (level, pressure) in [("2", "warn"), ("0", "unknown")] {
+        let f = Fixture::new();
+        f.host.borrow_mut().pressure = level;
+        let samples = Rc::new(RefCell::new(0));
+        let b = Budget {
+            sampler: Sampler { run: Box::new(|_, _, _| panic!("must not sample aggregate resources")), ..sampler(&f.host, 10) },
+            ..f.critical_only(10, samples.clone())
+        };
+        assert_eq!(b.check_existing().unwrap().unwrap().memory_pressure, pressure);
+        assert_eq!(*samples.borrow(), 1);
+        assert!(!f.root.exists());
+        assert!(f.latched.borrow().is_empty());
+    }
+}
+
+#[test]
+fn existing_critical_only_inference_refuses_critical_without_latching() {
+    let f = Fixture::new();
+    f.host.borrow_mut().pressure = "4";
+    let refusal = f.critical_only(10, Rc::default()).check_existing().unwrap_err();
+    assert_eq!(refusal.message, "critical host pressure; existing inference refused");
+    assert!(refusal.critical);
+    assert!(f.latched.borrow().is_empty());
+    assert!(!f.root.exists());
+}
+
+#[test]
+fn existing_critical_only_inference_checks_containment_before_and_after_sampling() {
+    let f = Fixture::new();
+    let denied = Rc::new(RefCell::new(Some("existing stop".to_string())));
+    let samples = Rc::new(RefCell::new(0));
+    let (d1, d2) = (denied.clone(), denied.clone());
+    let sample = f.critical_only(10, samples.clone()).critical_sample;
+    let b = Budget {
+        policy: Box::new(|| "critical-only"),
+        quarantine: Box::new(move || d1.borrow().clone()),
+        critical_sample: Box::new(move || {
+            *d2.borrow_mut() = Some("concurrent stop".into());
+            sample()
+        }),
+        ..f.make(10)
+    };
+    assert_eq!(message(b.check_existing()), "host containment");
+    assert_eq!(*samples.borrow(), 0);
+    *denied.borrow_mut() = None;
+    assert_eq!(message(b.check_existing()), "host containment");
+    assert_eq!(*samples.borrow(), 1);
+    assert!(f.latched.borrow().is_empty());
+    assert!(!f.root.exists());
+}
+
+#[test]
+fn existing_strict_inference_still_refuses_warning_pressure() {
+    let f = Fixture::new();
+    f.host.borrow_mut().pressure = "2";
+    assert!(message(f.make(10).check_existing()).contains("warning"));
+    assert!(f.latched.borrow().is_empty());
+    assert!(!f.root.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn existing_admission_refuses_a_symlinked_ledger_without_changing_either_directory() {
+    let f = Fixture::new();
+    let target = f.root.join("actual");
+    std::fs::create_dir_all(&target).unwrap();
+    let link = f.root.join("link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let b = Budget { root: link.clone(), ..f.make(10) };
+    assert_eq!(message(b.check_existing()), "unverified resource budget directory");
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(f.latched.borrow().is_empty());
+}
+
+#[test]
+fn existing_admission_refuses_unknown_aggregate_and_concurrent_quarantine() {
+    let f = Fixture::new();
+    f.host.borrow_mut().rows[0].5 = f64::NAN;
+    assert!(message(f.make(10).check_existing()).contains("unknown aggregate"));
+    f.host.borrow_mut().rows[0].5 = 100.0;
+    f.host.borrow_mut().stop_on_sample = true;
+    assert_eq!(message(f.make(10).check_existing()), "host containment");
+    assert!(f.latched.borrow().is_empty());
+    assert!(!f.root.exists());
+}
+
+#[test]
+fn a_held_reservation_is_released_when_its_guard_drops() {
+    let f = Fixture::new();
+    let held = Held(f.make(10).reserve(512.0, "version-cleanup").unwrap());
+    let records = f.records();
+    assert_eq!((records.len(), records[0]["kind"].as_str(), records[0]["pid"].as_i64()), (1, Some("version-cleanup"), Some(10)));
+    drop(held);
+    assert!(f.records().is_empty());
+    let failed = || -> Result<(), Refusal> {
+        let _held = Held(f.make(10).reserve(512.0, "version-cleanup")?);
+        Err(refuse("helper interrupted"))
+    };
+    assert_eq!(message(failed()), "helper interrupted");
+    assert!(f.records().is_empty());
+    let mut released = Held(f.make(10).reserve(512.0, "version-cleanup").unwrap());
+    released.0.release().unwrap();
+    drop(released);
+    assert!(f.records().is_empty());
 }

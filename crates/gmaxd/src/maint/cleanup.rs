@@ -320,6 +320,9 @@ async fn run_leased(
     if stopped(stop) {
         return Err(Stopped.into());
     }
+    // Node's 512 MB is the prune helper's; here the prune runs in this
+    // process, which keeps the charge until the pass ends.
+    let _reservation = crate::cli::admin::budget::hold(512.0, "version-cleanup")?;
     // `pruneVersions`: `withExclusiveUse` verifies before the receipt and the
     // prune, and again after the result checks.
     owner.verify(store_dir)?;

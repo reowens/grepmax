@@ -6,3 +6,4 @@ pub mod ipc;
 pub mod net;
 pub mod process;
 pub mod term;
+pub mod title;

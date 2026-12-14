@@ -20,6 +20,7 @@
 //! waiter leaves the queue at the next 100 ms check, where Node's abort
 //! listener removes it at once.
 
+use crate::cli::admin::budget::Held;
 use crate::embed::Embedder;
 use crate::index::worker::{EmbedWorker, FileResult, Worker, WorkerError};
 use anyhow::Result;
@@ -30,6 +31,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
+/// `WORKER_RESOURCE_RESERVE_MB`: what each set after the first reserves.
+const WORKER_RESOURCE_RESERVE_MB: f64 = 1536.0;
 /// `SCALE_UP_BACKLOG_PER_WORKER`.
 const SCALE_UP_BACKLOG_PER_WORKER: usize = 4;
 /// `IDLE_WORKER_TIMEOUT_MS`, also the reaper's interval.
@@ -91,6 +94,8 @@ struct Set<T> {
     item: Arc<T>,
     busy: bool,
     last_busy: Instant,
+    /// The set's `worker` reservation, released when the set is dropped.
+    _reservation: Option<Held>,
 }
 
 struct State<T> {
@@ -110,6 +115,8 @@ struct State<T> {
 /// run it without models.
 pub struct Pool<T> {
     make: Box<dyn Fn() -> Result<T> + Send + Sync>,
+    /// `resourceBudget.reserve` for each set made after the first.
+    reserve: Option<Box<dyn Fn() -> Result<Held> + Send + Sync>>,
     limits: Limits,
     state: Mutex<State<T>>,
     changed: Condvar,
@@ -147,9 +154,10 @@ impl<T> Pool<T> {
     pub fn new(first: Arc<T>, limits: Limits, make: Box<dyn Fn() -> Result<T> + Send + Sync>) -> Self {
         Pool {
             make,
+            reserve: None,
             limits,
             state: Mutex::new(State {
-                sets: vec![Set { item: first, busy: false, last_busy: Instant::now() }],
+                sets: vec![Set { item: first, busy: false, last_busy: Instant::now(), _reservation: None }],
                 starting: 0,
                 files: 0,
                 queue: VecDeque::new(),
@@ -158,6 +166,14 @@ impl<T> Pool<T> {
             changed: Condvar::new(),
             peak: AtomicUsize::new(0),
         }
+    }
+
+    /// Each set made after the first reserves through `reserve` first, as
+    /// each Node worker reserves `WORKER_RESOURCE_RESERVE_MB` before it is
+    /// forked; a refusal fails the file that asked for the set.
+    pub fn reserving(mut self, reserve: Box<dyn Fn() -> Result<Held> + Send + Sync>) -> Self {
+        self.reserve = Some(reserve);
+        self
     }
 
     pub fn limits(&self) -> Limits {
@@ -233,17 +249,18 @@ impl<T> Pool<T> {
                         let n = st.sets.len() + st.starting;
                         drop(st);
                         self.changed.notify_all();
-                        let made = (self.make)();
+                        let reserved = self.reserve.as_ref().map(|r| r()).transpose();
+                        let made = reserved.and_then(|held| (self.make)().map(|item| (item, held)));
                         let mut st = self.lock();
                         st.starting -= 1;
                         return match made {
-                            Ok(item) => {
+                            Ok((item, held)) => {
                                 eprintln!(
                                     "[gmaxd] pool: session set {n} of {} started ({} threads)",
                                     self.limits.max_workers, self.limits.threads
                                 );
                                 let item = Arc::new(item);
-                                st.sets.push(Set { item: item.clone(), busy: true, last_busy: Instant::now() });
+                                st.sets.push(Set { item: item.clone(), busy: true, last_busy: Instant::now(), _reservation: held });
                                 Ok(Some(Checkout { pool: self, item }))
                             }
                             Err(e) => {
@@ -292,7 +309,10 @@ static POOL: OnceLock<Arc<EmbedderPool>> = OnceLock::new();
 pub fn install(first: Arc<Embedder>, models: &Path, limits: Limits) -> Arc<EmbedderPool> {
     let models: PathBuf = models.to_path_buf();
     let base = first.clone();
-    let pool = Arc::new(Pool::new(first, limits, Box::new(move || base.sibling(&models, limits.threads))));
+    let pool = Pool::new(first, limits, Box::new(move || base.sibling(&models, limits.threads)));
+    let pool = Arc::new(pool.reserving(Box::new(|| {
+        crate::cli::admin::budget::hold(WORKER_RESOURCE_RESERVE_MB, "worker").map_err(|e| anyhow::anyhow!("Worker spawn denied: {e}"))
+    })));
     let installed = POOL.get_or_init(|| pool).clone();
     let weak: Weak<EmbedderPool> = Arc::downgrade(&installed);
     let _ = std::thread::Builder::new().name("gmaxd-pool-reaper".into()).spawn(move || {

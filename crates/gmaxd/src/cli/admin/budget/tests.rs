@@ -71,6 +71,7 @@ fn budget(root: &std::path::Path, sampler: Sampler, latched: Rc<Cell<bool>>) -> 
         policy: Box::new(|| "strict"),
         critical_sample: Box::new(|| panic!("strict never samples critical pressure alone")),
         require_client_registration: false,
+        process_start: Box::new(String::new),
     }
 }
 

@@ -136,6 +136,10 @@ fn main() -> Result<()> {
         return meta::cli::run(&argv[1..]);
     }
     let args = args_map(&argv[1..])?;
+    // `process.title = "gmax-daemon"`, on the main thread before the runtime's.
+    if sub == "serve" {
+        sys::title::set("gmax-daemon");
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     match sub.as_str() {
         "serve" => rt.block_on(serve(&args)),

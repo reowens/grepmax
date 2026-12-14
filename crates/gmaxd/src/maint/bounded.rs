@@ -131,6 +131,8 @@ pub fn run(
     mut on_phase: impl FnMut(&str, &Value) -> Result<()>,
 ) -> Result<Value> {
     ensure!(expected_version >= 1, "invalid bounded cleanup before-version");
+    // Released when the run ends, after the helper has exited.
+    let mut reservation = crate::cli::admin::budget::hold(512.0, "bounded-cleanup")?;
     let mut cmd = Command::new(&runtime.executable);
     cmd.env_clear()
         .envs(base_env())
@@ -176,6 +178,11 @@ pub fn run(
     let mut stdin = child.stdin.take().context("helper stdin")?;
     let stdout = BufReader::new(child.stdout.take().context("helper stdout")?);
     let outcome = (|| -> Result<Value> {
+        // `reservation.attach(child.pid)`: the helper takes the charge.
+        if cfg!(target_os = "macos") && reservation.0.attach(&crate::cli::admin::budget::Budget::daemon(), i64::from(pid), false).is_err() {
+            let _ = crate::sys::process::kill(pid, crate::sys::process::SIGTERM);
+            bail!("Bounded cleanup helper ownership/resource admission refused");
+        }
         writeln!(stdin, "{}", request(store_dir, runtime, lease, expected_version, action, deferred))?;
         stdin.flush()?;
         let mut state = "launch";

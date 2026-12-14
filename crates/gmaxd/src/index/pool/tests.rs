@@ -174,3 +174,32 @@ fn the_scale_up_wait_reads_the_env_as_parse_int() {
     assert_eq!(scale_up_wait(Some("-1")), Duration::from_secs(2));
     assert_eq!(scale_up_wait(Some("x")), Duration::from_secs(2));
 }
+
+#[test]
+fn each_set_after_the_first_holds_a_reservation_until_it_is_dropped() {
+    use crate::cli::admin::budget::Reservation;
+    let root = std::env::temp_dir().join(format!("gmaxd-pool-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let (reserved, refused) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (r, n, no) = (root.clone(), reserved.clone(), refused.clone());
+    let p = Pool::new(Arc::new(0usize), limits(2.0, 2, 0), Box::new(|| Ok(1))).reserving(Box::new(move || {
+        anyhow::ensure!(!no.load(Ordering::SeqCst), "Worker spawn denied: refused");
+        let i = n.fetch_add(1, Ordering::SeqCst);
+        std::fs::write(r.join(format!("w{i}.json")), "{}")?;
+        Ok(Held(Reservation::held(&r, &format!("w{i}"))))
+    }));
+    let first = p.acquire(NEVER).unwrap().unwrap();
+    let second = p.acquire(NEVER).unwrap().unwrap();
+    assert_eq!((*first, *second, reserved.load(Ordering::SeqCst)), (0, 1, 1));
+    assert!(root.join("w0.json").exists());
+    drop((first, second));
+    assert_eq!(p.reap(Instant::now() + Duration::from_secs(61)), 1);
+    assert!(!root.join("w0.json").exists());
+    refused.store(true, Ordering::SeqCst);
+    let first = p.acquire(NEVER).unwrap().unwrap();
+    assert!(p.acquire(NEVER).err().unwrap().to_string().contains("Worker spawn denied"));
+    assert_eq!((p.sets(), reserved.load(Ordering::SeqCst)), (1, 1));
+    drop(first);
+    assert!(p.acquire(NEVER).unwrap().is_some());
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -112,5 +112,16 @@ fn action() -> i32 {
         out::stderr("gmax: GMAX_MCP_TOOL_PROFILE must be exactly core or full (or unset)\n");
         return 2;
     };
-    rpc::serve(core)
+    crate::sys::title::set("gmax-mcp");
+    // `resourceBudget.registerClient()`, released at exit; a refusal leaves
+    // the server running and heavy work paused.
+    use crate::cli::admin::budget::{Budget, Reservation};
+    let registered = if cfg!(target_os = "macos") { Budget::daemon().register_client() } else { Ok(Reservation::none()) };
+    let mut client = registered.unwrap_or_else(|e| {
+        out::stderr(&format!("gmax: resource coordination unavailable; heavy work paused ({})\n", e.message));
+        Reservation::none()
+    });
+    let code = rpc::serve(core);
+    let _ = client.release();
+    code
 }

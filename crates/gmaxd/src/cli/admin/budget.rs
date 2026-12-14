@@ -5,9 +5,11 @@
 //! ([`Budget::daemon`]) and for `gmax recover` ([`Budget::recovery`],
 //! `recovery-admission.ts` `createRecoveryBudget`). Every host call goes
 //! through [`Sampler`] and [`Budget`]'s fields, so the macOS path runs on
-//! any host in tests. Not ported: `registerClient` (an MCP served by gmaxd
-//! records no client) and `checkExisting`. A critical latch carries no
-//! `diagnostics` (`pressure-diagnostics.ts`).
+//! any host in tests. `registerClient` ([`Budget::register_client`]) is
+//! the MCP's `client` record; `checkExisting` ([`Budget::check_existing`])
+//! is ported with no caller yet. A held reservation is released when its
+//! [`Held`] guard drops. A critical latch carries no `diagnostics`
+//! (`pressure-diagnostics.ts`).
 
 use crate::cli::out::node_fs_error;
 use crate::daemon::pressure::probe::{
@@ -503,6 +505,9 @@ pub struct Budget {
     /// A `gmax-mcp` process with no `client` record refuses (Node's MCP
     /// registers itself; one from before the ledger must reconnect).
     pub require_client_registration: bool,
+    /// `ps -p <pid> -o lstart=` with its spaces collapsed, empty when `ps`
+    /// fails, for `registerClient`'s record.
+    pub process_start: Box<dyn Fn() -> String>,
 }
 
 /// A held reservation (`ResourceReservation`): plain data, so it can be
@@ -548,6 +553,9 @@ impl Reservation {
     /// The record is marked unverified before the lock, so a failed check
     /// or a dead parent still accounts for the child until it is gone.
     pub fn attach(&mut self, budget: &Budget, pid: i64, process_group: bool) -> Result<(), Refusal> {
+        if self.record.as_ref().is_some_and(|r| r.kind == "client") {
+            return Err(refuse("client registration cannot transfer"));
+        }
         if self.released {
             return Err(refuse("resource reservation released"));
         }
@@ -585,6 +593,37 @@ impl Reservation {
             budget.persist(record)
         })
     }
+}
+
+/// A reservation released when it drops, as Node's `try { ... } finally {
+/// reservation.release() }`; a failed release is logged. Plain data, so it
+/// can be held across an `await`.
+#[derive(Debug, Default)]
+pub struct Held(pub Reservation);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.release() {
+            eprintln!("[resource-budget] release failed: {e}");
+        }
+    }
+}
+
+/// `resourceBudget.reserve(mb, kind)` for this process, held until the
+/// guard drops, as an `anyhow` error when refused. Off macOS only the size
+/// is checked and nothing is recorded.
+pub fn hold(mb: f64, kind: &str) -> anyhow::Result<Held> {
+    crate::daemon::commands::llm::server::budget_reserve(mb, kind).map(Held).map_err(|e| anyhow::anyhow!(e.message))
+}
+
+/// The live `processStart`: this process's `ps -o lstart=`, its spaces
+/// collapsed as the sampler collapses them.
+fn process_start() -> String {
+    static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+    let pid = std::process::id().to_string();
+    run_bounded_with("ps", &["-p", &pid, "-o", "lstart="], 500, 1024)
+        .map(|out| SPACES.replace_all(js_trim(&out), " ").into_owned())
+        .unwrap_or_default()
 }
 
 /// `process.kill(pid, 0)`'s error message.
@@ -685,6 +724,7 @@ impl Budget {
             policy: Box::new(live_policy),
             critical_sample: Box::new(sample_critical_pressure),
             require_client_registration: true,
+            process_start: Box::new(process_start),
         }
     }
 
@@ -938,6 +978,71 @@ impl Budget {
             return Err(refuse(format!("heavy work refused: {denied}")));
         }
         Ok(snapshot)
+    }
+
+    /// `registerClient()`: a 128 MB `client` record for this MCP process,
+    /// written under the lock with no pressure or quarantine check, so a
+    /// session starts under warning pressure. Refused at 128 records. A
+    /// no-op off macOS.
+    pub fn register_client(&self) -> Result<Reservation, Refusal> {
+        if self.platform != "darwin" {
+            return Ok(Reservation::none());
+        }
+        let start = (self.process_start)();
+        if start.is_empty() {
+            return Err(refuse("MCP process identity unavailable"));
+        }
+        let record = Record {
+            pid: self.pid,
+            start,
+            nonce: uuid::Uuid::new_v4().to_string(),
+            mb: 128.0,
+            kind: "client".into(),
+            unverified: None,
+            group_pid: None,
+        };
+        self.with_lock(|| {
+            if self.read_records()?.len() >= 128 {
+                return Err(refuse("resource reservation limit exceeded"));
+            }
+            self.persist(&record)
+        })?;
+        Ok(Reservation { root: self.root.clone(), mb: record.mb, record: Some(record), released: false })
+    }
+
+    /// `checkExisting()`: read-only admission for inference already
+    /// running, under the host policy. It never makes, locks or prunes the
+    /// ledger and never latches. The quarantine is checked on every host.
+    #[allow(dead_code)]
+    pub fn check_existing(&self) -> Result<Option<Snapshot>, Refusal> {
+        let containment = || (self.quarantine)().map_or(Ok(()), |_| Err(refuse("host containment")));
+        containment()?;
+        if self.platform != "darwin" {
+            return Ok(None);
+        }
+        if (self.policy)() == "critical-only" {
+            let snapshot = (self.critical_sample)();
+            if snapshot.memory_pressure == "critical" || snapshot.kernel_pressure == "critical" {
+                return Err(Refusal { critical: true, ..refuse("critical host pressure; existing inference refused") });
+            }
+            containment()?;
+            return Ok(Some(snapshot));
+        }
+        let records = self.read_existing_records()?;
+        let pids: Vec<i64> = records.iter().map(|r| r.pid).collect();
+        let groups: Vec<i64> = records.iter().filter_map(|r| r.group_pid).collect();
+        let snapshot = self.sampler.sample(&pids, &groups);
+        let budget = resolve_budget_mb(self.budget_mb.as_deref())?;
+        assert_resource_snapshot(
+            &snapshot,
+            Self::charge(&snapshot, &records),
+            budget,
+            (self.now)(),
+            self.sample_max_age_ms,
+            (self.allow_memory_warning)(),
+        )?;
+        containment()?;
+        Ok(Some(snapshot))
     }
 
     /// `reserve(mb, kind)`: this process's working set plus `mb`, recorded

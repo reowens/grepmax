@@ -134,6 +134,8 @@ pub fn main(argv: Vec<String>) -> i32 {
     if !rust_answers(&argv) {
         return node_fallback(&argv);
     }
+    // `src/index.ts`'s `process.title = "gmax"`.
+    crate::sys::title::set("gmax");
     if let Err(code) = home::select(&argv) {
         return code;
     }
