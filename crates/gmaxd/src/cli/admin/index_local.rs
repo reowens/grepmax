@@ -117,9 +117,7 @@ impl Progress {
 /// `dist/bin.js`), then its bundled library for this platform. Only the
 /// entry's folder is read, so the entry file itself need not exist.
 pub fn onnx_runtime_library() -> String {
-    let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", crate::sys::host::home_dir())
-    });
+    let entry = crate::cli::node_entry();
     let start = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
     let pkg = start
         .ancestors()

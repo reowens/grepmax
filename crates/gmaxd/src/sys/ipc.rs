@@ -4,7 +4,9 @@
 //! (`pipe_name`), so each store has its own, behind types with exactly the
 //! methods the callers use. A missing pipe fails as `ENOENT` and a pipe with
 //! no free instance as `ECONNREFUSED`, as libuv and `errno_name` read them,
-//! so callers take Node's no-daemon paths unchanged.
+//! so callers take Node's no-daemon paths unchanged. The pipe lets only
+//! the user who made it open it (`owner_only_sddl`), as the Unix socket is
+//! 0600.
 
 use sha2::{Digest, Sha256};
 use std::io;
@@ -103,12 +105,14 @@ const ERROR_NO_DATA: i32 = 232;
 const ERROR_PIPE_NOT_CONNECTED: i32 = 233;
 
 /// A pipe open's error as the errno the callers read: no pipe is `ENOENT`,
-/// a pipe whose instances stayed busy is `ECONNREFUSED`.
+/// a pipe whose instances stayed busy is `ECONNREFUSED`, and a pipe this
+/// user may not open is `EPERM`, as libuv reads `ERROR_ACCESS_DENIED`.
 #[cfg_attr(unix, allow(dead_code))]
 fn open_error(e: io::Error) -> io::Error {
     match e.raw_os_error() {
         Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) => no_daemon(),
         Some(ERROR_PIPE_BUSY) => refused(),
+        Some(ERROR_ACCESS_DENIED) => io::Error::from_raw_os_error(libc::EPERM),
         _ => e,
     }
 }
@@ -138,6 +142,14 @@ fn bind_error(e: io::Error, name: &str) -> io::Error {
     }
 }
 
+/// The pipe's security descriptor: a protected DACL whose only entry gives
+/// `sid`, the daemon's user, full access, so no other account can open it
+/// and nothing inherited widens it.
+#[cfg_attr(unix, allow(dead_code))]
+fn owner_only_sddl(sid: &str) -> String {
+    format!("D:P(A;;GA;;;{sid})")
+}
+
 #[cfg(windows)]
 mod windows {
     use std::ffi::OsString;
@@ -152,8 +164,13 @@ mod windows {
     use std::time::{Duration, Instant};
     use tokio::io::{AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf};
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
-    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows_sys::Win32::System::Pipes::{PeekNamedPipe, WaitNamedPipeW};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
     /// How long a connect waits for a free instance before it is refused.
     /// The daemon keeps one listening and makes the next as it accepts, so
@@ -337,12 +354,86 @@ mod windows {
         }
     }
 
+    /// This process's user as a SID string (`S-1-5-21-...`).
+    fn user_sid() -> io::Result<String> {
+        // SAFETY: a token handle this function opens and closes; the token
+        // information goes into a buffer of the size Windows asked for,
+        // 8-byte aligned for `TOKEN_USER`; the SID string is freed once copied.
+        unsafe {
+            let mut token: HANDLE = std::ptr::null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut len = 0u32;
+            GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+            let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+            let err = io::Error::last_os_error();
+            CloseHandle(token);
+            if ok == 0 {
+                return Err(err);
+            }
+            let user = &*(buf.as_ptr() as *const TOKEN_USER);
+            let mut text: *mut u16 = std::ptr::null_mut();
+            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+
+    /// The owner-only security descriptor every instance of the pipe is
+    /// made with, freed with the listener.
+    struct OwnerOnly(PSECURITY_DESCRIPTOR);
+
+    // SAFETY: the descriptor is written once, in `new`, and after that only
+    // read by CreateNamedPipeW, from whichever thread makes an instance.
+    unsafe impl Send for OwnerOnly {}
+    unsafe impl Sync for OwnerOnly {}
+
+    impl OwnerOnly {
+        fn new() -> io::Result<Self> {
+            let sddl: Vec<u16> = super::owner_only_sddl(&user_sid()?).encode_utf16().chain(Some(0)).collect();
+            let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            // SAFETY: a NUL-terminated wide string and an out pointer to a local.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut())
+            };
+            if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(OwnerOnly(sd)) }
+        }
+
+        fn create(&self, options: &ServerOptions, name: &OsString) -> io::Result<NamedPipeServer> {
+            let mut attrs = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: self.0,
+                bInheritHandle: 0,
+            };
+            // SAFETY: `attrs` is a valid SECURITY_ATTRIBUTES for the call, and
+            // its descriptor lives as long as `self`.
+            unsafe { options.create_with_security_attributes_raw(name, (&raw mut attrs).cast()) }
+        }
+    }
+
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor ConvertStringSecurityDescriptorToSecurityDescriptorW
+            // allocated, freed once.
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
     /// The daemon's listener: the instance waiting for the next client. It
     /// lives here, not in `accept`'s future, so an `accept` that loses a
     /// `select!` keeps its place, and the next instance is made before a
     /// connected one is handed out, so a client never finds the pipe gone.
+    /// Every instance is owner-only; a descriptor that cannot be built
+    /// fails the bind rather than fall back to Windows' default.
     pub struct Listener {
         name: OsString,
+        security: OwnerOnly,
         next: tokio::sync::Mutex<NamedPipeServer>,
     }
 
@@ -351,16 +442,16 @@ mod windows {
         /// it is `AddrInUse`.
         pub fn bind<P: AsRef<Path>>(path: P) -> io::Result<Self> {
             let name = path.as_ref().as_os_str().to_owned();
-            let first = ServerOptions::new()
-                .first_pipe_instance(true)
-                .create(&name)
+            let security = OwnerOnly::new()?;
+            let first = security
+                .create(ServerOptions::new().first_pipe_instance(true), &name)
                 .map_err(|e| super::bind_error(e, &path.as_ref().display().to_string()))?;
-            Ok(Listener { name, next: tokio::sync::Mutex::new(first) })
+            Ok(Listener { name, security, next: tokio::sync::Mutex::new(first) })
         }
         pub async fn accept(&self) -> io::Result<(AsyncStream, ())> {
             let mut next = self.next.lock().await;
             next.connect().await?;
-            let fresh = ServerOptions::new().create(&self.name)?;
+            let fresh = self.security.create(&ServerOptions::new(), &self.name)?;
             Ok((AsyncStream::Server(std::mem::replace(&mut *next, fresh)), ()))
         }
     }
@@ -407,8 +498,13 @@ mod tests {
         assert_eq!(code(&open_error(os(ERROR_PIPE_BUSY))), "ECONNREFUSED");
         assert!(absent(&open_error(os(ERROR_FILE_NOT_FOUND))));
         assert!(absent(&open_error(os(ERROR_PIPE_BUSY))));
-        assert_eq!(open_error(os(ERROR_ACCESS_DENIED)).raw_os_error(), Some(ERROR_ACCESS_DENIED));
+        assert_eq!(code(&open_error(os(ERROR_ACCESS_DENIED))), "EPERM");
         assert!(!absent(&open_error(os(ERROR_ACCESS_DENIED))));
+    }
+
+    #[test]
+    fn the_pipe_admits_only_its_user() {
+        assert_eq!(owner_only_sddl("S-1-5-21-1-2-3-1001"), "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)");
     }
 
     #[test]

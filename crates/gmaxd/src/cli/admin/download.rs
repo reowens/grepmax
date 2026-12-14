@@ -323,9 +323,7 @@ pub fn ensure_setup() -> Result<(), String> {
 
 /// The package's `grammars/` folder, beside Node's CLI entry's `dist/`.
 fn bundled_dir() -> PathBuf {
-    let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", crate::sys::host::home_dir())
-    });
+    let entry = crate::cli::node_entry();
     let dist = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
     dist.parent().map(Path::to_path_buf).unwrap_or(dist).join("grammars")
 }

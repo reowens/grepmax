@@ -87,30 +87,42 @@ pub fn parent_pid() -> i32 {
 /// `process.ppid`: the parent this process's snapshot entry names, or 0.
 #[cfg(windows)]
 pub fn parent_pid() -> i32 {
+    let me = std::process::id();
+    find_process(|pid, _| pid == me).map_or(0, |(_, ppid)| ppid as i32)
+}
+
+/// A process whose parent is `parent`, from a snapshot of all processes.
+#[cfg(windows)]
+pub fn child_of(parent: u32) -> Option<u32> {
+    find_process(|_, ppid| ppid == parent).map(|(pid, _)| pid)
+}
+
+/// The first (pid, parent pid) in a process snapshot that `pick` accepts.
+#[cfg(windows)]
+fn find_process(pick: impl Fn(u32, u32) -> bool) -> Option<(u32, u32)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
-    let me = std::process::id();
     // SAFETY: a snapshot handle this function opens and closes; `entry` is
     // a local with its size set, as Process32FirstW requires.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return 0;
+            return None;
         }
         let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut ppid = 0;
+        let mut found = None;
         let mut more = Process32FirstW(snap, &mut entry) != 0;
         while more {
-            if entry.th32ProcessID == me {
-                ppid = entry.th32ParentProcessID as i32;
+            if pick(entry.th32ProcessID, entry.th32ParentProcessID) {
+                found = Some((entry.th32ProcessID, entry.th32ParentProcessID));
                 break;
             }
             more = Process32NextW(snap, &mut entry) != 0;
         }
         CloseHandle(snap);
-        ppid
+        found
     }
 }
 
@@ -214,14 +226,6 @@ pub fn gmaxd(exe: impl AsRef<std::ffi::OsStr>) -> Command {
         cmd.env(AS_GMAXD, "1");
     }
     cmd
-}
-
-/// Sets argv0 on Unix; Windows has no argv0 apart from the program.
-pub fn arg0(cmd: &mut Command, name: impl AsRef<std::ffi::OsStr>) {
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::arg0(cmd, name);
-    #[cfg(windows)]
-    let _ = (cmd, name);
 }
 
 /// `exec`: returns only with the error that kept the command from

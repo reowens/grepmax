@@ -104,9 +104,11 @@ fn serve_args(ort_lib: &str) -> Vec<String> {
 /// `execRustDaemonIfSwitched({ version, readOnly })` once `gmaxd` is set:
 /// returns only with its refusal. argv0 is `gmaxd` whatever the file is
 /// named, as in `exec_self`: one named `gmax` would otherwise run the CLI.
+/// Node refuses off Linux; on Windows, where Node's daemon has no socket,
+/// the named binary runs as this process's child, as `exec_self` does.
 fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infallible, String> {
     let place = format!("config.json sets gmaxd to {binary}");
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", windows)) {
         return Err(format!("{place}, but gmaxd runs only on Linux"));
     }
     if read_only {
@@ -125,12 +127,17 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
             return Err(format!("{place}, which is not an executable file"));
         }
     }
+    if cfg!(windows) && !Path::new(binary).is_file() {
+        return Err(format!("{place}, which is not an executable file"));
+    }
     let ort_lib = onnx_runtime_library();
     if !Path::new(&ort_lib).exists() {
         return Err(format!("{place}, but ONNX Runtime is missing at {ort_lib}"));
     }
-    let mut cmd = std::process::Command::new(binary);
-    crate::sys::process::arg0(&mut cmd, "gmaxd");
+    let mut cmd = crate::sys::process::gmaxd(binary);
+    if cfg!(windows) && std::env::var("GMAX_BACKGROUND").as_deref() == Ok("true") {
+        crate::sys::process::hide_window(&mut cmd);
+    }
     let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib)));
     Err(err.to_string())
 }

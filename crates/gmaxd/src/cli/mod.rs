@@ -101,12 +101,31 @@ pub(crate) fn hand_off() -> i32 {
 
 pub(crate) fn node_fallback(argv: &[String]) -> i32 {
     let node = std::env::var("GMAX_NODE").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "node".into());
-    let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", crate::sys::host::home_dir())
-    });
+    let entry = node_entry();
     let err = crate::sys::process::exec(std::process::Command::new(&node).arg(&entry).args(argv));
     out::error(&format!("gmax: could not run Node's CLI ({node} {entry}): {err}"));
     127
+}
+
+/// Node's CLI entry: `GMAX_NODE_ENTRY`, which the npm launcher sets for
+/// every run it starts and their children, else the installed package's
+/// `dist/bin.js` in npm's global folder for a binary run directly.
+pub(crate) fn node_entry() -> String {
+    node_entry_from(std::env::var("GMAX_NODE_ENTRY").ok(), std::env::var("APPDATA").ok(), &crate::sys::host::home_dir(), cfg!(windows))
+}
+
+/// npm's global folder is `{prefix}/lib/node_modules` on Unix, here with
+/// the prefix `~/.local`, and `{prefix}\node_modules` on Windows, with no
+/// `lib`, where the prefix is `%APPDATA%\npm`.
+fn node_entry_from(entry: Option<String>, appdata: Option<String>, home: &str, windows: bool) -> String {
+    if let Some(entry) = entry.filter(|v| !v.is_empty()) {
+        return entry;
+    }
+    if windows {
+        let appdata = appdata.filter(|v| !v.is_empty()).unwrap_or_else(|| format!(r"{home}\AppData\Roaming"));
+        return format!(r"{appdata}\npm\node_modules\grepmax\dist\bin.js");
+    }
+    format!("{home}/.local/lib/node_modules/grepmax/dist/bin.js")
 }
 
 /// `gmax <argv>`; the process exit code.
@@ -160,5 +179,23 @@ pub fn main(argv: Vec<String>) -> i32 {
         mcp::run(&inv)
     } else {
         node_fallback(&argv)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::node_entry_from;
+
+    #[test]
+    fn node_entry_is_the_launchers_else_npms_global_folder() {
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(node_entry_from(some("/opt/g/dist/bin.js"), None, "/home/ana", false), "/opt/g/dist/bin.js");
+        assert_eq!(node_entry_from(some(""), None, "/home/ana", false), "/home/ana/.local/lib/node_modules/grepmax/dist/bin.js");
+        assert_eq!(
+            node_entry_from(None, some(r"C:\Users\ana\AppData\Roaming"), r"C:\Users\ana", true),
+            r"C:\Users\ana\AppData\Roaming\npm\node_modules\grepmax\dist\bin.js"
+        );
+        assert_eq!(node_entry_from(None, None, r"C:\Users\ana", true), r"C:\Users\ana\AppData\Roaming\npm\node_modules\grepmax\dist\bin.js");
+        assert_eq!(node_entry_from(some(r"D:\g\dist\bin.js"), some(r"C:\x"), r"C:\Users\ana", true), r"D:\g\dist\bin.js");
     }
 }

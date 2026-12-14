@@ -131,7 +131,29 @@ pub fn spawn_daemon_process(read_only: bool) -> Result<Started, String> {
         .stderr(out);
     crate::sys::process::detach_session(&mut cmd);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
-    Ok(Started { pid: child.id() as f64, log_file, service: None })
+    #[cfg(windows)]
+    let pid = served_pid(child);
+    #[cfg(unix)]
+    let pid = child.id();
+    Ok(Started { pid: pid as f64, log_file, service: None })
+}
+
+/// Windows has no exec: the `watch --daemon` just started runs the daemon
+/// (or Node's CLI) as its child and waits on it, so the pid `daemon.pid`
+/// names and `ping` answers with is that child's. Waits up to 5 s for it;
+/// a launcher that exits first, or never starts one, gives its own pid.
+#[cfg(windows)]
+fn served_pid(mut launcher: std::process::Child) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = crate::sys::process::child_of(launcher.id()) {
+            return pid;
+        }
+        if launcher.try_wait().ok().flatten().is_some() || Instant::now() >= deadline {
+            return launcher.id();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// `restartDaemon`'s result.

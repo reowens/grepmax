@@ -179,9 +179,7 @@ pub fn resolve(p: &str) -> String {
 
 /// `getPackageRoot()`: `dist/..`, from the Node entry the CLI hands off to.
 pub fn package_root() -> String {
-    let entry = std::env::var("GMAX_NODE_ENTRY").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        format!("{}/.local/lib/node_modules/grepmax/dist/bin.js", crate::sys::host::home_dir())
-    });
+    let entry = crate::cli::node_entry();
     resolve(&dirname(&dirname(&entry)))
 }
 
