@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Exact offline model bytes for the selected Dell preparation, never inference.
 import { createHash } from 'node:crypto';
-import { createReadStream, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ function exactInputAcl(remote, account) {
 try {
   if (!/^[a-f0-9]{40}$/.test(commit ?? '') || !receipt || (mode !== undefined && mode !== '--permissions-only')) throw Error('Use <full-runtime-commit> <new-receipt>');
   const started = Date.now(), left = () => { const ms = 170000-(Date.now()-started); if(ms<=0)throw Error('Asset staging deadline reached'); return ms; };
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), platform = resolve(root, '../../platform');
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), platform = [resolve(root, '../platform'), resolve(root, '../../platform')].find(p => existsSync(join(p, 'scripts/worker-pool.mjs'))) ?? resolve(root, '../../platform');
   const {readRoster,operationSshWorker,sshOpts,networkPolicyAdmission}=await import(pathToFileURL(join(platform,'scripts/worker-pool.mjs')).href);
   const {windowsPowerShell,windowsResult,WINDOWS_JOB_ACCOUNT}=await import(pathToFileURL(join(platform,'scripts/lib/worker-windows.mjs')).href);
   const worker=operationSshWorker(readRoster().workers.find(w=>w.name==='dell-win'));

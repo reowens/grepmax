@@ -30,7 +30,8 @@ test('pnpm worker scripts forward one selected task and exact arguments through 
   const manifest = JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8'));
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'gmax-pnpm-entry-')));
   const root = join(base, 'gmax'), platform = join(base, 'platform');
-  const parser = pathToFileURL(resolve(repository, '../../platform/scripts/gmax-worker.mjs')).href;
+  const parser = pathToFileURL([resolve(repository, '../platform'), resolve(repository, '../../platform')]
+    .map(p => join(p, 'scripts/gmax-worker.mjs')).find(p => require('node:fs').existsSync(p)) ?? resolve(repository, '../../platform/scripts/gmax-worker.mjs')).href;
   const tasks = { 'worker:prepare': 'prepare', 'worker:typecheck': 'typecheck', 'worker:test': 'unit',
     'worker:package': 'package', 'worker:compatibility': 'compatibility', 'worker:native-build': 'native-build' };
   try {

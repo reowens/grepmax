@@ -14,7 +14,7 @@ let cleanupUnstartedPayload, nativeRpcStarted=false, ownedPayloadClaimed=false, 
 const remaining=(reserve=0)=>{const left=deadline-Date.now()-reserve;if(left<=0)throw Error('Verification absolute deadline reached');return left;};
 try {
   if (!/^[a-f0-9]{40}$/.test(commit ?? '') || !receipt || existsSync(receipt) || !/^[a-f0-9]{32}$/.test(readyId ?? '') || !/^[a-f0-9]{64}$/.test(expectedManifest ?? '')) throw Error('Use <full-runtime-commit> <new-receipt>');
-  const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),platform=resolve(root,'../../platform');
+  const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),platform=[resolve(root,'../platform'),resolve(root,'../../platform')].find(p=>existsSync(join(p,'scripts/worker-pool.mjs')))??resolve(root,'../../platform');
   const {readRoster,operationSshWorker,sshOpts}=await import(pathToFileURL(join(platform,'scripts/worker-pool.mjs')).href);
   const {windowsPowerShell,windowsResult,WINDOWS_DIR,WINDOWS_JOB_ACCOUNT,WINDOWS_JOB_CLASS,WINDOWS_JOB_CODE}=await import(pathToFileURL(join(platform,'scripts/lib/worker-windows.mjs')).href);
   const helperSourceSha256=createHash('sha256').update(WINDOWS_JOB_CODE,'utf8').digest('hex');
