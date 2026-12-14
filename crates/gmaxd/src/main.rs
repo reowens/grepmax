@@ -263,7 +263,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let encoder = encode::Encoder::on(embedder);
     index::pool::set_dense(&generation::config::read_global_config(&home));
     // Startup step 6: the model server is made, not started.
-    daemon::commands::llm::init(home.clone())?;
+    daemon::commands::llm::init(home.clone());
     #[cfg(unix)]
     if socket.exists() {
         if AsyncStream::connect(&socket).await.is_ok() {

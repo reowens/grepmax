@@ -416,6 +416,8 @@ export class Daemon {
   >();
   private readonly pendingIndexRetryCounts = new Map<string, number>();
   private llmServer: LlmServer | null = null;
+  /** A bad chat setting: chat is off with this error; search and indexing run. */
+  private llmConfigError: string | null = null;
 
   private assertStartupActive(): void {
     if (this.shuttingDown) throw new OperationClosedError();
@@ -735,7 +737,12 @@ export class Daemon {
     }
 
     // 6. LLM server manager (constructed, not started — starts on first request)
-    this.llmServer = new LlmServer();
+    try {
+      this.llmServer = new LlmServer();
+    } catch (err) {
+      this.llmConfigError = err instanceof Error ? err.message : String(err);
+      console.error(`[llm] chat is off: ${this.llmConfigError}`);
+    }
 
     // 6b. MLX embed server — start if GPU mode is active
     const globalConfig = this.activeConfig ?? readGlobalConfig();
@@ -3303,8 +3310,7 @@ export class Daemon {
 
   async llmStart(): Promise<{ ok: boolean; [key: string]: unknown }> {
     return this.runSharedOperation("llm-start", undefined, async () => {
-      if (!this.llmServer)
-        return { ok: false, error: "daemon not initialized" };
+      if (!this.llmServer) return this.llmUnavailable();
       try {
         await this.llmServer.start();
         this.resetActivity();
@@ -3321,8 +3327,7 @@ export class Daemon {
 
   async llmStop(): Promise<{ ok: boolean; [key: string]: unknown }> {
     return this.runSharedOperation("llm-stop", undefined, async () => {
-      if (!this.llmServer)
-        return { ok: false, error: "daemon not initialized" };
+      if (!this.llmServer) return this.llmUnavailable();
       try {
         await this.llmServer.stop();
         const host = this.llmServer.remoteHost();
@@ -3335,11 +3340,18 @@ export class Daemon {
   }
 
   async llmStatus(): Promise<{ ok: boolean; [key: string]: unknown }> {
-    if (!this.llmServer) return { ok: false, error: "daemon not initialized" };
+    if (!this.llmServer) return this.llmUnavailable();
     if (this.llmServer.remoteHost()) {
       return { ok: true, ...(await this.llmServer.remoteStatus()) };
     }
     return { ok: true, ...this.llmServer.getStatus() };
+  }
+
+  private llmUnavailable(): { ok: false; error: string } {
+    return {
+      ok: false,
+      error: this.llmConfigError ?? "daemon not initialized",
+    };
   }
 
   llmTouch(): void {
@@ -3351,7 +3363,11 @@ export class Daemon {
       this.resetActivity();
       try {
         if (!this.llmServer) {
-          console.log("[review] daemon not initialized, skipping");
+          if (this.llmConfigError) {
+            console.error(`[review] failed: ${this.llmConfigError}`);
+          } else {
+            console.log("[review] daemon not initialized, skipping");
+          }
           return;
         }
         await this.llmServer.ensure();

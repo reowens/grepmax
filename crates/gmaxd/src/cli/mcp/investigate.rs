@@ -148,6 +148,7 @@ pub(crate) async fn complete(config: &LlmConfig, messages: &[Value], tools: bool
         body.insert("tools".into(), TOOLS.clone());
         body.insert("tool_choice".into(), json!("auto"));
     }
+    body.insert("max_tokens".into(), js::json_number(config.max_tokens));
     body.insert("temperature".into(), json!(0));
     let response = api(config, "POST", "/chat/completions", Some(&Value::Object(body))).await?;
     match response.get("choices").and_then(Value::as_array).and_then(|c| c.first()) {

@@ -850,6 +850,17 @@ const fakeLlm = [
   held(call("review_commit", {}, progress)), { cancel: "t", params: { reason: "stopped" } }, sentinel, { wait: 4000 }, sentinel,
   held(call("investigate", { question: "hold on" }, progress)), { cancel: "t" }, sentinel, { wait: 4000 }, sentinel, call("review_report", {}),
 ];
+// GMAX_LLM_URL set in the MCP's environment: the model tools check the
+// stub themselves (with `llmEnabled` on, as `gmax llm on` leaves it) and
+// send no llm-start.
+const fakeConfig = path.join(fakeHome, "config.json");
+let savedConfig = null;
+const fakeLlmUrl = [
+  { act: () => ((savedConfig = fs.readFileSync(fakeConfig, "utf8")), fs.writeFileSync(fakeConfig, JSON.stringify({ ...JSON.parse(savedConfig), llmEnabled: true }))), wait: 0 },
+  init(), { notify: "notifications/initialized" }, setReport(fakeHome), stubMode("findings"),
+  call("investigate", { question: "where is the total computed" }), call("review_commit", {}), stubMode("clean"), call("review_commit", {}),
+  { act: () => fs.writeFileSync(fakeConfig, savedConfig), wait: 0 },
+];
 const fakeLlm26 = [
   discover, setReport(fakeHome, REPORT), call26("review_report", {}), call26("review_risk", {}, { progressToken: "p" }),
   call26("investigate", { question: "where is the total computed" }), stubMode("clean"), call26("review_commit", {}),
@@ -866,6 +877,8 @@ if (!LIVE) {
   mine.push(
     { label: label("fake", "repo", " model"), state: "down", cwd: repo, fake: "llm", env: fakeEnv, steps: fakeLlm },
     { label: label("fake", "repo", " model modern"), state: "down", cwd: repo, fake: "llm", env: fakeEnv, steps: fakeLlm26 },
+    { label: label("fake", "repo", " model url"), state: "down", cwd: repo, fake: "llm", steps: fakeLlmUrl,
+      env: { ...fakeEnv, GMAX_LLM_URL: `http://127.0.0.1:${llmStub.port}/v1`, GMAX_LLM_MODEL: STUB_MODEL } },
     { label: "[down] (repo) profile=core review tools", state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "core" },
       steps: [init(), call("review_report", {}), call("investigate", { question: "x" }), call("review_risk", {})] },
   );

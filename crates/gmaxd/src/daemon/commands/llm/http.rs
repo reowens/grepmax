@@ -35,6 +35,31 @@ pub async fn request(
         .map_err(|_| anyhow!("Request timed out."))?
 }
 
+/// [`request`] over https for a `GMAX_LLM_URL` server: `reqwest` with
+/// rustls and the system's roots, no proxy and no redirects, as the plain
+/// client follows none.
+pub async fn request_tls(url: &str, method: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Duration) -> Result<Response> {
+    tokio::time::timeout(timeout, exchange_tls(url, method, headers, body))
+        .await
+        .map_err(|_| anyhow!("Request timed out."))?
+}
+
+async fn exchange_tls(url: &str, method: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Response> {
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build()?;
+    let mut request = client.request(reqwest::Method::from_bytes(method.as_bytes())?, url);
+    for (k, v) in headers {
+        request = request.header(*k, *v);
+    }
+    if let Some(b) = body {
+        request = request.body(b.to_vec());
+    }
+    let res = request.send().await.with_context(|| format!("connect {url}"))?;
+    let status = res.status().as_u16();
+    let headers = res.headers().iter().map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
+    let body = res.bytes().await?.to_vec();
+    Ok(Response { status, headers, body })
+}
+
 async fn exchange(
     address: &str,
     method: &str,

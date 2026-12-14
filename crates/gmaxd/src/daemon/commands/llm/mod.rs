@@ -24,24 +24,31 @@ use server::LlmServer;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-static LLM: OnceLock<Option<LlmServer>> = OnceLock::new();
+static LLM: OnceLock<Result<LlmServer, String>> = OnceLock::new();
 
-/// Startup step 6, `new LlmServer()`: constructed, not started. A
-/// `GMAX_LLM_HOST` that is not loopback fails the start, as in Node.
-pub fn init(home: PathBuf) -> anyhow::Result<()> {
-    let server = LlmServer::new(home)?;
-    let _ = LLM.set(Some(server));
-    Ok(())
+/// Startup step 6, `new LlmServer()`: constructed, not started. A bad chat
+/// setting (`GMAX_LLM_HOST` not loopback, a bad `GMAX_LLM_URL`) turns chat
+/// off with its error, as in Node; search and indexing run.
+pub fn init(home: PathBuf) {
+    let server = LlmServer::new(home).map_err(|e| e.to_string());
+    if let Err(e) = &server {
+        eprintln!("[llm] chat is off: {e}");
+    }
+    let _ = LLM.set(server);
+}
+
+fn made() -> &'static Result<LlmServer, String> {
+    LLM.get_or_init(|| LlmServer::new(crate::generation::default_home()).map_err(|e| e.to_string()))
 }
 
 /// The daemon's `LlmServer`, made on first use if startup did not.
 pub fn existing() -> Option<&'static LlmServer> {
-    LLM.get_or_init(|| LlmServer::new(crate::generation::default_home()).ok()).as_ref()
+    made().as_ref().ok()
 }
 
 /// Shutdown's "Stop LLM server if running".
 pub async fn shutdown() {
-    if let Some(Some(server)) = LLM.get() {
+    if let Some(Ok(server)) = LLM.get() {
         server.stop().await;
     }
 }
@@ -53,8 +60,10 @@ fn with_status(status: Map<String, Value>) -> Value {
     Value::Object(m)
 }
 
+/// `llmUnavailable()`: the bad setting's error, else "daemon not initialized".
 fn not_initialized() -> Value {
-    json!({"ok": false, "error": "daemon not initialized"})
+    let error = made().as_ref().err().map_or("daemon not initialized", String::as_str);
+    json!({"ok": false, "error": error})
 }
 
 pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> BoxFuture<'a, Option<Reply>> {
@@ -163,7 +172,10 @@ fn review(server: &crate::Server, cmd: &Cmd) -> Value {
         };
         crate::daemon::control::idle::touch();
         let Some(llm) = existing() else {
-            eprintln!("[review] daemon not initialized, skipping");
+            match made() {
+                Err(e) => eprintln!("[review] failed: {e}"),
+                Ok(_) => eprintln!("[review] daemon not initialized, skipping"),
+            }
             return;
         };
         let run = async {

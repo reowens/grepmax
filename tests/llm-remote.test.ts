@@ -69,10 +69,32 @@ describe("GMAX_LLM_URL host check", () => {
     }
   });
 
-  it("refuses https, a user or password, and text that is not a URL", () => {
-    expect(() => parseLlmUrl("https://10.0.0.5/v1")).toThrow("http:// URL");
+  it("refuses another scheme, a user or password, and text that is not a URL", () => {
+    expect(() => parseLlmUrl("ftp://10.0.0.5/v1")).toThrow(
+      "http:// or https:// URL",
+    );
     expect(() => parseLlmUrl("http://key@10.0.0.5/v1")).toThrow("no user");
+    expect(() => parseLlmUrl("https://key@10.0.0.5/v1")).toThrow("no user");
     expect(() => parseLlmUrl("studio:11434")).toThrow();
+  });
+
+  it("takes https on a private host, on port 443 unless named", () => {
+    const remote = parseLlmUrl("https://studio.example.ts.net/v1/");
+    expect(remote).toMatchObject({
+      base: "https://studio.example.ts.net/v1",
+      host: "studio.example.ts.net",
+      port: 443,
+      path: "/v1",
+      tls: true,
+    });
+    expect(parseLlmUrl("https://10.0.0.5:8443/v1").port).toBe(8443);
+    expect(parseLlmUrl("http://10.0.0.5/v1")).toMatchObject({
+      port: 80,
+      tls: false,
+    });
+    expect(() => parseLlmUrl("https://8.8.8.8/v1")).toThrow(
+      /^GMAX_LLM_URL must point at a private network/,
+    );
   });
 
   it("takes *.ts.net and localhost without resolving them", async () => {

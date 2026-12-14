@@ -429,7 +429,10 @@ pub async fn api(config: &LlmConfig, method: &str, path: &str, body: Option<&Val
     headers.push(("Authorization", "Bearer local"));
     let mut retries_left = MAX_RETRIES;
     loop {
-        let res = http::request(&config.address(), method, path, &headers, payload.as_deref(), CHAT_TIMEOUT).await;
+        let res = match &config.remote {
+            Some(remote) => remote.request(method, path, &headers, payload.as_deref(), CHAT_TIMEOUT).await,
+            None => http::request(&config.address(), method, path, &headers, payload.as_deref(), CHAT_TIMEOUT).await,
+        };
         let (retry, err, after) = match res {
             Err(e) => {
                 let msg = if e.to_string() == "Request timed out." { e.to_string() } else { "Connection error.".to_string() };

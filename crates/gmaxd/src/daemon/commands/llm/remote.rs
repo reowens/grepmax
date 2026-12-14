@@ -1,6 +1,6 @@
 //! `src/lib/llm/remote.ts`: `GMAX_LLM_URL`, an OpenAI-style chat server gmax
 //! uses instead of starting a local `llama-server`. Private networks only,
-//! plain http, no key.
+//! http or https, no key.
 
 use super::config::LlmConfig;
 use super::http;
@@ -22,6 +22,8 @@ pub struct LlmRemote {
     pub port: u16,
     /// The base's path without a trailing slash, e.g. `/v1`.
     pub path: String,
+    /// The URL is https.
+    pub tls: bool,
     ip: bool,
 }
 
@@ -57,8 +59,9 @@ fn trusted_name(hostname: &str) -> bool {
 /// resolved before each use ([`check_remote_host`]).
 pub fn parse_llm_url(value: &str) -> Result<LlmRemote> {
     let url = url::Url::parse(value).map_err(|_| anyhow!("GMAX_LLM_URL is not a URL: \"{value}\""))?;
-    let shape_error = || anyhow!("GMAX_LLM_URL must be an http:// URL with no user or password: \"{value}\"");
-    if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
+    let shape_error = || anyhow!("GMAX_LLM_URL must be an http:// or https:// URL with no user or password: \"{value}\"");
+    let tls = url.scheme() == "https";
+    if (url.scheme() != "http" && !tls) || !url.username().is_empty() || url.password().is_some() {
         return Err(shape_error());
     }
     let host_str = url.host_str().ok_or_else(shape_error)?.to_string();
@@ -79,11 +82,12 @@ pub fn parse_llm_url(value: &str) -> Result<LlmRemote> {
     };
     let path = url.path().trim_end_matches('/').to_string();
     Ok(LlmRemote {
-        base: format!("http://{host}{path}"),
+        base: format!("{}://{host}{path}", url.scheme()),
         hostname,
         port: url.port_or_known_default().unwrap_or(80),
         host,
         path,
+        tls,
         ip: ip.is_some(),
     })
 }
@@ -95,6 +99,16 @@ impl LlmRemote {
             format!("[{}]:{}", self.hostname, self.port)
         } else {
             format!("{}:{}", self.hostname, self.port)
+        }
+    }
+
+    /// One request to the server: plain http by the loopback client, https
+    /// by `reqwest`.
+    pub async fn request(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Duration) -> Result<http::Response> {
+        if self.tls {
+            http::request_tls(&format!("https://{}{path}", self.host), method, headers, body, timeout).await
+        } else {
+            http::request(&self.address(), method, path, headers, body, timeout).await
         }
     }
 
@@ -132,7 +146,7 @@ pub async fn check_remote_host(remote: &LlmRemote) -> Result<()> {
 /// `GET <base>/models` answers 200.
 pub async fn models_answer(remote: &LlmRemote) -> bool {
     let path = format!("{}/models", remote.path);
-    matches!(http::request(&remote.address(), "GET", &path, &[], None, PROBE_TIMEOUT).await, Ok(r) if r.status == 200)
+    matches!(remote.request("GET", &path, &[], None, PROBE_TIMEOUT).await, Ok(r) if r.status == 200)
 }
 
 /// The host check, then whether `<base>/models` answers.
@@ -253,10 +267,22 @@ mod tests {
     }
 
     #[test]
-    fn refuses_https_a_user_and_text_that_is_not_a_url() {
-        assert!(parse_llm_url("https://10.0.0.5/v1").unwrap_err().to_string().contains("http:// URL"));
+    fn refuses_another_scheme_a_user_and_text_that_is_not_a_url() {
+        assert!(parse_llm_url("ftp://10.0.0.5/v1").unwrap_err().to_string().contains("http:// or https:// URL"));
         assert!(parse_llm_url("http://key@10.0.0.5/v1").unwrap_err().to_string().contains("no user"));
+        assert!(parse_llm_url("https://key@10.0.0.5/v1").unwrap_err().to_string().contains("no user"));
         assert!(parse_llm_url("studio:11434").is_err());
+    }
+
+    #[test]
+    fn takes_https_on_a_private_host_on_port_443_unless_named() {
+        let r = parse_llm_url("https://studio.example.ts.net/v1/").unwrap();
+        assert_eq!(r.base, "https://studio.example.ts.net/v1");
+        assert_eq!((r.host.as_str(), r.port, r.path.as_str(), r.tls), ("studio.example.ts.net", 443, "/v1", true));
+        assert_eq!(parse_llm_url("https://10.0.0.5:8443/v1").unwrap().port, 8443);
+        let r = parse_llm_url("http://10.0.0.5/v1").unwrap();
+        assert_eq!((r.port, r.tls), (80, false));
+        assert!(parse_llm_url("https://8.8.8.8/v1").unwrap_err().to_string().starts_with("GMAX_LLM_URL must point at a private network"));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import * as http from "node:http";
+import * as https from "node:https";
 import { BlockList, isIP } from "node:net";
 import * as path from "node:path";
 import { readGlobalConfig } from "../index/index-config";
@@ -7,7 +8,7 @@ import type { LlmConfig } from "./config";
 
 /**
  * GMAX_LLM_URL: an OpenAI-style chat server gmax uses instead of starting a
- * local llama-server. Private networks only, plain http, no key.
+ * local llama-server. Private networks only, http or https, no key.
  */
 export interface LlmRemote {
   /** The base requests extend, e.g. `http://studio.example.ts.net:11434/v1`. */
@@ -19,6 +20,8 @@ export interface LlmRemote {
   port: number;
   /** The base's path without a trailing slash, e.g. `/v1`. */
   path: string;
+  /** The URL is https. */
+  tls: boolean;
 }
 
 const PRIVATE_RANGES =
@@ -65,9 +68,10 @@ export function parseLlmUrl(value: string): LlmRemote {
   } catch {
     throw new Error(`GMAX_LLM_URL is not a URL: "${value}"`);
   }
-  if (url.protocol !== "http:" || url.username || url.password) {
+  const tls = url.protocol === "https:";
+  if ((url.protocol !== "http:" && !tls) || url.username || url.password) {
     throw new Error(
-      `GMAX_LLM_URL must be an http:// URL with no user or password: "${value}"`,
+      `GMAX_LLM_URL must be an http:// or https:// URL with no user or password: "${value}"`,
     );
   }
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
@@ -79,8 +83,9 @@ export function parseLlmUrl(value: string): LlmRemote {
     base: `${url.origin}${path}`,
     hostname,
     host: url.host,
-    port: url.port ? Number(url.port) : 80,
+    port: url.port ? Number(url.port) : tls ? 443 : 80,
     path,
+    tls,
   };
 }
 
@@ -111,7 +116,7 @@ export async function checkRemoteHost(
 /** `GET <base>/models` answers 200. */
 export function modelsAnswer(remote: LlmRemote): Promise<boolean> {
   return new Promise((resolve) => {
-    const req = http.get(
+    const req = (remote.tls ? https : http).get(
       {
         hostname: remote.hostname,
         port: remote.port,

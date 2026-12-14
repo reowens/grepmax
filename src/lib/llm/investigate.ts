@@ -135,6 +135,7 @@ export async function investigate(
           messages,
           tools: TOOLS,
           tool_choice: "auto",
+          max_tokens: config.maxTokens,
           temperature: 0,
         },
         { signal },
@@ -256,6 +257,7 @@ export async function investigate(
       {
         model: modelName,
         messages,
+        max_tokens: config.maxTokens,
         temperature: 0,
       },
       { signal },
