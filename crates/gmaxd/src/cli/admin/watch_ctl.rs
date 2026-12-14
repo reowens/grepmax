@@ -1,8 +1,8 @@
 //! `gmax watch status`, `watch stop` and `watch restart`
 //! (`src/commands/watch.ts`). `status` hands off when a per-project
 //! watcher's entry holds more than its leading fields (its `indexState`),
-//! which the watcher store here does not decode; `pin` and `unpin` run in
-//! Node.
+//! which the watcher store here does not decode. `watch pin` and `unpin`
+//! take and drop the daemon's pin lease on a registered project.
 
 use super::daemon_restart::{RestartResult, format_restart_result, restart_daemon, spawn_daemon_process, systemd_service_unit};
 use super::index_local::hand_off;
@@ -22,8 +22,51 @@ pub fn run(inv: &Invocation) -> i32 {
         Some("status") => status(),
         Some("stop") => stop(flag(inv, "all")),
         Some("restart") => restart(flag(inv, "json")),
+        Some("pin") => pin(inv, true),
+        Some("unpin") => pin(inv, false),
         _ => hand_off(),
     }
+}
+
+/// `PIN_HOLDER` (`lib/daemon/watch-leases.ts`).
+const PIN_HOLDER: &str = "pin";
+
+/// `watch pin [dir]` and `watch unpin [dir]`: the project at `dir` (default
+/// the current one) must be registered; then the pin lease is asked for or
+/// released. A daemon that answers a pin without `pinned` took it as a plain
+/// lease, which is released again.
+fn pin(inv: &Invocation, pinned: bool) -> i32 {
+    let root = crate::cli::project::find_project_root(super::opt_arg(inv, 0).unwrap_or("."));
+    match crate::cli::project::list_projects() {
+        Err(e) => return crate::cli::commands::uncaught(e),
+        Ok(projects) if !projects.iter().any(|p| p.root == root) => {
+            error(&format!("Project not registered. Run: gmax add {root}"));
+            return 1;
+        }
+        Ok(_) => {}
+    }
+    let unwatch = json!({"cmd": "unwatch", "root": root, "holder": PIN_HOLDER});
+    if !pinned {
+        let resp = ipc::send(&unwatch, None);
+        if !ok(&resp) {
+            error(&format!("Unpin failed: {}", or(resp.get("error"), "daemon did not answer")));
+            return 1;
+        }
+        log(&format!("Unpinned {root}."));
+        return 0;
+    }
+    let resp = ipc::send(&json!({"cmd": "watch", "root": root, "holder": PIN_HOLDER, "pinned": true}), Some(120_000));
+    if !ok(&resp) {
+        error(&format!("Pin failed: {}", or(resp.get("error"), "daemon did not answer")));
+        return 1;
+    }
+    if resp.get("pinned") != Some(&Value::Bool(true)) {
+        ipc::send(&unwatch, None);
+        error("The running daemon does not support pins. Run: gmax watch restart");
+        return 1;
+    }
+    log(&format!("Pinned {root}: the daemon watches it until unpinned."));
+    0
 }
 
 fn ok(v: &Value) -> bool {

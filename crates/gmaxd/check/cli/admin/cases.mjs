@@ -495,6 +495,32 @@ setTimeout(() => process.exit(0), 9000);`;
     spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" }).unref();
     for (let i = 0; i < 100 && !fs.existsSync(sock); i++) spawnSync("sleep", ["0.1"]);
   };
+  // A scripted daemon that answers each connection with the next of
+  // `answers` and logs every line it receives to <W>/daemon-lines.log, then
+  // exits after the last.
+  const scriptedDaemon = (...answers) => () => {
+    const sock = path.join(ctx.data, "daemon.sock");
+    const log = path.join(ctx.W, "daemon-lines.log");
+    const script = `const fs = require("node:fs");
+const answers = ${JSON.stringify(answers.map((a) => JSON.stringify(a)))};
+let n = 0;
+require("node:net").createServer((c) => {
+  c.on("error", () => {});
+  c.once("data", (d) => {
+    fs.appendFileSync(${JSON.stringify(log)}, String(d));
+    const last = n === answers.length - 1;
+    c.end(answers[Math.min(n++, answers.length - 1)] + "\\n", () => last && process.exit(0));
+  });
+}).listen(${JSON.stringify(sock)});
+setTimeout(() => process.exit(0), 9000);`;
+    spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore" }).unref();
+    for (let i = 0; i < 100 && !fs.existsSync(sock); i++) spawnSync("sleep", ["0.1"]);
+  };
+  const repoRegistered = () => {
+    const root = gitRepo(ctx);
+    registered(ctx, [{ root, name: "repo", vectorDim: 384, modelTier: "small", embedMode: "cpu", status: "indexed", chunkCount: 3, lastIndexed: "2026-12-01T10:00:00.000Z" }]);
+  };
+  const both = (...fns) => () => fns.forEach((f) => f());
   const recovery = { gapCount: 2, coveredGapCount: 1, outstandingGapCount: 1, terminalErrorCount: 0, reconciliationNeeded: true, lastScan: { id: "s1", outcome: "complete" }, exclusions: { attached: false, literalCount: 3, filterCount: 4, fingerprint: "ab" } };
   const richStatus = {
     ok: true, pid: 4242, mlx: { state: "running", model: "m", pid: 9, error: "e" },
@@ -555,6 +581,20 @@ setTimeout(() => process.exit(0), 9000);`;
     { name: "watch stop all, no daemon", argv: ["watch", "stop", "--all"] },
     { name: "watch stop, daemon up", argv: ["watch", "stop"], daemon: true },
     { name: "watch stop all, daemon up", argv: ["watch", "stop", "--all"], daemon: true },
+    { name: "watch pin, not registered", argv: ["watch", "pin"], cwd: "repo", setup: () => gitRepo(ctx) },
+    { name: "watch pin, broken registry", uncaught: true, argv: ["watch", "pin"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "projects.json"), "[{"); } },
+    { name: "watch pin, no daemon", argv: ["watch", "pin"], cwd: "repo", setup: repoRegistered },
+    { name: "watch pin, bypassed", argv: ["watch", "pin"], cwd: "repo", setup: repoRegistered, env: { GMAX_NO_DAEMON: "1" } },
+    { name: "watch pin, pinned", argv: ["watch", "pin"], cwd: "repo/src", setup: both(repoRegistered, scriptedDaemon({ ok: true, pid: 7, pinned: true })) },
+    { name: "watch pin, dir", argv: ["watch", "pin", "<W>/repo/src/deep"], setup: both(repoRegistered, scriptedDaemon({ ok: true, pid: 7, pinned: true })) },
+    { name: "watch pin, daemon without pins", argv: ["watch", "pin"], cwd: "repo", setup: both(repoRegistered, scriptedDaemon({ ok: true, pid: 7 }, { ok: true })) },
+    { name: "watch pin, refused", argv: ["watch", "pin"], cwd: "repo", setup: both(repoRegistered, scriptedDaemon({ ok: false, error: "gmax is paused" })) },
+    { name: "watch pin, refused with no error", argv: ["watch", "pin"], cwd: "repo", setup: both(repoRegistered, scriptedDaemon({ ok: false })) },
+    { name: "watch unpin, not registered", argv: ["watch", "unpin", "<W>/elsewhere"], setup: repoRegistered },
+    { name: "watch unpin, no daemon", argv: ["watch", "unpin"], cwd: "repo", setup: repoRegistered },
+    { name: "watch unpin, unpinned", argv: ["watch", "unpin", "<W>/repo"], setup: both(repoRegistered, scriptedDaemon({ ok: true })) },
+    { name: "watch unpin, refused", argv: ["watch", "unpin"], cwd: "repo", setup: both(repoRegistered, scriptedDaemon({ ok: false, error: "busy" })) },
+    { name: "watch unpin, daemon up", argv: ["watch", "unpin"], cwd: "repo", setup: repoRegistered, daemon: true },
     { name: "watch restart, bypassed", argv: ["watch", "restart"], env: { GMAX_NO_DAEMON: "1" } },
     { name: "watch restart json, bypassed", argv: ["watch", "restart", "--json"], env: { GMAX_NO_DAEMON: "1" } },
     { name: "watch restart, quarantined", argv: ["watch", "restart"], env: { GMAX_NO_AUTOSTART: "1" } },
