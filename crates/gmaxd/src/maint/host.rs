@@ -240,8 +240,9 @@ pub fn apply_limits(fts: bool) -> Result<()> {
         // SAFETY: single-threaded here; no runtime or pool has started.
         unsafe { std::env::set_var(k, v) };
     }
-    // MALLOC_ARENA_MAX=2 in the child's environment.
-    #[cfg(target_os = "linux")]
+    // MALLOC_ARENA_MAX=2 in the child's environment; musl's malloc has no
+    // arenas and no `mallopt`.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 2);
     }

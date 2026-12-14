@@ -1,0 +1,9 @@
+# musl links statically by default, and a static musl binary cannot dlopen.
+# The musl builds load the system's ONNX Runtime (`apk add onnxruntime`), so
+# they link musl dynamically. zig 0.14 (`cargo zigbuild`) still links musl
+# statically; link with a linker that targets Alpine's musl libc.so instead.
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=-crt-static"]
+
+[target.aarch64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=-crt-static"]

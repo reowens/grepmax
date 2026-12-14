@@ -197,6 +197,10 @@ fn add(inv: &Invocation) -> Result<i32, String> {
     }
 
     let index = inv.opts.get("index") != Some(&Value::Bool(false));
+    if index && let Some(missing) = super::index_local::onnx_runtime_missing() {
+        error(&missing);
+        return Ok(1);
+    }
     if index && daemon_unavailable() && !super::no_daemon::indexes_in_process() {
         return Ok(hand_off());
     }

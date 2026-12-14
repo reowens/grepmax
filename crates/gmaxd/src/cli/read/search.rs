@@ -466,6 +466,9 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         && std::env::var_os("VITEST").is_none()
         && !std::env::var("NODE_ENV").is_ok_and(|v| v.contains("test"));
     let lancedb_dir = ensure_project_paths(l.project_root).lancedb_dir;
+    if let Some(missing) = crate::cli::admin::index_local::onnx_runtime_missing() {
+        return Step::Failed(Failure::Error(missing));
+    }
     if !embed_local::can_embed(&config) {
         return Step::HandOff;
     }

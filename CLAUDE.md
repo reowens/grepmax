@@ -511,7 +511,11 @@ command, option or help text changes) and prints Node's help and errors.
 - **Searching with no daemon:** `search`, `context` and `skeleton` topics and MCP
   `build_context` and `diff_changes` embed the query in-process through `cli/embed_local.rs`
   (the CPU tier `crate::embed` runs, ONNX Runtime from the installed package's
-  `onnxruntime-node`), printing Node's `[pool]` lines; another tier or missing models hand
+  `onnxruntime-node`; a musl build loads the system's `libonnxruntime.so.1` from `/usr/lib`,
+  Alpine's `onnxruntime` package, and must link musl dynamically to load it
+  (`crates/gmaxd/.cargo/config.toml`; `cargo zigbuild` with zig 0.14 still links it statically)
+  and stops `add`, `index` and `search` with a line naming `apk add onnxruntime` when it is
+  missing), printing Node's `[pool]` lines; another tier or missing models hand
   off. An `embedMode` other than `cpu` asks the MLX sidecar for the dense vector first, as
   Node's worker does (`embed/mlx.rs`, `MLX_EMBED_PORT`, default 8100), and falls back to ONNX
   where Node's does; `check/cli/mlx-stub.mjs` stands in for the sidecar in `read.mjs`'s

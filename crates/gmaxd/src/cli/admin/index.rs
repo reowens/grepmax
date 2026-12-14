@@ -61,6 +61,9 @@ fn or_zero(v: Option<&Value>) -> String {
 fn index(inv: &Invocation) -> Result<i32, String> {
     let stop = install_signals();
     store_mutation_check()?;
+    if let Some(missing) = super::index_local::onnx_runtime_missing() {
+        return Err(missing);
+    }
     if daemon_unavailable() && !super::no_daemon::indexes_in_process() {
         return Ok(hand_off());
     }

@@ -115,8 +115,12 @@ impl Progress {
 /// `onnxRuntimeLibrary()`: `onnxruntime-node` as `require.resolve` finds it
 /// from Node's CLI entry (`GMAX_NODE_ENTRY`, else the installed
 /// `dist/bin.js`), then its bundled library for this platform. Only the
-/// entry's folder is read, so the entry file itself need not exist.
+/// entry's folder is read, so the entry file itself need not exist. A musl
+/// build loads the system's library instead ([`system_onnx_runtime`]).
 pub fn onnx_runtime_library() -> String {
+    if cfg!(target_env = "musl") {
+        return system_onnx_runtime(|p| p.is_file());
+    }
     let entry = crate::cli::node_entry();
     let start = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
     let pkg = start
@@ -143,6 +147,37 @@ fn onnx_runtime_file<'a>(os: &'a str, arch: &'a str) -> (&'a str, &'a str, &'sta
         "macos" => ("darwin", arch, "libonnxruntime.1.dylib"),
         other => (other, arch, "libonnxruntime.so.1"),
     }
+}
+
+/// The system library folders a musl build looks in for ONNX Runtime.
+const SYSTEM_LIBRARY_DIRS: [&str; 3] = ["/usr/lib", "/usr/local/lib", "/lib"];
+
+/// onnxruntime-node ships no musl library, so a musl build loads Alpine's
+/// `onnxruntime` package: `libonnxruntime.so.1` in the first system library
+/// folder that has it, else where that package puts it.
+fn system_onnx_runtime(exists: impl Fn(&Path) -> bool) -> String {
+    let file = "libonnxruntime.so.1";
+    SYSTEM_LIBRARY_DIRS
+        .iter()
+        .map(|d| Path::new(d).join(file))
+        .find(|p| exists(p))
+        .unwrap_or_else(|| Path::new(SYSTEM_LIBRARY_DIRS[0]).join(file))
+        .display()
+        .to_string()
+}
+
+/// On a musl build with no system ONNX Runtime, the line saying how to
+/// install it; elsewhere a missing library hands off to Node as before.
+pub fn onnx_runtime_missing() -> Option<String> {
+    if !cfg!(target_env = "musl") {
+        return None;
+    }
+    let lib = onnx_runtime_library();
+    (!Path::new(&lib).is_file()).then(|| missing_line(&lib))
+}
+
+fn missing_line(lib: &str) -> String {
+    format!("ONNX Runtime is missing at {lib}. Install it with: apk add onnxruntime")
 }
 
 /// The pool's worker as Node runs it: with an embed mode other than `cpu`
@@ -316,12 +351,23 @@ pub fn stamp(root: &str, name: &str, synced: &LocalSync, chunker_version: f64) -
 
 #[cfg(test)]
 mod tests {
-    use super::onnx_runtime_file;
+    use super::{missing_line, onnx_runtime_file, system_onnx_runtime};
+    use std::path::Path;
 
     #[test]
     fn onnx_runtime_names_each_platforms_library() {
         assert_eq!(onnx_runtime_file("linux", "x86_64"), ("linux", "x64", "libonnxruntime.so.1"));
         assert_eq!(onnx_runtime_file("windows", "x86_64"), ("win32", "x64", "onnxruntime.dll"));
         assert_eq!(onnx_runtime_file("macos", "aarch64"), ("darwin", "arm64", "libonnxruntime.1.dylib"));
+    }
+
+    #[test]
+    fn musl_loads_the_first_system_onnx_runtime_and_names_apk_when_none() {
+        assert_eq!(system_onnx_runtime(|p| p == Path::new("/usr/lib/libonnxruntime.so.1")), "/usr/lib/libonnxruntime.so.1");
+        assert_eq!(system_onnx_runtime(|p| p.starts_with("/usr/local")), "/usr/local/lib/libonnxruntime.so.1");
+        assert_eq!(system_onnx_runtime(|p| p.starts_with("/lib")), "/lib/libonnxruntime.so.1");
+        let missing = system_onnx_runtime(|_| false);
+        assert_eq!(missing, "/usr/lib/libonnxruntime.so.1");
+        assert_eq!(missing_line(&missing), "ONNX Runtime is missing at /usr/lib/libonnxruntime.so.1. Install it with: apk add onnxruntime");
     }
 }

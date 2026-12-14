@@ -151,7 +151,7 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
 fn exec_self() -> Result<std::convert::Infallible, String> {
     let ort_lib = onnx_runtime_library();
     if !Path::new(&ort_lib).exists() {
-        return Err(format!("ONNX Runtime is missing at {ort_lib}"));
+        return Err(super::index_local::onnx_runtime_missing().unwrap_or_else(|| format!("ONNX Runtime is missing at {ort_lib}")));
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this gmax binary: {e}"))?;
     let mut cmd = crate::sys::process::gmaxd(&exe);
