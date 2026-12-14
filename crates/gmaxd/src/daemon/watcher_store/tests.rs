@@ -63,6 +63,25 @@ fn a_standalone_entry_gives_its_leading_fields() {
     assert_eq!(info.pid(), Some(77.0));
     assert_eq!(info.status(), Some("watching"));
     assert_eq!(info.fields.len(), 5);
+    let nested = info.nested.expect("the nested reader reads it whole");
+    assert_eq!(nested["indexState"], serde_json::json!({"indexing": false, "pendingFiles": 0, "queue": {"live": 1}}));
+    assert_eq!(nested["indexStateAt"].as_f64(), Some(T));
+}
+
+/// `heartbeat`'s entry with a recovery and a queue, as Node wrote it
+/// (startTime 1796887186784 - 125000 in a scratch home): 5 records, each
+/// defined inline.
+#[test]
+fn the_nested_reader_reads_a_recovery() {
+    let stored = unhex("d4724097a3706964ab70726f6a656374526f6f74a9737461727454696d65a6737461747573ad6c617374486561727462656174aa696e6465785374617465ac696e64657853746174654174ce00344134a72f722f70726f6acb427a2768b21da000a87761746368696e67cb427a2768d0b55000d4724195a8696e646578696e67ac70656e64696e6746696c6573ab776174636865724d6f6465a57175657565af776174636865725265636f76657279c200a66e6174697665d4724295a46c697665a763617463687570a7636c65616e7570ab61637469766546696c6573b36f6c646573744c697665456469744167654d7301020001cd05dcd4724397a8676170436f756e74af636f7665726564476170436f756e74b36f75747374616e64696e67476170436f756e74b27465726d696e616c4572726f72436f756e74b47265636f6e63696c696174696f6e4e6565646564a86c6173745363616eaa6578636c7573696f6e7302010100c3d4724492a26964a76f7574636f6d65a27331a8636f6d706c657465d4724594a86174746163686564ac6c69746572616c436f756e74ab66696c746572436f756e74ab66696e6765727072696e74c20304a26162cb427a2768d0b55000");
+    let v = decode::nested(&stored).unwrap();
+    assert_eq!(v["projectRoot"], "/r/proj");
+    let state = &v["indexState"];
+    assert_eq!(state["queue"]["oldestLiveEditAgeMs"], 1500);
+    assert_eq!(state["watcherRecovery"]["lastScan"], serde_json::json!({"id": "s1", "outcome": "complete"}));
+    assert_eq!(state["watcherRecovery"]["exclusions"]["fingerprint"], "ab");
+    assert_eq!(state["watcherRecovery"]["reconciliationNeeded"], true);
+    assert!(decode::nested(&stored[..stored.len() - 1]).is_none());
 }
 
 fn get(store: &WatcherStore, key: &str) -> Option<WatcherInfo> {

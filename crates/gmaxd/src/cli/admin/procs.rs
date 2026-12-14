@@ -70,3 +70,17 @@ pub fn unregister_watcher(pid: f64) {
         store.unregister_root(&info.key);
     }
 }
+
+/// `getWatcherForProject(root) ?? getWatcherCoveringPath(root)`: the live
+/// entry for `root` (a stale one is removed), else a live entry whose root
+/// holds it, as its root and pid.
+pub fn watcher_covering_path(root: &str) -> Option<(String, f64)> {
+    if let Some(w) = watcher_for_project(root) {
+        return Some((root.to_string(), w.pid));
+    }
+    let resolved = if root.ends_with('/') { root.to_string() } else { format!("{root}/") };
+    let all = store()?.list(true).ok()?;
+    all.into_iter()
+        .find(|w| resolved.starts_with(&if w.key.ends_with('/') { w.key.clone() } else { format!("{}/", w.key) }) && w.alive())
+        .map(|w| (w.key.clone(), w.pid().unwrap_or(0.0)))
+}

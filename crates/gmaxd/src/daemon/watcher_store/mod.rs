@@ -69,6 +69,9 @@ pub struct WatcherInfo {
     pub fields: Vec<(String, JsValue)>,
     /// The whole value decoded; otherwise `fields` are its leading scalars.
     pub complete: bool,
+    /// An entry that is not `complete` read whole, nested `indexState`
+    /// included, when it reads.
+    pub nested: Option<Value>,
 }
 
 impl WatcherInfo {

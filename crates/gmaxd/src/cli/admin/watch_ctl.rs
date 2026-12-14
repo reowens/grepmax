@@ -1,7 +1,7 @@
 //! `gmax watch status`, `watch stop` and `watch restart`
-//! (`src/commands/watch.ts`). `status` hands off when a per-project
-//! watcher's entry holds more than its leading fields (its `indexState`),
-//! which the watcher store here does not decode. `watch pin` and `unpin`
+//! (`src/commands/watch.ts`). `status` reads a per-project watcher's nested
+//! `indexState` whole (`watcher_store::decode::nested`) and hands off only
+//! on an entry that does not read. `watch pin` and `unpin`
 //! take and drop the daemon's pin lease on a registered project.
 
 use super::daemon_restart::{RestartResult, format_restart_result, restart_daemon, spawn_daemon_process, systemd_service_unit};
@@ -165,9 +165,9 @@ fn status() -> i32 {
     let resp = ipc::send(&json!({"cmd": "status"}), None);
     let daemon_pid = if ok(&resp) { resp.get("pid").and_then(Value::as_f64) } else { None };
     let watchers: Vec<_> = list_watchers().into_iter().filter(|w| !ok(&resp) || w.pid() != daemon_pid).collect();
-    // A per-project watcher's `indexState` is not decoded here, and Node
-    // prints its recovery from it.
-    if watchers.iter().any(|w| !w.complete) {
+    // A per-project watcher's entry the nested reader cannot read whole
+    // holds an `indexState` whose recovery Node prints.
+    if watchers.iter().any(|w| !w.complete && w.nested.is_none()) {
         return hand_off();
     }
     let mut lines = if ok(&resp) { daemon_lines(&resp) } else { vec![] };
@@ -185,6 +185,15 @@ fn status() -> i32 {
             };
             let age = ((now_ms() - num("startTime")) / 60000.0).floor();
             lines.push(format!("  - PID: {} | Root: {root} | Running: {}m", js_number(num("pid")), js_number(age)));
+            let state = w.nested.as_ref().and_then(|v| v.get("indexState"));
+            if let Some(recovery) = format_watcher_recovery(state.and_then(|s| s.get("watcherRecovery"))) {
+                let at = w.nested.as_ref().and_then(|v| v.get("indexStateAt")).filter(|v| truthy(Some(v)));
+                lines.push(format!("    health sample: {}", at.map_or_else(|| "unknown".into(), iso_of)));
+                lines.push(format!("    recovery: {recovery}"));
+                if let Some(queue) = state.and_then(|s| s.get("queue")).filter(|q| truthy(Some(q))) {
+                    lines.push(format!("    queue: {}", format_watch_queue(queue)));
+                }
+            }
         }
     }
     if !ok(&resp) && watchers.is_empty() {

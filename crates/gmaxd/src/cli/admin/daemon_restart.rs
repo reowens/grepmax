@@ -79,7 +79,7 @@ fn unit_of(pid: &str, environ: &str, cgroup: &str) -> Option<ServiceUnit> {
 
 /// `openRotatedLog(logPath)`: the parent made, the log moved to `.prev` past
 /// 5 MB, then opened for appending.
-fn open_rotated_log(file: &std::path::Path) -> std::io::Result<std::fs::File> {
+pub(super) fn open_rotated_log(file: &std::path::Path) -> std::io::Result<std::fs::File> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

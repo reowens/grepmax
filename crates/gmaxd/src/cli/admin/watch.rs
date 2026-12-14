@@ -3,9 +3,9 @@
 //! names, as `execRustDaemonIfSwitched` (`lib/utils/rust-daemon.ts`) does,
 //! or with no key this binary itself. `--daemon -b` checks the running
 //! daemon's version and restarts it on a mismatch, or starts one through
-//! `spawnDaemonProcess`. A read-only foreground daemon with no key and the
-//! per-project watcher (no `--daemon`) run in Node; the subcommands are
-//! `watch_ctl.rs`.
+//! `spawnDaemonProcess`. A read-only foreground daemon with no key runs in
+//! Node; the per-project watcher (no `--daemon`) is `watch_project.rs`, the
+//! subcommands `watch_ctl.rs`.
 
 use super::daemon_restart::{format_restart_result, is_draining, may_exist, restart_daemon, spawn_daemon_process, systemd_service_unit};
 use super::index_local::{hand_off, onnx_runtime_library};
@@ -51,7 +51,7 @@ pub fn run(inv: &Invocation) -> i32 {
         return 2;
     }
     if !daemon {
-        return hand_off();
+        return super::watch_project::run(inv);
     }
     if opt(inv, "path").is_some_and(|p| !p.is_empty()) {
         error("Error: --daemon watches all projects globally; --path is not allowed with --daemon");

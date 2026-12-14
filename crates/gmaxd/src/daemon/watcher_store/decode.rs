@@ -36,7 +36,8 @@ pub fn entry(key: &[u8], stored: &[u8]) -> Option<WatcherInfo> {
         (None, Key::Str(key)) => key,
         (None, _) => return None,
     };
-    Some(WatcherInfo { key, fields, complete })
+    let nested = if complete { None } else { nested(stored) };
+    Some(WatcherInfo { key, fields, complete, nested })
 }
 
 /// The value decodes whole, so writing it back loses nothing.
@@ -129,4 +130,86 @@ pub(super) fn leading_fields(bytes: &[u8]) -> Option<Vec<(String, JsValue)>> {
         }
     }
     Some(out)
+}
+
+/// A whole value as msgpackr reads it, nested records included (each
+/// `d4 72 <id>` defines the next record inline, as a `pack` with no shared
+/// structures writes them); `None` at anything it does not read.
+pub fn nested(stored: &[u8]) -> Option<serde_json::Value> {
+    let bytes = inflate(stored)?;
+    let mut d = Nested { r: Reader { buf: &bytes, pos: 0 }, structures: vec![None; 64] };
+    let v = d.value()?;
+    (d.r.pos == bytes.len()).then_some(v)
+}
+
+struct Nested<'a> {
+    r: Reader<'a>,
+    structures: Vec<Option<Vec<String>>>,
+}
+
+impl Nested<'_> {
+    fn count(&mut self, b: u8, fix: u8, wide: u8) -> Option<usize> {
+        match b {
+            _ if b & 0xf0 == fix => Some((b & 0x0f) as usize),
+            _ if b == wide => self.r.be(2).map(|n| n as usize),
+            _ if b == wide + 1 => self.r.be(4).map(|n| n as usize),
+            _ => None,
+        }
+    }
+
+    fn record(&mut self, slot: usize) -> Option<serde_json::Value> {
+        let names = self.structures[slot].clone()?;
+        let mut out = serde_json::Map::new();
+        for name in names {
+            let v = self.value()?;
+            out.insert(name, v);
+        }
+        Some(serde_json::Value::Object(out))
+    }
+
+    fn value(&mut self) -> Option<serde_json::Value> {
+        use serde_json::Value;
+        let b = *self.r.buf.get(self.r.pos)?;
+        match b {
+            0x40..=0x7f if self.structures[(b & 0x3f) as usize].is_some() => {
+                self.r.pos += 1;
+                self.record((b & 0x3f) as usize)
+            }
+            0xd4 if self.r.buf.get(self.r.pos + 1) == Some(&0x72) => {
+                let id = self.r.take(3)?[2];
+                if !(0x40..=0x7f).contains(&id) {
+                    return None;
+                }
+                let head = self.r.take(1)?[0];
+                let n = self.count(head, 0x90, 0xdc)?;
+                let names = (0..n).map(|_| self.r.string()).collect::<Option<Vec<_>>>()?;
+                self.structures[(id & 0x3f) as usize] = Some(names);
+                self.record((id & 0x3f) as usize)
+            }
+            0x80..=0x8f | 0xde | 0xdf => {
+                self.r.pos += 1;
+                let n = self.count(b, 0x80, 0xde)?;
+                let mut out = serde_json::Map::new();
+                for _ in 0..n {
+                    let Value::String(k) = self.value()? else { return None };
+                    let v = self.value()?;
+                    out.insert(k, v);
+                }
+                Some(Value::Object(out))
+            }
+            0x90..=0x9f | 0xdc | 0xdd => {
+                self.r.pos += 1;
+                let n = self.count(b, 0x90, 0xdc)?;
+                (0..n).map(|_| self.value()).collect::<Option<Vec<_>>>().map(Value::Array)
+            }
+            _ => Some(match self.r.scalar()? {
+                // `undefined` has no JSON form; a field holding it reads as absent.
+                JsValue::Undefined | JsValue::Null => Value::Null,
+                JsValue::Bool(v) => Value::Bool(v),
+                JsValue::Number(n) if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 => Value::from(n as i64),
+                JsValue::Number(n) => serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number),
+                JsValue::Str(s) => Value::String(s),
+            }),
+        }
+    }
 }

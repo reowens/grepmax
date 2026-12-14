@@ -521,6 +521,16 @@ setTimeout(() => process.exit(0), 9000);`;
     registered(ctx, [{ root, name: "repo", vectorDim: 384, modelTier: "small", embedMode: "cpu", status: "indexed", chunkCount: 3, lastIndexed: "2026-12-01T10:00:00.000Z" }]);
   };
   const both = (...fns) => () => fns.forEach((f) => f());
+  // A per-project watcher's entry at `root`, written by Node's watcher store
+  // under this harness's pid, with `heartbeat`'s nested `indexState` when
+  // `state` is given (after a pause: lmdb-js commits the first put later).
+  const projectWatcher = (root, state) => () => {
+    const store = path.join(GMAX, "dist", "lib", "utils", "watcher-store.js");
+    const script = `const ws = require(${JSON.stringify(store)});
+ws.registerWatcher({ pid: ${process.pid}, projectRoot: ${JSON.stringify(root.replaceAll("<W>", ctx.W))}, startTime: Date.now() - 125000, status: "watching" });
+${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)}), 300);` : ""}`;
+    spawnSync(process.execPath, ["-e", script], { env: { ...process.env, GMAX_HOME: ctx.data }, stdio: "ignore" });
+  };
   const recovery = { gapCount: 2, coveredGapCount: 1, outstandingGapCount: 1, terminalErrorCount: 0, reconciliationNeeded: true, lastScan: { id: "s1", outcome: "complete" }, exclusions: { attached: false, literalCount: 3, filterCount: 4, fingerprint: "ab" } };
   const richStatus = {
     ok: true, pid: 4242, mlx: { state: "running", model: "m", pid: 9, error: "e" },
@@ -574,6 +584,17 @@ setTimeout(() => process.exit(0), 9000);`;
     // gmaxd has no read-only start, so Node's read-only daemon still runs.
     { name: "watch daemon bg, read-only no key", argv: ["watch", "--daemon", "-b", "--read-only"], handoffs: ["watch --daemon --read-only"], daemonFiles: true },
     { name: "watch status, no daemon", argv: ["watch", "status"] },
+    { name: "watch status, per-project watcher", argv: ["watch", "status"], setup: projectWatcher("<W>/repo") },
+    { name: "watch status, per-project watcher recovery", argv: ["watch", "status"],
+      setup: projectWatcher("<W>/repo", { indexing: false, pendingFiles: 0, watcherMode: "native", queue: { live: 1, catchup: 2, cleanup: 0, activeFiles: 1, oldestLiveEditAgeMs: 1500 }, watcherRecovery: recovery }) },
+    { name: "watch status, per-project watcher no recovery", argv: ["watch", "status"], setup: projectWatcher("<W>/repo", { indexing: true, pendingFiles: 3 }) },
+    { name: "watch project, not registered", argv: ["watch"], cwd: "repo", setup: () => gitRepo(ctx) },
+    { name: "watch project path, not registered", argv: ["watch", "-p", "<W>/repo", "--no-idle-timeout"], setup: () => gitRepo(ctx) },
+    { name: "watch project, running", argv: ["watch"], cwd: "repo/src", setup: both(repoRegistered, projectWatcher("<W>/repo")) },
+    { name: "watch project, covered", argv: ["watch", "--path", "<W>/repo/src"], setup: both(repoRegistered, projectWatcher("<W>/repo")) },
+    { name: "watch project, running elsewhere", argv: ["watch"], cwd: "repo", setup: both(() => gitRepo(ctx), projectWatcher("<W>/other")) },
+    // The child's log is written after the command returns.
+    { name: "watch project bg, not registered", argv: ["watch", "-b"], cwd: "repo", setup: () => gitRepo(ctx), noFiles: true },
     { name: "watch status, daemon up", argv: ["watch", "status"], daemon: true },
     { name: "watch status, scripted projects", argv: ["watch", "status"], setup: statusDaemon(richStatus) },
     { name: "watch status, scripted empty", argv: ["watch", "status"], setup: statusDaemon({ ok: true, pid: 7, projects: [] }) },

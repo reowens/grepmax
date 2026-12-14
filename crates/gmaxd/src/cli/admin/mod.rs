@@ -37,6 +37,7 @@ mod setup_clack;
 mod summarize;
 mod watch;
 mod watch_ctl;
+mod watch_project;
 mod torn_store;
 
 use super::parse::Invocation;
