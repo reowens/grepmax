@@ -1,10 +1,10 @@
 """Validate published files and retain the exact installed dependency tree; no runtime probes."""
 from pathlib import Path
 import hashlib,json,shutil,subprocess,tarfile
-STATE=Path('~/.local/state/gmax-handover/20261029T010000Z-0.26.105')
-RELEASE=Path('~/.local/state/gmax-delivery/20261029-0.26.105')
+STATE=Path('~/.local/state/gmax-handover/20261029T010000Z-0.26.105').expanduser()
+RELEASE=Path('~/.local/state/gmax-delivery/20261029-0.26.105').expanduser()
 STAGE=STATE/'stage/lib/node_modules/grepmax'
-INSTALL=Path('~/.local/lib/node_modules/grepmax')
+INSTALL=Path('~/.local/lib/node_modules/grepmax').expanduser()
 subprocess.run(['bash','scripts/postrelease.sh','--install'],check=True)
 receipt=json.loads((RELEASE/'release-SOURCE-ARTIFACT.json').read_text())
 archive=RELEASE/receipt['archive']

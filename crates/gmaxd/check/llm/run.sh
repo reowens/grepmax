@@ -64,7 +64,7 @@ TS
 git -C "$R" commit -qam "add takes a third term; scale by 0 is empty"
 
 env TMPDIR=$W/tmp $CAP "$BIN" index --root "$R" --store "$GMAX_HOME/lancedb" --meta "$GMAX_HOME/cache/meta.lmdb" \
-  --models ~/.gmax/models --ort-lib "$ORT" > "$E/index.json" 2> "$E/index.log"
+  --models "$HOME/.gmax/models" --ort-lib "$ORT" > "$E/index.json" 2> "$E/index.log"
 echo "index exit=$? $(cat "$E/index.json")"
 REPORT=$GMAX_HOME/cache/review-$(printf %s "$R" | sha256sum | cut -c1-16).json
 
@@ -79,7 +79,7 @@ node "$C/stub-server.mjs" $PORT stub-model "$E/rust-requests.jsonl" > "$E/rust-s
 STUB=$!; sleep 1
 SOCK=/run/user/$(id -u)/gmaxd-r63d-$$.sock
 env TMPDIR=$W/tmp $CAP "$BIN" serve --store "$GMAX_HOME/lancedb" --socket "$SOCK" \
-  --models ~/.gmax/models --ort-lib "$ORT" > "$E/serve.log" 2>&1 &
+  --models "$HOME/.gmax/models" --ort-lib "$ORT" > "$E/serve.log" 2>&1 &
 SERVE=$!
 for i in $(seq 1 60); do [ -S "$SOCK" ] && break; sleep 0.5; done
 ask() { python3 -c "

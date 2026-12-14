@@ -2,7 +2,7 @@ import hashlib, json, os, signal, subprocess, time
 from pathlib import Path
 
 REPO=Path('<repo>/.claude/worktrees/gmax-cpu-quota-release-026105')
-STATE=Path('~/.local/state/gmax-delivery/20261029-0.26.105')
+STATE=Path('~/.local/state/gmax-delivery/20261029-0.26.105').expanduser()
 GIB=1024**3
 
 def memory():

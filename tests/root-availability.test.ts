@@ -37,11 +37,11 @@ describe("project root availability", () => {
   });
 
   it("reports a directory that exists as present", () => {
-    onlyTheseExist(["~/dev/proj"]);
+    onlyTheseExist(["/Users/someone/dev/proj"]);
 
-    expect(classifyRoot("~/dev/proj")).toBe("present");
-    expect(isRootUnavailable("~/dev/proj")).toBe(false);
-    expect(describeRoot("~/dev/proj")).toBe("available");
+    expect(classifyRoot("/Users/someone/dev/proj")).toBe("present");
+    expect(isRootUnavailable("/Users/someone/dev/proj")).toBe(false);
+    expect(describeRoot("/Users/someone/dev/proj")).toBe("available");
   });
 
   it("treats an unmounted macOS volume as unavailable, not missing", () => {
@@ -69,26 +69,26 @@ describe("project root availability", () => {
   });
 
   it("treats an absent path on ordinary internal storage as missing", () => {
-    onlyTheseExist(["~/dev"]);
+    onlyTheseExist(["/Users/someone/dev"]);
 
-    expect(classifyRoot("~/dev/deleted-project")).toBe("missing");
+    expect(classifyRoot("/Users/someone/dev/deleted-project")).toBe("missing");
   });
 
   it("does not let /media shadow the longer /run/media container", () => {
     // /run/media/<user> exists (the user is logged in) but the volume is gone.
-    onlyTheseExist(["/run", "/run/media", "/run/media/reoiv"]);
+    onlyTheseExist(["/run", "/run/media", "/run/media/someone"]);
 
-    expect(classifyRoot("/run/media/reoiv/Backup/proj")).toBe("unavailable");
+    expect(classifyRoot("/run/media/someone/Backup/proj")).toBe("unavailable");
   });
 
   it("classifies a mounted /run/media volume with a deleted project as missing", () => {
     onlyTheseExist([
       "/run/media",
-      "/run/media/reoiv",
-      "/run/media/reoiv/Backup",
+      "/run/media/someone",
+      "/run/media/someone/Backup",
     ]);
 
-    expect(classifyRoot("/run/media/reoiv/Backup/proj")).toBe("missing");
+    expect(classifyRoot("/run/media/someone/Backup/proj")).toBe("missing");
   });
 
   it("handles other mount containers", () => {

@@ -1,7 +1,7 @@
 import hashlib,json,os,shutil,signal,subprocess,tempfile,time
 from pathlib import Path
 repo=Path('<repo>')
-state=Path('~/.local/state/gmax-cpu-quota-tests/20261029T002307Z')
+state=Path('~/.local/state/gmax-cpu-quota-tests/20261029T002307Z').expanduser()
 node=shutil.which('node');assert node
 commands=[('focused-tests',[node,'--max-old-space-size=768','node_modules/vitest/vitest.mjs','run','--config',str(state/'focused-vitest.config.mjs'),'--reporter=json','--outputFile='+str(state/'focused-tests-results.json')])]
 def memory():

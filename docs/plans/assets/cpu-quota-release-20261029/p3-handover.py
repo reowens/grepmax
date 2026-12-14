@@ -9,11 +9,11 @@ import socket
 import subprocess
 import time
 
-STATE = Path('~/.local/state/gmax-handover/20261029T010000Z-0.26.105')
-HOME_DIR = Path('~/.gmax')
-INSTALL = Path('~/.local/lib/node_modules/grepmax')
+STATE = Path('~/.local/state/gmax-handover/20261029T010000Z-0.26.105').expanduser()
+HOME_DIR = Path('~/.gmax').expanduser()
+INSTALL = Path('~/.local/lib/node_modules/grepmax').expanduser()
 UNIT = 'gmax.service'
-UNIT_FILE = Path('~/.config/systemd/user') / UNIT
+UNIT_FILE = Path('~/.config/systemd/user').expanduser() / UNIT
 MARKER = HOME_DIR / 'autostart-disabled'
 NODE = '/usr/local/bin/node'
 GIB = 1024**3

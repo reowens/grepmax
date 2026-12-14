@@ -1,8 +1,8 @@
 """One approved, bounded live-service search profile. No model/store writes."""
 import hashlib,json,math,os,socket,subprocess,sys,time
 from pathlib import Path
-STATE=Path('~/.local/state/gmax-profile/20261029T010000Z-0.26.105-production-search')
-HOME_DIR=Path('~/.gmax');PROJECT='<other-project>'
+STATE=Path('~/.local/state/gmax-profile/20261029T010000Z-0.26.105-production-search').expanduser()
+HOME_DIR=Path('~/.gmax').expanduser();PROJECT='<other-project>'
 CGROUP=Path('/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/gmax.service')
 HZ=os.sysconf('SC_CLK_TCK');ROUNDS=4
 QUERIES=[('cache','Where are cached values invalidated when a file changes?'),('worker','How does the worker pool dispatch queued tasks?'),('lease','How is an exclusive lease acquired and released?'),('timeout','Where are request deadlines enforced and aborted?'),('fts','Where are full text search indexes created and queried?'),('socket','How are local socket permissions checked at startup?')]

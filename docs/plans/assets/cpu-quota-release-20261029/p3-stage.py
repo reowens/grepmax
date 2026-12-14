@@ -7,8 +7,8 @@ import subprocess
 import time
 
 REPO = Path('<repo>/.claude/worktrees/gmax-cpu-quota-release-026105')
-SHARED = Path('~/.gmax')
-STATE = Path('~/.local/state/gmax-handover/20261029T010000Z-0.26.105')
+SHARED = Path('~/.gmax').expanduser()
+STATE = Path('~/.local/state/gmax-handover/20261029T010000Z-0.26.105').expanduser()
 GIB = 1024**3
 
 
