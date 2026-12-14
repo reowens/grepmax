@@ -219,3 +219,86 @@ async fn summarize_takes_the_project_lock_and_a_shared_operation() {
     assert!(!ops::any_active(&["summarize-project"]));
     assert_eq!(super::summarize_done(root, || false).await, json!({"ok": false, "error": "daemon resources not ready"}));
 }
+
+#[test]
+fn url_unset_leaves_the_local_settings() {
+    let c = from_env(&env(&[])).unwrap();
+    assert_eq!(c.remote, None);
+    assert_eq!((c.address().as_str(), c.base_path()), ("127.0.0.1:8079", "/v1"));
+}
+
+#[test]
+fn url_sends_the_model_as_given_to_its_base() {
+    let c = from_env(&env(&[("GMAX_LLM_URL", "http://studio.example.ts.net:11434/v1/"), ("GMAX_LLM_MODEL", "gemma4:26b")])).unwrap();
+    assert_eq!(c.model_name(), "gemma4:26b");
+    assert_eq!((c.address().as_str(), c.base_path()), ("studio.example.ts.net:11434", "/v1"));
+    assert_eq!(c.remote.unwrap().base, "http://studio.example.ts.net:11434/v1");
+    let err = from_env(&env(&[("GMAX_LLM_URL", "http://10.0.0.5:11434/v1")])).unwrap_err().to_string();
+    assert_eq!(err, "GMAX_LLM_URL needs GMAX_LLM_MODEL, the model name the server lists");
+    let err = from_env(&env(&[("GMAX_LLM_URL", "http://8.8.8.8/v1"), ("GMAX_LLM_MODEL", "m")])).unwrap_err().to_string();
+    assert!(err.starts_with("GMAX_LLM_URL must point at a private network"), "{err}");
+}
+
+/// A loopback stand-in for the remote server: answers `/v1/models` with
+/// `status`, 404 elsewhere.
+async fn models_server(status: u16) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            let code = if head.starts_with("GET /v1/models ") { status } else { 404 };
+            let body = r#"{"object":"list","data":[{"id":"other"},{"id":"gemma4:26b"}]}"#;
+            let reply = format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = s.write_all(reply.as_bytes()).await;
+        }
+    });
+    (addr, task)
+}
+
+fn remote_server(home: &std::path::Path, addr: std::net::SocketAddr) -> LlmServer {
+    let url = format!("http://{addr}/v1");
+    let config = from_env(&env(&[("GMAX_LLM_URL", &url), ("GMAX_LLM_MODEL", "gemma4:26b"), ("GMAX_LLM_BINARY", "/no/llama-server")])).unwrap();
+    std::fs::write(home.join("config.json"), r#"{"llmEnabled": true}"#).unwrap();
+    LlmServer::with_config(config, home.to_path_buf())
+}
+
+#[tokio::test]
+async fn url_checks_the_remote_server_instead_of_starting_one() {
+    let home = scratch("remote-up");
+    let (addr, task) = models_server(200).await;
+    let llm = remote_server(&home, addr);
+    // The local path would refuse here: its binary does not exist.
+    llm.start().await.unwrap();
+    llm.ensure().await.unwrap();
+    assert!(!home.join("llm-server.pid").exists());
+    assert_eq!(
+        Value::Object(llm.remote_status().await),
+        json!({"running": true, "remote": true, "host": addr.to_string(), "model": "gemma4:26b"})
+    );
+    // A pid file from an earlier local server is left alone.
+    std::fs::write(home.join("llm-server.pid"), "999999999").unwrap();
+    llm.stop().await;
+    assert!(home.join("llm-server.pid").exists());
+    task.abort();
+}
+
+#[tokio::test]
+async fn url_refuses_to_start_when_the_remote_server_does_not_answer() {
+    let home = scratch("remote-down");
+    let (addr, task) = models_server(503).await;
+    let llm = remote_server(&home, addr);
+    let err = llm.start().await.unwrap_err().to_string();
+    assert_eq!(err, format!("the LLM server at {addr} (GMAX_LLM_URL) is not answering"));
+    assert!(!js_truthy(&Value::Object(llm.remote_status().await)["running"]));
+    std::fs::write(home.join("config.json"), "{}").unwrap();
+    assert_eq!(llm.start().await.unwrap_err().to_string(), "LLM is disabled. Run `gmax llm on` to enable.");
+    task.abort();
+}
+
+fn js_truthy(v: &Value) -> bool {
+    super::js::truthy(Some(v))
+}

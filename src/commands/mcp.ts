@@ -3358,7 +3358,16 @@ export const mcp = new Command("mcp")
       );
       try {
         checkMcpCancellation();
-        if ((await sendMcpCommand({ cmd: "ping" }, { timeoutMs: 2_000 })).ok) {
+        const { checkRemoteLlm } = await import("../lib/llm/remote");
+        const remote = await checkRemoteLlm();
+        if (remote && !remote.ok) {
+          return err(`LLM server not available: ${remote.error}.`);
+        }
+        if (remote) {
+          // GMAX_LLM_URL: checked here; the daemon starts nothing.
+        } else if (
+          (await sendMcpCommand({ cmd: "ping" }, { timeoutMs: 2_000 })).ok
+        ) {
           const llmResp = await sendMcpCommand(
             { cmd: "llm-start" },
             { timeoutMs: 90_000 },
@@ -3394,7 +3403,16 @@ export const mcp = new Command("mcp")
       const commitRef = String(args.commit || "HEAD");
       try {
         checkMcpCancellation();
-        if ((await sendMcpCommand({ cmd: "ping" }, { timeoutMs: 2_000 })).ok) {
+        const { checkRemoteLlm } = await import("../lib/llm/remote");
+        const remote = await checkRemoteLlm();
+        if (remote && !remote.ok) {
+          return err(`LLM server not available: ${remote.error}.`);
+        }
+        if (remote) {
+          // GMAX_LLM_URL: checked here; the daemon starts nothing.
+        } else if (
+          (await sendMcpCommand({ cmd: "ping" }, { timeoutMs: 2_000 })).ok
+        ) {
           const llmResp = await sendMcpCommand(
             { cmd: "llm-start" },
             { timeoutMs: 90_000 },

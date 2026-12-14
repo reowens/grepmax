@@ -87,10 +87,15 @@ pub fn investigate(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> Re
 /// embed a `search` as Node's worker pool would.
 fn run(exec: &Exec, question: &str, root: &str, max_rounds: f64) -> Result<Option<String>> {
     let config = get_llm_config()?;
-    let healthy = runtime()?.block_on(exec::cancellable(exec, api(&config, "GET", "/v1/models", None)));
+    let rt = runtime()?;
+    match rt.block_on(exec::cancellable(exec, config.check_remote())) {
+        Err(f) => bail!("{}", f.message()),
+        Ok(checked) => checked?,
+    }
+    let healthy = rt.block_on(exec::cancellable(exec, api(&config, "GET", "/models", None)));
     match healthy {
         Err(f) => bail!("{}", f.message()),
-        Ok(Err(_)) => bail!("Cannot connect to LLM server. Run `gmax llm on && gmax llm start`."),
+        Ok(Err(_)) => bail!(cannot_connect(&config)),
         Ok(Ok(_)) => {}
     }
     let lancedb = ensure_project_paths(root).lancedb_dir;
@@ -102,13 +107,20 @@ fn run(exec: &Exec, question: &str, root: &str, max_rounds: f64) -> Result<Optio
     if !embed_local::can_embed(&crate::generation::config::read_global_config(&global_root())) {
         return Ok(None);
     }
-    let rt = runtime()?;
     let mut tools = FirstLookup { lancedb: &lancedb, root, opened: None };
     let answered = rt.block_on(exec::cancellable(exec, rounds(&config, question, max_rounds, false, &mut tools)));
     tools.close();
     match answered {
         Ok(investigated) => investigated.map(|i| Some(i.answer)),
         Err(f) => bail!("{}", f.message()),
+    }
+}
+
+/// The health check's refusal: the remote server named, else the local one.
+pub(crate) fn cannot_connect(config: &LlmConfig) -> String {
+    match &config.remote {
+        Some(r) => format!("Cannot connect to the LLM server at {} (GMAX_LLM_URL).", r.host),
+        None => "Cannot connect to LLM server. Run `gmax llm on && gmax llm start`.".into(),
     }
 }
 
@@ -137,7 +149,7 @@ pub(crate) async fn complete(config: &LlmConfig, messages: &[Value], tools: bool
         body.insert("tool_choice".into(), json!("auto"));
     }
     body.insert("temperature".into(), json!(0));
-    let response = api(config, "POST", "/v1/chat/completions", Some(&Value::Object(body))).await?;
+    let response = api(config, "POST", "/chat/completions", Some(&Value::Object(body))).await?;
     match response.get("choices").and_then(Value::as_array).and_then(|c| c.first()) {
         Some(choice) => Ok(choice.get("message").cloned().unwrap_or(Value::Null)),
         None => bail!("LLM returned empty response"),

@@ -21,8 +21,14 @@ fn arg_or(args: &Map<String, Value>, key: &str, fallback: &str) -> String {
 }
 
 /// The model tools' opening: the daemon must answer `ping`, then start (or
-/// adopt) the LLM server on `llm-start`. `Some` is the refusal.
+/// adopt) the LLM server on `llm-start`. With `GMAX_LLM_URL` set the remote
+/// server is checked here instead. `Some` is the refusal.
 pub fn llm_unavailable(exec: &Exec) -> Option<Value> {
+    match crate::daemon::commands::llm::remote::check_remote_llm() {
+        Some(Err(e)) => return Some(err(&format!("LLM server not available: {e}."))),
+        Some(Ok(())) => return None,
+        None => {}
+    }
     let running = js::truthy(exec::send_mcp_command(exec, &json!({"cmd": "ping"}), 2_000).get("ok"));
     if !running {
         return Some(err("LLM server not available. Run `gmax llm on && gmax llm start`."));

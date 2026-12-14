@@ -190,7 +190,7 @@ MCP exposes only stdin/stdout to its spawning client; it has no HTTP/SSE/TCP tra
 option. A runtime regression exercises tools with server listeners forbidden. The daemon uses
 only a Unix-domain socket in a 0700 home, with socket mode 0600; startup refuses if privacy cannot
 be applied. HTTP serve and the Python embedding services bind 127.0.0.1. The optional LLM rejects non-loopback GMAX_LLM_HOST values without
-starting a model. Preserve these boundaries:
+starting a model; GMAX_LLM_URL (a chat server gmax never starts) takes plain http on private networks only (`src/lib/llm/remote.ts`, `llm/remote.rs`). Preserve these boundaries:
 never add a public MCP listener or wildcard bind. No MCP port needs a firewall rule.
 
 ### Session-scoped watching (watch leases)

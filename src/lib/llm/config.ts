@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { type LlmRemote, parseLlmUrl } from "./remote";
 
 export interface LlmConfig {
   model: string;
@@ -18,6 +19,8 @@ export interface LlmConfig {
    * GMAX_LLM_REASONING_FORMAT="" to omit the flag, or e.g. "none" to override.
    */
   reasoningFormat?: string;
+  /** GMAX_LLM_URL: a server gmax uses and never starts, stops or adopts. */
+  remote?: LlmRemote;
 }
 
 const DEFAULT_MODEL =
@@ -38,6 +41,13 @@ export function getLlmConfig(): LlmConfig {
       "gmax is local-only: GMAX_LLM_HOST must be a loopback address",
     );
   }
+  const url = process.env.GMAX_LLM_URL;
+  const remote = url ? parseLlmUrl(url) : undefined;
+  if (remote && !process.env.GMAX_LLM_MODEL) {
+    throw new Error(
+      "GMAX_LLM_URL needs GMAX_LLM_MODEL, the model name the server lists",
+    );
+  }
   return {
     model: process.env.GMAX_LLM_MODEL ?? DEFAULT_MODEL,
     binary: process.env.GMAX_LLM_BINARY ?? "llama-server",
@@ -49,5 +59,6 @@ export function getLlmConfig(): LlmConfig {
     idleTimeoutMin: envInt("GMAX_LLM_IDLE_TIMEOUT", 30),
     startupWaitSec: envInt("GMAX_LLM_STARTUP_WAIT", 60),
     reasoningFormat: process.env.GMAX_LLM_REASONING_FORMAT ?? "deepseek",
+    ...(remote ? { remote } : {}),
   };
 }

@@ -3308,6 +3308,9 @@ export class Daemon {
       try {
         await this.llmServer.start();
         this.resetActivity();
+        if (this.llmServer.remoteHost()) {
+          return { ok: true, ...(await this.llmServer.remoteStatus()) };
+        }
         return { ok: true, ...this.llmServer.getStatus() };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -3322,7 +3325,8 @@ export class Daemon {
         return { ok: false, error: "daemon not initialized" };
       try {
         await this.llmServer.stop();
-        return { ok: true };
+        const host = this.llmServer.remoteHost();
+        return host ? { ok: true, remote: true, host } : { ok: true };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return { ok: false, error: msg };
@@ -3330,8 +3334,11 @@ export class Daemon {
     });
   }
 
-  llmStatus(): { ok: boolean; [key: string]: unknown } {
+  async llmStatus(): Promise<{ ok: boolean; [key: string]: unknown }> {
     if (!this.llmServer) return { ok: false, error: "daemon not initialized" };
+    if (this.llmServer.remoteHost()) {
+      return { ok: true, ...(await this.llmServer.remoteStatus()) };
+    }
     return { ok: true, ...this.llmServer.getStatus() };
   }
 

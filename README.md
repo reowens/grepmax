@@ -619,9 +619,12 @@ The hook sends an IPC message to the daemon and returns instantly — it never b
 
 Set `GMAX_LLM_MODEL` to a GGUF file on your machine before starting; the built-in fallback path is machine-specific and may not exist. The server accepts loopback addresses only.
 
+To use a chat server that already runs on another machine you own (Ollama, llama-server, any OpenAI-style `/v1` API), set `GMAX_LLM_URL` to its base and `GMAX_LLM_MODEL` to the model name it lists, for example `GMAX_LLM_URL=http://studio.example.ts.net:11434/v1 GMAX_LLM_MODEL=gemma4:26b`. gmax then never starts, stops or adopts a local `llama-server`: `review` and `investigate` send their requests there, `gmax llm status` reports the server as remote with whether `/models` answers, `gmax llm start` checks it, and `gmax llm stop` has nothing local to stop. Set it where the command runs, and in the daemon's environment for background reviews. The URL must be plain `http://` on a private network: loopback, 10/8, 172.16/12, 192.168/16, the tailnet's 100.64/10 or a `*.ts.net` name, IPv6 ULA (fc00::/7) or link-local (fe80::/10). Any other name is resolved, and every address it resolves to must be private. It takes no API key. Embedding is not affected.
+
 | Variable                | Description                                          | Default                   |
 | ----------------------- | ---------------------------------------------------- | ------------------------- |
-| `GMAX_LLM_MODEL`        | Path to GGUF model file                              | Machine-specific fallback |
+| `GMAX_LLM_URL`          | Base of a chat server on a private network           | Unset (local server)      |
+| `GMAX_LLM_MODEL`        | Path to GGUF model file, or the model name with `GMAX_LLM_URL` | Machine-specific fallback |
 | `GMAX_LLM_HOST`         | Loopback address (`localhost` maps to IPv4 loopback) | `127.0.0.1`               |
 | `GMAX_LLM_BINARY`       | llama-server binary                                  | `llama-server`            |
 | `GMAX_LLM_PORT`         | Server port                                          | `8079`                    |

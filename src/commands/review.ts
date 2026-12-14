@@ -70,6 +70,17 @@ Subcommands:
       }
 
       if (opts.background) {
+        // GMAX_LLM_URL: checked here, and the daemon must have it too, or
+        // its review would start a local server.
+        const { checkRemoteLlm, daemonLacksUrl } = await import(
+          "../lib/llm/remote"
+        );
+        const remote = await checkRemoteLlm();
+        if (remote && !remote.ok) {
+          console.error(`LLM server error: ${remote.error}`);
+          process.exitCode = 1;
+          return;
+        }
         // Fire-and-forget via daemon
         const { ensureDaemonRunning, sendDaemonCommand } = await import(
           "../lib/utils/daemon-client"
@@ -85,6 +96,14 @@ Subcommands:
           process.exitCode = 1;
           return;
         }
+        if (
+          remote &&
+          !(await sendDaemonCommand({ cmd: "llm-status" })).remote
+        ) {
+          console.error(`LLM server error: ${daemonLacksUrl()}`);
+          process.exitCode = 1;
+          return;
+        }
         const resp = await sendDaemonCommand(
           { cmd: "review", root: projectRoot, commitRef },
           { timeoutMs: 5_000 },
@@ -95,6 +114,15 @@ Subcommands:
           return;
         }
         console.log(`Review queued for ${commitRef}`);
+        return;
+      }
+
+      // GMAX_LLM_URL: checked here, before a daemon starts with it.
+      const { checkRemoteLlm } = await import("../lib/llm/remote");
+      const remote = await checkRemoteLlm();
+      if (remote && !remote.ok) {
+        console.error(`LLM server error: ${remote.error}`);
+        process.exitCode = 1;
         return;
       }
 
@@ -112,15 +140,17 @@ Subcommands:
         process.exitCode = 1;
         return;
       }
-      const llmResp = await sendDaemonCommand(
-        { cmd: "llm-start" },
-        { timeoutMs: 90_000 },
-      );
-      if (!llmResp.ok) {
-        console.error(`LLM server error: ${llmResp.error}`);
-        console.error("Run `gmax llm on` to enable the LLM server.");
-        process.exitCode = 1;
-        return;
+      if (!remote) {
+        const llmResp = await sendDaemonCommand(
+          { cmd: "llm-start" },
+          { timeoutMs: 90_000 },
+        );
+        if (!llmResp.ok) {
+          console.error(`LLM server error: ${llmResp.error}`);
+          console.error("Run `gmax llm on` to enable the LLM server.");
+          process.exitCode = 1;
+          return;
+        }
       }
 
       const { reviewCommit } = await import("../lib/llm/review");

@@ -8,6 +8,12 @@ import { openRotatedLog } from "../utils/log-rotate";
 import { terminateProcessGroup } from "../utils/process";
 import { resourceBudget } from "../utils/resource-budget";
 import { getLlmConfig, type LlmConfig } from "./config";
+import {
+  checkRemoteHost,
+  modelsAnswer,
+  notAnswering,
+  probeRemote,
+} from "./remote";
 
 // ⛔ HARD STOP FOR AI AGENTS: This starts llama-server with a multi-GB local
 // LLM (Qwen3.5-35B GGUF ≈21GB by default). DO NOT start it — via start(),
@@ -32,6 +38,8 @@ export class LlmServer {
 
   /** HTTP GET /v1/models — returns true if llama-server is responding. */
   healthy(): Promise<boolean> {
+    const remote = this.config.remote;
+    if (remote) return probeRemote(remote).catch(() => false);
     return new Promise((resolve) => {
       const req = http.get(
         {
@@ -90,6 +98,14 @@ export class LlmServer {
   async start(): Promise<void> {
     if (!this.isEnabled()) {
       throw new Error("LLM is disabled. Run `gmax llm on` to enable.");
+    }
+
+    // A GMAX_LLM_URL server is checked, never started or adopted.
+    const remote = this.config.remote;
+    if (remote) {
+      await checkRemoteHost(remote);
+      if (!(await modelsAnswer(remote))) throw new Error(notAnswering(remote));
+      return;
     }
 
     if (await this.healthy()) {
@@ -228,6 +244,7 @@ export class LlmServer {
   /** Stop llama-server gracefully (SIGTERM → wait → SIGKILL). */
   async stop(): Promise<void> {
     this.stopIdleWatchdog();
+    if (this.config.remote) return;
 
     const pid = this.readPid();
     if (!pid) return;
@@ -272,6 +289,7 @@ export class LlmServer {
     if (!this.isEnabled()) {
       throw new Error("LLM is disabled. Run `gmax llm on` to enable.");
     }
+    if (this.config.remote) return this.start();
     if (await this.healthy()) {
       resourceBudget.check(this.readPid());
       this.touchIdle();
@@ -304,6 +322,28 @@ export class LlmServer {
         alive && this.startTime
           ? Math.floor((Date.now() - this.startTime) / 1000)
           : 0,
+    };
+  }
+
+  /** The GMAX_LLM_URL server, if one is set. */
+  remoteHost(): string | null {
+    return this.config.remote?.host ?? null;
+  }
+
+  /** Status for a GMAX_LLM_URL server: whether its `/models` answers. */
+  async remoteStatus(): Promise<{
+    running: boolean;
+    remote: true;
+    host: string;
+    model: string;
+  }> {
+    const remote = this.config.remote;
+    if (!remote) throw new Error("GMAX_LLM_URL is not set");
+    return {
+      running: await this.healthy(),
+      remote: true,
+      host: remote.host,
+      model: this.config.model,
     };
   }
 

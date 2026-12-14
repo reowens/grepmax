@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import OpenAI from "openai";
 import { GraphBuilder } from "../graph/graph-builder";
 import {
@@ -18,6 +17,7 @@ import {
   extractSymbols,
   readCommitInfo,
 } from "./diff";
+import { checkRemoteHost, llmBaseUrl, llmModelName } from "./remote";
 import { appendReview, type Finding, type ReviewEntry } from "./report";
 import { executeTool, type InvestigateContext } from "./tools";
 
@@ -136,9 +136,10 @@ export async function reviewCommit(opts: ReviewOptions): Promise<ReviewResult> {
 
   // 6. Call LLM (single shot)
   const config = getLlmConfig();
-  const modelName = path.basename(config.model, path.extname(config.model));
+  const modelName = llmModelName(config);
+  if (config.remote) await checkRemoteHost(config.remote);
   const client = new OpenAI({
-    baseURL: `http://${config.host}:${config.port}/v1`,
+    baseURL: llmBaseUrl(config),
     apiKey: "local",
   });
 

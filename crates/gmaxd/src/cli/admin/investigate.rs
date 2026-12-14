@@ -13,12 +13,13 @@ use crate::cli::embed_local;
 use crate::cli::footer::truthy;
 use crate::cli::home::global_root;
 use crate::cli::ipc;
-use crate::cli::mcp::investigate::{FirstLookup, Investigated, rounds};
+use crate::cli::mcp::investigate::{FirstLookup, Investigated, cannot_connect, rounds};
 use crate::cli::mcp::review::runtime;
 use crate::cli::out::{error, js_number, log, stderr, to_fixed};
 use crate::cli::parse::Invocation;
 use crate::cli::project::{ensure_project_paths, find_project_root, resolve_root_or_exit};
 use crate::daemon::commands::llm::config::get_llm_config;
+use crate::daemon::commands::llm::remote::check_remote_llm;
 use crate::daemon::commands::llm::review::api;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -28,6 +29,11 @@ pub fn run(inv: &Invocation) -> i32 {
     let Some(root) = resolve_root_or_exit(opt(inv, "root")) else { return 1 };
     let project_root = find_project_root(&root);
     let max_rounds = max_rounds(opt(inv, "rounds"));
+    let remote = check_remote_llm();
+    if let Some(Err(e)) = &remote {
+        error(&format!("LLM server error: {e}"));
+        return 1;
+    }
     match ipc::ensure_daemon_running() {
         Err(message) => {
             error(&format!("Investigate failed: {message}"));
@@ -44,11 +50,16 @@ pub fn run(inv: &Invocation) -> i32 {
         }
         Ok(true) => {}
     }
-    let started = ipc::send(&json!({"cmd": "llm-start"}), Some(90_000));
-    if started.get("ok") != Some(&Value::Bool(true)) {
-        error(&format!("LLM server error: {}", js_str(started.get("error"))));
-        error("Run `gmax llm on` to enable the LLM server.");
-        return 1;
+    match remote {
+        Some(_) => {}
+        None => {
+            let started = ipc::send(&json!({"cmd": "llm-start"}), Some(90_000));
+            if started.get("ok") != Some(&Value::Bool(true)) {
+                error(&format!("LLM server error: {}", js_str(started.get("error"))));
+                error("Run `gmax llm on` to enable the LLM server.");
+                return 1;
+            }
+        }
     }
     if !embed_local::can_embed(&crate::generation::config::read_global_config(&global_root())) {
         return crate::cli::hand_off();
@@ -85,8 +96,9 @@ fn max_rounds(rounds: Option<&str>) -> f64 {
 fn investigate(question: &str, root: &str, max_rounds: f64, verbose: bool) -> Result<(Investigated, Instant)> {
     let config = get_llm_config()?;
     let rt = runtime()?;
-    if rt.block_on(api(&config, "GET", "/v1/models", None)).is_err() {
-        bail!("Cannot connect to LLM server. Run `gmax llm on && gmax llm start`.");
+    rt.block_on(config.check_remote())?;
+    if rt.block_on(api(&config, "GET", "/models", None)).is_err() {
+        bail!(cannot_connect(&config));
     }
     let lancedb = ensure_project_paths(root).lancedb_dir;
     let wall = Instant::now();

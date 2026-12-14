@@ -9,6 +9,7 @@
 
 use super::config::{LlmConfig, get_llm_config};
 use super::http;
+use super::remote::{check_remote_host, models_answer, not_answering, probe_remote};
 use crate::cli::admin::budget::{Budget, Refusal, Reservation};
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Map, Value, json};
@@ -77,6 +78,9 @@ impl LlmServer {
     /// `GET /v1/models` answers 200 and names the configured model (or names
     /// none, or answers with a body that does not parse).
     pub async fn healthy(&self) -> bool {
+        if let Some(remote) = &self.config.remote {
+            return probe_remote(remote).await.unwrap_or(false);
+        }
         let Ok(res) = http::request(&self.config.address(), "GET", "/v1/models", &[], None, HEALTH_TIMEOUT).await else {
             return false;
         };
@@ -105,6 +109,14 @@ impl LlmServer {
     pub async fn start(&self) -> Result<()> {
         if !self.is_enabled() {
             bail!("LLM is disabled. Run `gmax llm on` to enable.");
+        }
+        // A GMAX_LLM_URL server is checked, never started or adopted.
+        if let Some(remote) = &self.config.remote {
+            check_remote_host(remote).await?;
+            if !models_answer(remote).await {
+                bail!(not_answering(remote));
+            }
+            return Ok(());
         }
         if self.healthy().await {
             budget_check(self.read_pid()).map_err(|e| anyhow!(e.message))?;
@@ -215,6 +227,9 @@ impl LlmServer {
     /// SIGTERM, up to 5 s of grace, then SIGKILL.
     pub async fn stop(&self) {
         self.stop_idle_watchdog();
+        if self.config.remote.is_some() {
+            return;
+        }
         let Some(pid) = self.read_pid() else { return };
         if !is_alive(pid) {
             self.cleanup_pid_file();
@@ -240,6 +255,9 @@ impl LlmServer {
         if !self.is_enabled() {
             bail!("LLM is disabled. Run `gmax llm on` to enable.");
         }
+        if self.config.remote.is_some() {
+            return self.start().await;
+        }
         if self.healthy().await {
             budget_check(self.read_pid()).map_err(|e| anyhow!(e.message))?;
             self.touch_idle();
@@ -264,6 +282,21 @@ impl LlmServer {
         m.insert("model".into(), json!(self.config.model));
         let uptime = if alive && start_time != 0 { now_ms().saturating_sub(start_time) / 1000 } else { 0 };
         m.insert("uptime".into(), json!(uptime));
+        m
+    }
+
+    /// The `GMAX_LLM_URL` server's `host:port`, if one is set.
+    pub fn remote_host(&self) -> Option<&str> {
+        self.config.remote.as_ref().map(|r| r.host.as_str())
+    }
+
+    /// `remoteStatus()`: whether the remote server's `/models` answers.
+    pub async fn remote_status(&self) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("running".into(), json!(self.healthy().await));
+        m.insert("remote".into(), json!(true));
+        m.insert("host".into(), json!(self.remote_host()));
+        m.insert("model".into(), json!(self.config.model));
         m
     }
 

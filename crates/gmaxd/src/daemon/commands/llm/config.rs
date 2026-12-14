@@ -1,7 +1,9 @@
 //! `getLlmConfig` (`src/lib/llm/config.ts`): the local model server's
-//! settings from `GMAX_LLM_*`, loopback only.
+//! settings from `GMAX_LLM_*`, loopback only, or `GMAX_LLM_URL`'s server on
+//! a private network.
 
 use super::js;
+use super::remote::{LlmRemote, parse_llm_url};
 use anyhow::{Result, bail};
 
 const DEFAULT_MODEL: &str =
@@ -20,6 +22,8 @@ pub struct LlmConfig {
     pub startup_wait_sec: f64,
     /// `--reasoning-format`; empty leaves the flag out.
     pub reasoning_format: String,
+    /// `GMAX_LLM_URL`: a server gmax uses and never starts, stops or adopts.
+    pub remote: Option<LlmRemote>,
 }
 
 /// `envInt`: a positive `Number.parseInt` of the variable, else the fallback.
@@ -56,6 +60,10 @@ pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<LlmConfig> {
     if !(host == "::1" || (is_ipv4(&host) && host.starts_with("127."))) {
         bail!("gmax is local-only: GMAX_LLM_HOST must be a loopback address");
     }
+    let remote = get("GMAX_LLM_URL").filter(|u| !u.is_empty()).map(|u| parse_llm_url(&u)).transpose()?;
+    if remote.is_some() && get("GMAX_LLM_MODEL").is_none_or(|m| m.is_empty()) {
+        bail!("GMAX_LLM_URL needs GMAX_LLM_MODEL, the model name the server lists");
+    }
     Ok(LlmConfig {
         model: get("GMAX_LLM_MODEL").unwrap_or_else(|| DEFAULT_MODEL.into()),
         binary: get("GMAX_LLM_BINARY").unwrap_or_else(|| "llama-server".into()),
@@ -67,18 +75,39 @@ pub fn from_env(get: &dyn Fn(&str) -> Option<String>) -> Result<LlmConfig> {
         idle_timeout_min: env_int(get, "GMAX_LLM_IDLE_TIMEOUT", 30.0),
         startup_wait_sec: env_int(get, "GMAX_LLM_STARTUP_WAIT", 60.0),
         reasoning_format: get("GMAX_LLM_REASONING_FORMAT").unwrap_or_else(|| "deepseek".into()),
+        remote,
     })
 }
 
 impl LlmConfig {
     /// The `host:port` an HTTP request connects to.
     pub fn address(&self) -> String {
+        if let Some(remote) = &self.remote {
+            return remote.address();
+        }
         let port = js::number_string(self.port);
         if self.host.contains(':') { format!("[{}]:{port}", self.host) } else { format!("{}:{port}", self.host) }
     }
 
-    /// `path.basename(model, path.extname(model))`, the name requests carry.
+    /// `llmModelName`: the name requests carry, as given for a remote
+    /// server, else `path.basename(model, path.extname(model))`.
     pub fn model_name(&self) -> String {
+        if self.remote.is_some() {
+            return self.model.clone();
+        }
         js::basename_without(&self.model, js::extname(&self.model))
+    }
+
+    /// The path `/models` and `/chat/completions` extend: `/v1` locally.
+    pub fn base_path(&self) -> &str {
+        self.remote.as_ref().map_or("/v1", |r| r.path.as_str())
+    }
+
+    /// `if (config.remote) await checkRemoteHost(config.remote)`.
+    pub async fn check_remote(&self) -> Result<()> {
+        match &self.remote {
+            Some(remote) => super::remote::check_remote_host(remote).await,
+            None => Ok(()),
+        }
     }
 }

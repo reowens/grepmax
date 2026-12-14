@@ -2126,6 +2126,7 @@ dependencies = [
  "tree-sitter-swift",
  "tree-sitter-typescript",
  "unicode-ident",
+ "url",
  "uuid",
  "windows-sys 0.61.2",
 ]

@@ -7,6 +7,7 @@ pub mod config;
 pub mod diff;
 pub mod http;
 pub mod js;
+pub mod remote;
 pub mod report;
 pub mod review;
 pub mod risk;
@@ -68,7 +69,11 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
                     Ok(_op) => match llm.start().await {
                         Ok(()) => {
                             crate::daemon::control::idle::touch();
-                            with_status(llm.status())
+                            if llm.remote_host().is_some() {
+                                with_status(llm.remote_status().await)
+                            } else {
+                                with_status(llm.status())
+                            }
                         }
                         Err(e) => json!({"ok": false, "error": e.to_string()}),
                     },
@@ -80,12 +85,16 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
                     Err(refusal) => refusal.response(),
                     Ok(_op) => {
                         llm.stop().await;
-                        json!({"ok": true})
+                        match llm.remote_host() {
+                            Some(host) => json!({"ok": true, "remote": true, "host": host}),
+                            None => json!({"ok": true}),
+                        }
                     }
                 },
             },
             "llm-status" => match existing() {
                 None => not_initialized(),
+                Some(llm) if llm.remote_host().is_some() => with_status(llm.remote_status().await),
                 Some(llm) => with_status(llm.status()),
             },
             _ => return None,

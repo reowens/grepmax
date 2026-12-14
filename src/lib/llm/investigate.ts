@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import { GraphBuilder } from "../graph/graph-builder";
@@ -13,6 +12,7 @@ import {
   SYSTEM_PROMPT,
   searchLimitMessage,
 } from "./prompts";
+import { checkRemoteHost, llmBaseUrl, llmModelName } from "./remote";
 import { executeTool, type InvestigateContext, TOOLS } from "./tools";
 
 export interface InvestigateOptions {
@@ -80,10 +80,11 @@ export async function investigate(
   signal?.throwIfAborted();
   const maxRounds = opts.maxRounds ?? MAX_ROUNDS;
   const config = getLlmConfig();
-  const modelName = path.basename(config.model, path.extname(config.model));
+  const modelName = llmModelName(config);
+  if (config.remote) await checkRemoteHost(config.remote);
 
   const client = new OpenAI({
-    baseURL: `http://${config.host}:${config.port}/v1`,
+    baseURL: llmBaseUrl(config),
     apiKey: "local",
   });
 
@@ -93,7 +94,9 @@ export async function investigate(
   } catch {
     signal?.throwIfAborted();
     throw new Error(
-      "Cannot connect to LLM server. Run `gmax llm on && gmax llm start`.",
+      config.remote
+        ? `Cannot connect to the LLM server at ${config.remote.host} (GMAX_LLM_URL).`
+        : "Cannot connect to LLM server. Run `gmax llm on && gmax llm start`.",
     );
   }
   signal?.throwIfAborted();

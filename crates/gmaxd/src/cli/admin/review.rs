@@ -16,6 +16,7 @@ use crate::cli::project::{ensure_project_paths, find_project_root, resolve_root_
 use crate::cli::store_access::daemon_bypassed;
 use crate::cli::mcp::review::runtime;
 use crate::daemon::commands::llm::config::get_llm_config;
+use crate::daemon::commands::llm::remote::check_remote_llm;
 use crate::daemon::commands::llm::review::{Context, ReviewResult, review_commit_traced};
 use crate::daemon::commands::llm::{diff, js, report, risk};
 use crate::store::Store;
@@ -69,8 +70,17 @@ fn review(inv: &Invocation) -> i32 {
         return risk_ranking(&root, commit_ref, js::truthy(inv.opts.get("agent")));
     }
     if js::truthy(inv.opts.get("background")) {
+        let remote = check_remote_llm();
+        if let Some(Err(e)) = &remote {
+            error(&format!("LLM server error: {e}"));
+            return 1;
+        }
         if let Err(code) = daemon("gmax review --background") {
             return code;
+        }
+        if remote.is_some() && !js::truthy(ipc::send(&json!({"cmd": "llm-status"}), None).get("remote")) {
+            error(&format!("LLM server error: {}", crate::daemon::commands::llm::remote::daemon_lacks_url()));
+            return 1;
         }
         let resp = ipc::send(&json!({"cmd": "review", "root": root, "commitRef": commit_ref}), Some(5_000));
         if !ok(&resp) {
@@ -80,14 +90,24 @@ fn review(inv: &Invocation) -> i32 {
         log(&format!("Review queued for {commit_ref}"));
         return 0;
     }
+    let remote = check_remote_llm();
+    if let Some(Err(e)) = &remote {
+        error(&format!("LLM server error: {e}"));
+        return 1;
+    }
     if let Err(code) = daemon("gmax review") {
         return code;
     }
-    let started = ipc::send(&json!({"cmd": "llm-start"}), Some(90_000));
-    if !ok(&started) {
-        error(&format!("LLM server error: {}", js_str(started.get("error"))));
-        error("Run `gmax llm on` to enable the LLM server.");
-        return 1;
+    match remote {
+        Some(_) => {}
+        None => {
+            let started = ipc::send(&json!({"cmd": "llm-start"}), Some(90_000));
+            if !ok(&started) {
+                error(&format!("LLM server error: {}", js_str(started.get("error"))));
+                error("Run `gmax llm on` to enable the LLM server.");
+                return 1;
+            }
+        }
     }
     match foreground(&root, commit_ref, js::truthy(inv.opts.get("verbose"))) {
         Ok(r) if r.clean => log(&format!("{} — clean ({}s)", r.commit, js::number_string(r.duration))),

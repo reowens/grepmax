@@ -170,6 +170,7 @@ pub async fn review_commit_traced(
 
     let system = build_system_prompt(&languages);
     let user = build_user_prompt(&info, &diff_text, &symbols, &context_text, &risk_text);
+    config.check_remote().await?;
     trace("calling LLM...");
     let content = match chat_content(config, &system, &user).await {
         Ok(c) => c,
@@ -400,7 +401,7 @@ async fn chat_content(config: &LlmConfig, system: &str, user: &str) -> Result<Op
     body.insert("messages".into(), json!([{"role": "system", "content": system}, {"role": "user", "content": user}]));
     body.insert("max_tokens".into(), js::json_number(config.max_tokens));
     body.insert("temperature".into(), json!(0));
-    let v = api(config, "POST", "/v1/chat/completions", Some(&Value::Object(body))).await?;
+    let v = api(config, "POST", "/chat/completions", Some(&Value::Object(body))).await?;
     Ok(v.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")).and_then(|m| m.get("content")).cloned())
 }
 
@@ -416,8 +417,10 @@ fn content_text_of(content: Option<Value>) -> Result<String> {
 
 /// One `openai` client call to the local server (`client.models.list()`,
 /// `client.chat.completions.create(body)`): `body` sent as JSON, retried as
-/// the client retries, the parsed answer of a 2xx.
+/// the client retries, the parsed answer of a 2xx. `path` extends the
+/// base: `/v1` locally, `GMAX_LLM_URL`'s path for a remote server.
 pub async fn api(config: &LlmConfig, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+    let path = &format!("{}{path}", config.base_path());
     let payload = body.map(serde_json::to_vec).transpose()?;
     let mut headers = vec![("Accept", "application/json")];
     if payload.is_some() {

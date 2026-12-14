@@ -28,6 +28,15 @@ Examples:
         20,
       );
 
+      // GMAX_LLM_URL: checked here, before a daemon starts with it.
+      const { checkRemoteLlm } = await import("../lib/llm/remote");
+      const remote = await checkRemoteLlm();
+      if (remote && !remote.ok) {
+        console.error(`LLM server error: ${remote.error}`);
+        process.exitCode = 1;
+        return;
+      }
+
       // Ensure LLM server is running
       const { ensureDaemonRunning, sendDaemonCommand } = await import(
         "../lib/utils/daemon-client"
@@ -42,15 +51,17 @@ Examples:
         process.exitCode = 1;
         return;
       }
-      const llmResp = await sendDaemonCommand(
-        { cmd: "llm-start" },
-        { timeoutMs: 90_000 },
-      );
-      if (!llmResp.ok) {
-        console.error(`LLM server error: ${llmResp.error}`);
-        console.error("Run `gmax llm on` to enable the LLM server.");
-        process.exitCode = 1;
-        return;
+      if (!remote) {
+        const llmResp = await sendDaemonCommand(
+          { cmd: "llm-start" },
+          { timeoutMs: 90_000 },
+        );
+        if (!llmResp.ok) {
+          console.error(`LLM server error: ${llmResp.error}`);
+          console.error("Run `gmax llm on` to enable the LLM server.");
+          process.exitCode = 1;
+          return;
+        }
       }
 
       const { investigate } = await import("../lib/llm/investigate");
