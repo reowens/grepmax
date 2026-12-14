@@ -12,7 +12,7 @@
   },
   "main": "dist/index.js",
   "bin": {
-    "gmax": "dist/bin.js"
+    "gmax": "dist/launcher.js"
   },
   "engines": {
     "node": ">=22.12.0"
@@ -21,7 +21,7 @@
     "postinstall": "node scripts/postinstall.js",
     "prebuild": "rm -rf dist tsconfig.tsbuildinfo && node scripts/prepare-lance-runtime.cjs",
     "build": "tsc",
-    "postbuild": "chmod +x dist/bin.js dist/index.js && node scripts/prepare-bounded-runtime.cjs",
+    "postbuild": "chmod +x dist/bin.js dist/index.js dist/launcher.js && node scripts/prepare-bounded-runtime.cjs && node scripts/prepare-gmaxd-manifest.cjs",
     "dev": "npx tsc && node dist/bin.js",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -138,6 +138,13 @@
     "@lancedb/lancedb-linux-x64-gnu": "0.42.1",
     "@lancedb/lancedb-linux-x64-musl": "0.42.1",
     "@lancedb/lancedb-win32-arm64-msvc": "0.42.1",
-    "@lancedb/lancedb-win32-x64-msvc": "0.42.1"
+    "@lancedb/lancedb-win32-x64-msvc": "0.42.1",
+    "grepmax-darwin-arm64": "0.26.127",
+    "grepmax-linux-arm64-gnu": "0.26.127",
+    "grepmax-linux-arm64-musl": "0.26.127",
+    "grepmax-linux-x64-gnu": "0.26.127",
+    "grepmax-linux-x64-musl": "0.26.127",
+    "grepmax-win32-arm64-msvc": "0.26.127",
+    "grepmax-win32-x64-msvc": "0.26.127"
   }
 }

@@ -49,3 +49,6 @@ NEXT.md
 .dotmd/
 .runlist/
 .claude/
+
+# Native platform packages written by scripts/pack-platforms.mjs
+/npm/

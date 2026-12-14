@@ -156,7 +156,7 @@ function buildRelease({ root, commit, version, nativeDir, outDir, pnpm, log = ()
     log('Building');
     must('node', ['scripts/prepare-lance-runtime.cjs'], inSource);
     must(pnpm[0], [...pnpm.slice(1), 'exec', 'tsc'], inSource);
-    for (const name of ['dist/bin.js', 'dist/index.js']) fs.chmodSync(path.join(source, name), 0o755);
+    for (const name of ['dist/bin.js', 'dist/index.js', 'dist/launcher.js']) fs.chmodSync(path.join(source, name), 0o755);
     must('node', ['scripts/prepare-bounded-runtime.cjs', native, 'dist/vendor/maintenance', '--required'], inSource);
     log('Packing');
     fs.mkdirSync(outDir, { recursive: true });
