@@ -1147,7 +1147,7 @@ active; all prior shipped/deferred work below remains unchanged.
 All selected work through **[0.26.108](https://github.com/reowens/grepmax/releases/tag/v0.26.108)**
 is complete, including normal P3 ready/open/active handover. Source
 `2ebdb621bda25ada7b400d968700544dbea7b853`; the retained
-[completion receipt](~/.local/state/gmax-delivery/20261029-0.26.108/completion.json)
+completion receipt `~/.local/state/gmax-delivery/20261029-0.26.108/completion.json`
 and [owning direction](plans/gmax-delivery.md#current-direction--better-search-results)
 are the current references. No live state was reverified for this docs update.
 The 0.26.106 six features, 0.26.107 eligibility fix, earlier CPU delivery and FTS

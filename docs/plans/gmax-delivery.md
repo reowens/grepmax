@@ -767,8 +767,8 @@ victim PID-to-PPID ancestry is absent, so this is strong time/exit-137 correlati
 not reconstructed parentage. The normal shared provider scope had no individual
 hard cap; Node heap flags do not cap this native compiler. Power-saver is not
 shown to have caused the interruption. Full private provenance is retained in
-[the OOM summary](~/.local/state/gmax-delivery/20261029-0.26.110/isolated-guard/oom-investigation-1793281719065-summary.json)
-and [the retained cross-thread provenance](~/.local/state/gmax-delivery/20261029-0.26.110/isolated-guard/oom-investigation-1793281719065-launch-read.json); do not copy
+the OOM summary (`~/.local/state/gmax-delivery/20261029-0.26.110/isolated-guard/oom-investigation-1793281719065-summary.json`)
+and the retained cross-thread provenance (`~/.local/state/gmax-delivery/20261029-0.26.110/isolated-guard/oom-investigation-1793281719065-launch-read.json`); do not copy
 private cross-thread command/source material into public records.
 
 **Compiler repair scope:** every admitted tsc-resource payload now enters the
@@ -792,7 +792,7 @@ was reported. No new compile campaign is a prerequisite for the next proposal.
    identities stayed unchanged. PCI wake reads enabled. The direct Netplan
    backing read and ethtool hardware-bit read were denied; BIOS and physical
    wake remain untested. No NIC restart/link bounce, suspend/wake or reboot ran.
-   [The private receipt and all 3 cleaned guard stages](~/.local/state/gmax-delivery/20261029-0.26.110/isolated-guard/wol-closure-1793288744073-summary.json)
+   The private receipt and all 3 cleaned guard stages (`~/.local/state/gmax-delivery/20261029-0.26.110/isolated-guard/wol-closure-1793288744073-summary.json`)
    preserve before/after values and exact selected-property rollback identity.
    The old 14:00:03.735 UTC failure remains historical and immutable; its exact
    executable path and event-time process state remain unproven.
@@ -2195,7 +2195,7 @@ queries, tests, review, profiles, model/dependency work or maintenance selected.
 Earlier recenter/no-execution wording below is historical to that docs-only turn.
 
 **All selected implementation and release work through 0.26.108 is complete.**
-The retained [completion receipt](~/.local/state/gmax-delivery/20261029-0.26.108/completion.json)
+The retained completion receipt (`~/.local/state/gmax-delivery/20261029-0.26.108/completion.json`)
 records source `2ebdb621bda25ada7b400d968700544dbea7b853`,
 [release0.26.108](https://github.com/reowens/grepmax/releases/tag/v0.26.108),
 and P3 ready/open/active at handover. This is recorded evidence, not a fresh live
