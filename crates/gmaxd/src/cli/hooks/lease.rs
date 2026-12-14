@@ -53,12 +53,17 @@ impl Leases {
     }
 
     fn socket(&self) -> String {
-        node_path::join(&self.gmax, "daemon.sock")
+        crate::sys::ipc::address_str(&self.gmax)
     }
 
-    /// `socketIdentity()`.
+    /// `socketIdentity()`. A named pipe has no file to stat, so on Windows
+    /// the daemon is told apart by `daemon.pid`, which each daemon writes
+    /// anew as it starts listening.
     fn socket_identity(&self) -> Option<String> {
+        #[cfg(unix)]
         let md = std::fs::metadata(self.socket()).ok()?;
+        #[cfg(windows)]
+        let md = std::fs::metadata(node_path::join(&self.gmax, "daemon.pid")).ok()?;
         Some(identity(&md))
     }
 

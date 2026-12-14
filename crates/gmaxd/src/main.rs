@@ -109,9 +109,17 @@ fn main() -> Result<()> {
     // its telemetry and writes a device id under ~/.cache/Microsoft.
     // SAFETY: no other thread exists yet.
     unsafe { std::env::set_var("ORT_DISABLE_TELEMETRY", "1") };
+    // Windows cannot set argv0, so a binary named `gmax` runs as `gmaxd`
+    // when started with `GMAX_AS_GMAXD` (`sys::process::gmaxd`), which goes
+    // no further than this process.
+    let as_gmaxd = cfg!(windows) && std::env::var_os(sys::process::AS_GMAXD).is_some();
+    if as_gmaxd {
+        // SAFETY: no other thread exists yet.
+        unsafe { std::env::remove_var(sys::process::AS_GMAXD) };
+    }
     let argv0 = std::env::args().next().unwrap_or_default();
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if sys::process::named_gmax(&argv0) {
+    if !as_gmaxd && sys::process::named_gmax(&argv0) {
         std::process::exit(cli::main(argv));
     }
     let Some(sub) = argv.first() else { bail!("{USAGE}") };
@@ -252,13 +260,18 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     index::pool::set_dense(&generation::config::read_global_config(&home));
     // Startup step 6: the model server is made, not started.
     daemon::commands::llm::init(home.clone())?;
+    #[cfg(unix)]
     if socket.exists() {
         if AsyncStream::connect(&socket).await.is_ok() {
             bail!("socket {} is in use", socket.display());
         }
         std::fs::remove_file(&socket)?;
     }
-    let listener = Listener::bind(&socket).with_context(|| format!("bind {}", socket.display()))?;
+    // A named pipe has no stale file: one still served is another daemon's.
+    let listener = match Listener::bind(&socket) {
+        Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::AddrInUse => bail!("socket {} is in use", socket.display()),
+        bound => bound.with_context(|| format!("bind {}", socket.display()))?,
+    };
     if let Some(c) = &control {
         c.listening()?;
     }
@@ -407,6 +420,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // The socket goes whoever owns the home now, as Node's `server.close()`
     // unlinks it; a compromised lock leaves the watcher store's daemon entry
     // to the new owner.
+    #[cfg(unix)]
     let _ = std::fs::remove_file(&socket);
     let owns = control.as_ref().is_none_or(|c| c.owns());
     // Shutdown's aborts: every operation's and request's stop flag, and the

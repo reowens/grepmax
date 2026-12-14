@@ -64,8 +64,9 @@ pub fn run(inv: &Invocation) -> i32 {
     let keyed = config.get("gmaxd").and_then(Value::as_str).filter(|v| !v.trim().is_empty());
     let result = match keyed {
         Some(binary) => exec_rust_daemon(binary, read_only),
-        // Node's own daemon is the only read-only one, and the only one off Linux.
-        None if read_only || !cfg!(target_os = "linux") => return hand_off(),
+        // Node's own daemon is the only read-only one, and the only one on
+        // macOS; on Windows, where Node's has no socket, this one runs.
+        None if read_only || !cfg!(any(target_os = "linux", windows)) => return hand_off(),
         None => exec_self(),
     };
     match result {
@@ -136,18 +137,20 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
 
 /// With no `gmaxd` key, this binary becomes the daemon: the same PID,
 /// cgroup, environment and stdio. Its argv0 is `gmaxd`, so a binary
-/// installed as `gmax` still runs `serve` rather than the CLI.
+/// installed as `gmax` still runs `serve` rather than the CLI. Windows has
+/// no exec: the daemon runs as this process's child to its end
+/// (`sys::process::exec`), with no console window of its own when started
+/// in the background.
 fn exec_self() -> Result<std::convert::Infallible, String> {
-    if cfg!(windows) {
-        return Err("the daemon starts in this process's place (exec), which Windows does not have".into());
-    }
     let ort_lib = onnx_runtime_library();
     if !Path::new(&ort_lib).exists() {
         return Err(format!("ONNX Runtime is missing at {ort_lib}"));
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this gmax binary: {e}"))?;
-    let mut cmd = std::process::Command::new(&exe);
-    crate::sys::process::arg0(&mut cmd, "gmaxd");
+    let mut cmd = crate::sys::process::gmaxd(&exe);
+    if cfg!(windows) && std::env::var("GMAX_BACKGROUND").as_deref() == Ok("true") {
+        crate::sys::process::hide_window(&mut cmd);
+    }
     let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib)));
     Err(format!("{}: {err}", exe.display()))
 }

@@ -198,6 +198,24 @@ pub fn gmax_cli(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// Set on Windows for a binary named `gmax` that is to run as `gmaxd`.
+#[cfg_attr(unix, allow(dead_code))]
+pub const AS_GMAXD: &str = "GMAX_AS_GMAXD";
+
+/// This binary run as `gmaxd`: argv0 `gmaxd` on Unix, and on Windows,
+/// where argv0 cannot be set, `AS_GMAXD` in its environment when the file
+/// is named `gmax`.
+pub fn gmaxd(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(&exe);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::arg0(&mut cmd, "gmaxd");
+    #[cfg(windows)]
+    if named_gmax(exe.as_ref()) {
+        cmd.env(AS_GMAXD, "1");
+    }
+    cmd
+}
+
 /// Sets argv0 on Unix; Windows has no argv0 apart from the program.
 pub fn arg0(cmd: &mut Command, name: impl AsRef<std::ffi::OsStr>) {
     #[cfg(unix)]

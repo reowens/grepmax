@@ -210,7 +210,7 @@ pub fn read_repo_status(dir: Option<&str>) -> Map<String, Value> {
 /// `probeDaemon(home, root)`: (state, migration).
 fn probe_daemon(home: &str, root: &str) -> (&'static str, Option<Value>) {
     let deadline = Instant::now() + Duration::from_millis(400);
-    let path = PathBuf::from(node_path::join(home, "daemon.sock"));
+    let path = PathBuf::from(crate::sys::ipc::address_str(home));
     let mut socket = match Stream::connect(path) {
         Ok(s) => s,
         Err(e) => {

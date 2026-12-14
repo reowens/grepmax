@@ -17,8 +17,9 @@ const HEARTBEAT_FRESH_MS: u128 = 150_000;
 const STREAMING_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 const USER_UNIT: &str = "gmax.service";
 
+/// The daemon's socket, or on Windows its named pipe (`sys::ipc::address`).
 pub fn socket_path() -> PathBuf {
-    global_root().join("daemon.sock")
+    crate::sys::ipc::address(&global_root())
 }
 
 /// Node's `err.code` for an I/O error.
@@ -296,9 +297,7 @@ pub fn start_user_service(name: &str) -> Result<i64, String> {
 /// `spawnDaemon()`: the user service when installed, else `gmax watch
 /// --daemon -b` detached with its output in `logs/daemon.log`.
 pub fn spawn_daemon() -> Result<Option<i64>, String> {
-    // On Windows the daemon cannot bind its socket yet (`sys::ipc`), so a
-    // spawn would only be waited on; callers go on as with no daemon.
-    if cfg!(windows) || gemma2_profile() || secondary_store() || daemon_start_denied_reason().is_some() {
+    if gemma2_profile() || secondary_store() || daemon_start_denied_reason().is_some() {
         return Ok(None);
     }
     if let Some(unit) = installed_user_service()? {

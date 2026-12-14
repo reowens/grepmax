@@ -213,6 +213,8 @@ impl Control {
         if let Some(h) = self.refresher.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = h.join();
         }
+        // A named pipe leaves no file behind.
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.paths.socket);
         let _ = std::fs::remove_file(&self.paths.pid);
         // A lock found compromised meanwhile is not ours to remove.
@@ -303,7 +305,7 @@ fn wait_for_exit(pid: i64) -> bool {
 fn socket_absent(socket: &Path) -> bool {
     match crate::sys::ipc::Stream::connect(socket) {
         Ok(_) => false,
-        Err(e) => matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused),
+        Err(e) => crate::sys::ipc::absent(&e),
     }
 }
 

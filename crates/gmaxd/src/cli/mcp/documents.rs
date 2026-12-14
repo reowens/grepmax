@@ -79,7 +79,7 @@ fn finish(response: Value) -> Value {
 /// path is `no_coverage` with no daemon running.
 fn respond(name: &str, args: &Map<String, Value>, until: &Until) -> Result<Value, Fail> {
     let home = home();
-    let socket = node_path::join(&home, "daemon.sock");
+    let socket = crate::sys::ipc::address_str(&home);
     let cwd = std::env::current_dir().map_err(|e| format!("io: {e}"))?;
     let stores = std::path::PathBuf::from(crate::sys::host::home_dir()).join(".gmax").join("stores.json");
     let secondary = std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1");
