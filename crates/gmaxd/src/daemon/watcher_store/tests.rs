@@ -103,7 +103,7 @@ fn the_nested_reader_reads_msgpackrs_extensions() {
     // A Set, an Error and a RegExp read the value after their data.
     assert_eq!(a(&[0xd4, 0x73, 0, 0x92, 1, 2]), Js::Set(vec![Js::Number(1.0), Js::Number(2.0)]));
     assert_eq!(a(&[0xd4, 0x65, 0, 0x92, 0xa9, b'T', b'y', b'p', b'e', b'E', b'r', b'r', b'o', b'r', 0xa1, b'x']).to_str(), "TypeError: x");
-    assert_eq!(a(&[0xd4, 0x78, 0, 0x92, 0xa2, b'a', b'/', 0xa1, b'g']).to_str(), "/a\\/g");
+    assert_eq!(a(&[0xd4, 0x78, 0, 0x92, 0xa2, b'a', b'/', 0xa1, b'g']).to_str(), "/a\\//g");
     // A typed array: an Int16Array of 1 and 2.
     assert_eq!(a(&[0xc7, 5, 0x74, 3, 1, 0, 2, 0]).to_str(), "1,2");
     // A structured clone id, then a pointer to it.

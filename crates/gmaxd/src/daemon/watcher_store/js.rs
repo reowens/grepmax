@@ -337,9 +337,9 @@ pub fn bigint(data: &[u8]) -> Result<Js, Thrown> {
     }
     let mut digits = Vec::new();
     while mag.iter().any(|&b| b != 0) {
-        let mut rem = 0u32;
+        let mut rem = 0u64;
         for b in mag.iter_mut() {
-            let cur = (rem << 8) | u32::from(*b);
+            let cur = (rem << 8) | u64::from(*b);
             *b = (cur / 1_000_000_000) as u8;
             rem = cur % 1_000_000_000;
         }

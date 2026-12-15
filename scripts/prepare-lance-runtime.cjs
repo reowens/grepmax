@@ -16,8 +16,10 @@ for (const [name, version] of Object.entries(sdk.optionalDependencies)) {
     throw new Error(`Native runtime pin mismatch: ${name}`);
   }
 }
+// The vendored runtime serves the TypeScript build, the harnesses'
+// reference, so its dependencies are development ones.
 for (const name of Object.keys(sdk.dependencies)) {
-  if (!manifest.dependencies[name]) throw new Error(`Missing Lance runtime dependency: ${name}`);
+  if (!manifest.dependencies[name] && !manifest.devDependencies[name]) throw new Error(`Missing Lance runtime dependency: ${name}`);
 }
 // Isolated candidate builds use the same pin/dependency/provenance checks.
 const target = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, "dist", "vendor", "lancedb");
