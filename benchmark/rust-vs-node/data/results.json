@@ -1,0 +1,17 @@
+[
+ {
+  "key": "index.chunks",
+  "label": "Chunks indexed (gmax repo, express, lodash)",
+  "unit": "chunks",
+  "area": "info",
+  "node": null,
+  "rust": {
+   "n": 1,
+   "min": 24938,
+   "median": 24938,
+   "p95": 24938,
+   "max": 24938
+  },
+  "ratio": null
+ }
+]

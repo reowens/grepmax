@@ -1,0 +1,3 @@
+{"side":"node","id":"n1","tree":{"head":"53d83d08","status":"fa57cecdb09f","dirty":24},"dist":"5980d2eb2b4fcdb7","gmaxd":"65473c27b80d2e45","part":["gmax"],"done":"2026-12-12T01:28:56.725Z","treeAfter":{"head":"53d83d08","status":"fa57cecdb09f","dirty":24}}
+{"side":"rust","id":"r1","tree":{"head":"53d83d08","status":"fa57cecdb09f","dirty":24},"dist":"5980d2eb2b4fcdb7","gmaxd":"65473c27b80d2e45","part":["gmax"],"done":"2026-12-12T01:41:46.309Z","treeAfter":{"head":"53d83d08","status":"fa57cecdb09f","dirty":24}}
+{"side":"rust","id":"r1","tree":{"head":"53d83d08","status":"fa57cecdb09f","dirty":24},"dist":"5980d2eb2b4fcdb7","gmaxd":"65473c27b80d2e45","done":"2026-12-12T01:56:43.574Z","treeAfter":{"head":"53d83d08","status":"ff89190c3f26","dirty":25}}
