@@ -23,6 +23,25 @@
       "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
+  "jieba-macros@0.10.4": [
+    {
+      "file": "messense--jieba-rs--9faccca490d8--LICENSE",
+      "source": "https://raw.githubusercontent.com/messense/jieba-rs/9faccca490d8e797a14d6daffed2a96de9629df7/LICENSE"
+    }
+  ],
+  "jieba-rs@0.10.3": [
+    {
+      "file": "messense--jieba-rs--c62e0df1f9dc--LICENSE",
+      "source": "https://raw.githubusercontent.com/messense/jieba-rs/c62e0df1f9dcc2cc1e014711c5aa4561ae260538/LICENSE"
+    }
+  ],
+  "kanaria@0.2.0": [
+    {
+      "attribution": "osamu (github.com/sam-osamu); MIT declaration from published Cargo.toml, the source repository is no longer public",
+      "file": "MIT-permission.txt",
+      "source": "https://raw.githubusercontent.com/spdx/license-list-data/c4a7237ec8f4654e867546f9f409749300f1bf4c/text/MIT.txt"
+    }
+  ],
   "lance-arrow@15.0.0": [
     {
       "file": "lance-format--lance--0134628aa9d3--LICENSE",
@@ -48,6 +67,12 @@
     }
   ],
   "lance-datafusion@15.0.0": [
+    {
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
+    }
+  ],
+  "lance-datagen@15.0.0": [
     {
       "file": "lance-format--lance--0134628aa9d3--LICENSE",
       "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
@@ -101,6 +126,12 @@
       "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
+  "lance-namespace-impls@15.0.0": [
+    {
+      "file": "lance-format--lance--0134628aa9d3--LICENSE",
+      "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
+    }
+  ],
   "lance-namespace-reqwest-client@0.13.0": [
     {
       "file": "lance-format--lance-namespace--8528f9f25033--LICENSE",
@@ -143,6 +174,38 @@
       "source": "https://raw.githubusercontent.com/lance-format/lance/0134628aa9d3964dabfef3479178c0eb8e0a934c/LICENSE"
     }
   ],
+  "lancedb@0.42.1": [
+    {
+      "file": "lancedb--lancedb--b21c885fcced--LICENSE",
+      "source": "https://raw.githubusercontent.com/lancedb/lancedb/b21c885fcced6deeaa8b13111d09eb06742c1361/LICENSE"
+    }
+  ],
+  "lindera-dictionary@3.0.7": [
+    {
+      "file": "lindera--lindera--d135c2821f65--LICENSE",
+      "source": "https://raw.githubusercontent.com/lindera/lindera/d135c2821f65eb1becbbd4835cf2c1a5d0c2045e/LICENSE"
+    }
+  ],
+  "lindera@3.0.7": [
+    {
+      "file": "lindera--lindera--d135c2821f65--LICENSE",
+      "source": "https://raw.githubusercontent.com/lindera/lindera/d135c2821f65eb1becbbd4835cf2c1a5d0c2045e/LICENSE"
+    }
+  ],
+  "objc2-core-foundation@0.3.2": [
+    {
+      "attribution": "Mads Marquart and the objc2 contributors; Zlib OR Apache-2.0 OR MIT declared in published Cargo.toml and https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md, used under MIT",
+      "file": "MIT-permission.txt",
+      "source": "https://raw.githubusercontent.com/spdx/license-list-data/c4a7237ec8f4654e867546f9f409749300f1bf4c/text/MIT.txt"
+    }
+  ],
+  "objc2-core-services@0.3.2": [
+    {
+      "attribution": "Mads Marquart and the objc2 contributors; Zlib OR Apache-2.0 OR MIT declared in published Cargo.toml and https://raw.githubusercontent.com/madsmtm/objc2/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md, used under MIT",
+      "file": "MIT-permission.txt",
+      "source": "https://raw.githubusercontent.com/spdx/license-list-data/c4a7237ec8f4654e867546f9f409749300f1bf4c/text/MIT.txt"
+    }
+  ],
   "pco@1.0.4": [
     {
       "file": "pcodec--9fa6d040b4fa--LICENSE",
@@ -168,6 +231,42 @@
     {
       "file": "rust-1.98.0--LICENSE-MIT",
       "source": "https://raw.githubusercontent.com/rust-lang/rust/88d9e12ae178fab0fb5cc050a94da85685d449ea/LICENSE-MIT"
+    }
+  ],
+  "tree-sitter-cpp@0.23.4": [
+    {
+      "file": "tree-sitter--tree-sitter-cpp--f41e1a044c8a--LICENSE",
+      "source": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-cpp/f41e1a044c8a84ea9fa8577fdd2eab92ec96de02/LICENSE"
+    }
+  ],
+  "tree-sitter-java@0.23.5": [
+    {
+      "file": "tree-sitter--tree-sitter-java--94703d5a6bed--LICENSE",
+      "source": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-java/94703d5a6bed02b98e438d7cad1136c01a60ba2c/LICENSE"
+    }
+  ],
+  "tree-sitter-json@0.24.8": [
+    {
+      "file": "tree-sitter--tree-sitter-json--ee35a6ebefce--LICENSE",
+      "source": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-json/ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24/LICENSE"
+    }
+  ],
+  "tree-sitter-lua@0.5.0": [
+    {
+      "file": "tree-sitter-grammars--tree-sitter-lua--10fe0054734e--LICENSE.md",
+      "source": "https://raw.githubusercontent.com/tree-sitter-grammars/tree-sitter-lua/10fe0054734eec83049514ea2e718b2a56acd0c9/LICENSE.md"
+    }
+  ],
+  "tree-sitter-ruby@0.23.1": [
+    {
+      "file": "tree-sitter--tree-sitter-ruby--71bd32fb7607--LICENSE",
+      "source": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-ruby/71bd32fb7607035768799732addba884a37a6210/LICENSE"
+    }
+  ],
+  "tree-sitter-typescript@0.23.2": [
+    {
+      "file": "tree-sitter--tree-sitter-typescript--f975a621f4e7--LICENSE",
+      "source": "https://raw.githubusercontent.com/tree-sitter/tree-sitter-typescript/f975a621f4e7f532fe322e13c4f79495e0a7b2e7/LICENSE"
     }
   ],
   "valuable@0.1.1": [
