@@ -50,8 +50,9 @@ const implementation = require(
   getRepoStatus(dir?: string): Promise<RepoStatus>;
   formatRepoContext(
     status: RepoStatus,
-    options?: { subagent?: boolean; session?: boolean },
+    options?: { subagent?: boolean; session?: boolean; noPerson?: boolean },
   ): string;
+  noPersonAt(env?: NodeJS.ProcessEnv): boolean;
   recordDeclined(dir?: string): { root: string; home: string };
   clearDeclined(dir: string, home?: string): number;
 };
@@ -60,6 +61,7 @@ export const {
   readRepoStatus,
   getRepoStatus,
   formatRepoContext,
+  noPersonAt,
   recordDeclined,
   clearDeclined,
 } = implementation;

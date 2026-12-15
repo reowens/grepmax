@@ -746,6 +746,11 @@ When you tell the agent not to index a repo, it runs `gmax decline`, which adds
 the repo root to `declined.json` in the gmax home. Later sessions in that repo
 stop asking. `gmax add` in that repo indexes it and removes the entry.
 
+A Claude Code session with no person at it is told not to index instead of being
+asked to put the question: the hooks read `CLAUDE_CODE_ENTRYPOINT`, and `sdk-cli`
+(the CLI run with `-p` or no terminal) means no person. Any other value, the
+Agent SDK's included, or none, keeps the question.
+
 ### Environment Variables
 
 | Variable                       | Description                                                                                                                               | Default                                 |

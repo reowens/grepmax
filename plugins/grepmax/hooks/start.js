@@ -4,7 +4,11 @@ const {
   readHookInput,
   registeredRootFor,
 } = require("./watch-lease");
-const { getRepoStatus, formatRepoContext } = require("./repo-status");
+const {
+  getRepoStatus,
+  formatRepoContext,
+  noPersonAt,
+} = require("./repo-status");
 
 async function main() {
   const input = await readHookInput();
@@ -16,7 +20,10 @@ async function main() {
     ? ensureSessionLease(input, cwd, { allowStart: true })
     : null;
   const [leased, status] = await Promise.all([leasing, getRepoStatus(cwd)]);
-  let context = formatRepoContext(status, { session: true });
+  let context = formatRepoContext(status, {
+    session: true,
+    noPerson: noPersonAt(),
+  });
   if (leasing && !leased && input.session_id && !isAutostartDisabled())
     context +=
       "\nGmax has not confirmed this session's watch lease yet (daemon offline, starting or slow to answer); later activity retries it.";

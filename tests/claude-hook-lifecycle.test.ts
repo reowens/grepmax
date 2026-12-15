@@ -285,7 +285,12 @@ describe("Claude hook singleton and session ownership", () => {
   });
 });
 
-async function entry(file: string, data: Input) {
+async function entry(
+  file: string,
+  data: Input,
+  noPerson = false,
+  formatOptions: unknown[] = [],
+) {
   const calls: unknown[][] = [];
   const helpers = {
     readHookInput: async () => data,
@@ -308,7 +313,11 @@ async function entry(file: string, data: Input) {
       if (name === "./repo-status")
         return {
           getRepoStatus: async () => ({ indexState: "indexed" }),
-          formatRepoContext: () => "synthetic repo context",
+          formatRepoContext: (_status: unknown, options: unknown) => {
+            formatOptions.push(options);
+            return "synthetic repo context";
+          },
+          noPersonAt: () => noPerson,
         };
       if (name === "node:path") return path;
       if (name === "node:fs") return {};
@@ -349,6 +358,16 @@ describe("Claude entrypoints and quoted installation paths", () => {
       ["ensure", data, data.new_cwd, { allowStart: true }],
     ]);
   });
+  it.each(["start.js", "cwd-changed.js"])(
+    "%s passes whether a person is at the session to the repo text",
+    async (file) => {
+      for (const noPerson of [true, false]) {
+        const formatOptions: unknown[] = [];
+        await entry(file, input, noPerson, formatOptions);
+        expect(formatOptions).toEqual([{ session: true, noPerson }]);
+      }
+    },
+  );
   it("runs installed hooks from a path containing spaces without starting production work", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gmax plugin path "));
     try {
@@ -407,7 +426,7 @@ function repoContext(
   return (
     context.module.exports.formatRepoContext as (
       status: unknown,
-      options?: { subagent?: boolean; session?: boolean },
+      options?: { subagent?: boolean; session?: boolean; noPerson?: boolean },
     ) => string
   )(
     {

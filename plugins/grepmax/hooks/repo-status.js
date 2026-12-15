@@ -347,6 +347,8 @@ function shellQuote(value) {
 // `session` (SessionStart, CwdChanged) leaves that advice out. `subagent`
 // is the status line alone, plus, for a repo with no index, the line telling
 // it not to index: only the main session can put that question to the person.
+// `noPerson` is a session with no person at it (see noPersonAt): it gets the
+// same not-to-index line in place of the question.
 function formatRepoContext(status, options = {}) {
   if (options.subagent) {
     const line =
@@ -364,6 +366,10 @@ function formatRepoContext(status, options = {}) {
     if (status.declined)
       lines.push(
         "gmax (search code by meaning) has not indexed this repo, and the person chose not to index it. Use Grep and rg. Do not offer to index it again unless they ask.",
+      );
+    else if (options.noPerson)
+      lines.push(
+        "gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, and no person is at this session to ask.",
       );
     else
       lines.push(
@@ -419,10 +425,20 @@ async function runStatusCli(args) {
   );
 }
 
+// Claude Code names how a session was launched in CLAUDE_CODE_ENTRYPOINT,
+// which its hooks inherit: `sdk-cli` is the CLI run with no terminal (-p or
+// piped), so no person is there to answer. The Agent SDK's values (`sdk-ts`,
+// `sdk-py`) keep the question, because an SDK app can have a person at it, and
+// so does any other value, or none.
+function noPersonAt(env = process.env) {
+  return env.CLAUDE_CODE_ENTRYPOINT === "sdk-cli";
+}
+
 module.exports = {
   readRepoStatus,
   getRepoStatus,
   formatRepoContext,
+  noPersonAt,
   runStatusCli,
   recordDeclined,
   clearDeclined,

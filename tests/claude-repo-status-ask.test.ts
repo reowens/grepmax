@@ -29,6 +29,7 @@ vi.mock("../src/config", async () => {
 import { registerProject } from "../src/lib/utils/project-registry";
 import {
   formatRepoContext,
+  noPersonAt,
   readRepoStatus,
   recordDeclined,
 } from "../src/lib/utils/repo-status";
@@ -79,6 +80,49 @@ describe("asking before indexing an unindexed repo", () => {
     const text = formatRepoContext(readRepoStatus(repo), { subagent: true });
     expect(text).not.toContain("Ask the person");
     expect(text).toContain("Do not run gmax add");
+  });
+
+  it("tells a session with no person at it not to index instead of asking", () => {
+    const text = formatRepoContext(readRepoStatus(repo), {
+      session: true,
+      noPerson: true,
+    });
+    expect(text).not.toContain("Ask the person");
+    expect(text).not.toContain("gmax decline");
+    expect(text).toContain(
+      "gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, and no person is at this session to ask.",
+    );
+    expect(
+      formatRepoContext(readRepoStatus(repo), { session: true }),
+    ).toContain("Ask the person once whether to index this repo");
+  });
+
+  it("keeps the declined line for a session with no person at it", () => {
+    recordDeclined(repo);
+    const status = readRepoStatus(repo);
+    expect(formatRepoContext(status, { session: true, noPerson: true })).toBe(
+      formatRepoContext(status, { session: true }),
+    );
+  });
+
+  it("reads entrypoint sdk-cli as no person at the session", () => {
+    expect(noPersonAt({ CLAUDE_CODE_ENTRYPOINT: "sdk-cli" })).toBe(true);
+  });
+
+  it.each([
+    undefined,
+    "",
+    "sdk-ts",
+    "sdk-py",
+    "cli",
+    "claude-vscode",
+    "claude-desktop",
+    "local-agent",
+    "remote",
+    "mcp",
+    "SDK-CLI",
+  ])("reads entrypoint %s as a person who may be there", (entrypoint) => {
+    expect(noPersonAt({ CLAUDE_CODE_ENTRYPOINT: entrypoint })).toBe(false);
   });
 
   it("stops asking once a no is recorded, in every subdirectory", () => {

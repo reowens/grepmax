@@ -340,9 +340,28 @@ pub enum Audience {
     Full,
     /// SessionStart and CwdChanged (`{ session: true }`): no semantic-index advice.
     Session,
+    /// A session with no person at it (`{ session: true, noPerson: true }`):
+    /// `Session`, with the not-to-index line in place of the question.
+    NoPersonSession,
     /// SubagentStart (`{ subagent: true }`): the status line alone, plus, for
     /// a repo with no index, the line telling it not to index.
     Subagent,
+}
+
+/// Claude Code names how a session was launched in `CLAUDE_CODE_ENTRYPOINT`,
+/// which its hooks inherit: `sdk-cli` is the CLI run with no terminal (-p or
+/// piped), so no person is there to answer. The Agent SDK's values (`sdk-ts`,
+/// `sdk-py`) keep the question, because an SDK app can have a person at it,
+/// and so does any other value, or none. `noPersonAt()`.
+pub fn session_audience(entrypoint: Option<&str>) -> Audience {
+    match entrypoint {
+        Some("sdk-cli") => Audience::NoPersonSession,
+        _ => Audience::Session,
+    }
+}
+
+fn wants_hint(audience: Audience) -> bool {
+    !matches!(audience, Audience::Session | Audience::NoPersonSession)
 }
 
 fn format_house_context(st: &Map<String, Value>, audience: Audience) -> String {
@@ -359,13 +378,13 @@ fn format_house_context(st: &Map<String, Value>, audience: Audience) -> String {
     if matches!(daemon_state(st), "offline" | "paused" | "initializing") {
         lines.push("Daemon state does not establish query readiness. Do not start services or load models as part of discovery/status.".into());
     }
-    if let Some(h) = hint(st).filter(|_| audience != Audience::Session) {
+    if let Some(h) = hint(st).filter(|_| wants_hint(audience)) {
         lines.push(format!("This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, run {h} first, then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation."));
     }
     lines.join("\n")
 }
 
-/// `formatRepoContext(status, { subagent, session })`.
+/// `formatRepoContext(status, { subagent, session, noPerson })`.
 pub fn format_repo_context(st: &Map<String, Value>, audience: Audience) -> String {
     let house = st.get("houseRules") == Some(&Value::Bool(true));
     if audience == Audience::Subagent {
@@ -385,6 +404,8 @@ pub fn format_repo_context(st: &Map<String, Value>, audience: Audience) -> Strin
         "not_registered" => {
             if st.get("declined") == Some(&Value::Bool(true)) {
                 lines.push("gmax (search code by meaning) has not indexed this repo, and the person chose not to index it. Use Grep and rg. Do not offer to index it again unless they ask.".into());
+            } else if audience == Audience::NoPersonSession {
+                lines.push("gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, and no person is at this session to ask.".into());
             } else {
                 lines.push(format!("gmax has not indexed this repo. gmax searches code by meaning, which answers \"where is X\" or \"how does Y happen\" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add {root} (if the gmax command is missing, install it first with npm install -g grepmax). If they say no, run gmax decline {root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg."));
             }
@@ -399,7 +420,7 @@ pub fn format_repo_context(st: &Map<String, Value>, audience: Audience) -> Strin
     if matches!(daemon, "offline" | "paused" | "initializing") {
         lines.push(format!("Daemon state does not establish query readiness: the gmax daemon is {daemon}, so a search may be slow or fail until it is running."));
     }
-    if let Some(h) = hint(st).filter(|_| audience != Audience::Session) {
+    if let Some(h) = hint(st).filter(|_| wants_hint(audience)) {
         lines.push(format!("This repo has a semantic index: for questions about where or how something happens when you do not know the exact name, search it first with the gmax semantic_search tool if it is in your tool list, otherwise run {h}. Then Read the file:line pointers it returns. Use Grep for exact names and rg for literal text/files. See the grepmax skill or gmax help-agent for result notation."));
     }
     lines.join("\n")
@@ -428,6 +449,49 @@ pub fn run_status_cli(args: &[String]) -> i32 {
     let text = if json_out { super::out::json_stringify(&Value::Object(st)) } else { format_repo_context(&st, Audience::Full) };
     super::out::stdout(&format!("{text}\n"));
     0
+}
+
+#[cfg(test)]
+mod audience_tests {
+    use super::*;
+
+    fn unindexed(declined: bool) -> Map<String, Value> {
+        let v = json!({"repoRoot": "/project", "matchedRoot": null, "indexState": "not_registered", "declined": declined, "houseRules": false, "daemon": {"state": "unobserved"}, "cliHint": null});
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn entrypoints_with_no_person() {
+        assert!(session_audience(Some("sdk-cli")) == Audience::NoPersonSession);
+        for e in [None, Some(""), Some("sdk-ts"), Some("sdk-py"), Some("cli"), Some("claude-vscode"), Some("claude-desktop"), Some("local-agent"), Some("remote"), Some("mcp"), Some("SDK-CLI")] {
+            assert!(session_audience(e) == Audience::Session, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn no_person_session_is_not_asked() {
+        let text = format_repo_context(&unindexed(false), Audience::NoPersonSession);
+        assert!(!text.contains("Ask the person"));
+        assert!(!text.contains("gmax decline"));
+        assert!(text.contains("Do not run gmax add: whether to index is the person's choice, and no person is at this session to ask."));
+        assert!(format_repo_context(&unindexed(false), Audience::Session).contains("Ask the person once whether to index this repo"));
+    }
+
+    #[test]
+    fn no_person_session_keeps_the_declined_line() {
+        let st = unindexed(true);
+        assert_eq!(format_repo_context(&st, Audience::NoPersonSession), format_repo_context(&st, Audience::Session));
+    }
+
+    #[test]
+    fn no_person_session_keeps_the_indexed_lines() {
+        let mut st = unindexed(false);
+        st.insert("indexState".into(), json!("indexed"));
+        st.insert("matchedRoot".into(), json!("/project"));
+        st.insert("cachedChunks".into(), json!(12));
+        st.insert("cliHint".into(), json!("gmax \"<concept>\" --root '/project' --agent"));
+        assert_eq!(format_repo_context(&st, Audience::NoPersonSession), format_repo_context(&st, Audience::Session));
+    }
 }
 
 #[cfg(test)]

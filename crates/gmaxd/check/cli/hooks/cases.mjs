@@ -85,6 +85,16 @@ export function CASES(ctx) {
   add({ name: "start: quoted unicode root", hook: "start", input: start(L.QUOTED) });
   add({ name: "start: unregistered repo asks once", hook: "start", input: start(L.OTHER) });
   add({ name: "start: plain directory", hook: "start", input: start(L.PLAIN) });
+  for (const entrypoint of ["sdk-cli", "sdk-ts", "sdk-py", "cli", "claude-vscode", ""])
+    add({ name: `start: unregistered repo, entrypoint '${entrypoint}'`, hook: "start", input: start(L.OTHER), env: { CLAUDE_CODE_ENTRYPOINT: entrypoint } });
+  add({
+    name: "start: declined repo, no person at the session",
+    hook: "start",
+    input: start(L.OTHER),
+    env: { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" },
+    setup: (x) => x.write(path.join(L.GDIR, "declined.json"), { roots: [L.OTHER] }),
+  });
+  add({ name: "start: indexed repo, no person at the session", hook: "start", input: start(L.REPO), env: { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" } });
   add({
     name: "start: declined repo",
     hook: "start",
@@ -261,6 +271,7 @@ export function CASES(ctx) {
 
   // --- CwdChanged ---------------------------------------------------------------
   add({ name: "cwd-changed: repo to unregistered", hook: "cwd-changed", input: cwdChanged(L.REPO, L.OTHER) });
+  add({ name: "cwd-changed: repo to unregistered, no person at the session", hook: "cwd-changed", input: cwdChanged(L.REPO, L.OTHER), env: { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" } });
   add({ name: "cwd-changed: unregistered to repo", hook: "cwd-changed", input: cwdChanged(L.OTHER, L.REPO) });
   add({ name: "cwd-changed: within one repo", hook: "cwd-changed", input: cwdChanged(L.SUB, L.REPO) });
   add({ name: "cwd-changed: repo to nested project", hook: "cwd-changed", input: cwdChanged(L.REPO, L.NESTED) });

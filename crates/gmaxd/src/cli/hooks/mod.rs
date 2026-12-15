@@ -7,7 +7,7 @@ mod lease;
 mod pre_grep;
 
 use super::footer::truthy;
-use super::repo_status::{Audience, format_repo_context, get_repo_status};
+use super::repo_status::{Audience, format_repo_context, get_repo_status, session_audience};
 use input::{Crash, Dir, field, read_hook_input};
 use lease::Leases;
 use serde_json::{Map, Value, json};
@@ -44,6 +44,11 @@ fn emit(event: &str, context: &str) {
     super::out::stdout(&super::out::json_stringify(&body));
 }
 
+/// `noPersonAt()`: the session's audience from `CLAUDE_CODE_ENTRYPOINT`.
+fn session() -> Audience {
+    session_audience(std::env::var("CLAUDE_CODE_ENTRYPOINT").ok().as_deref())
+}
+
 /// `getRepoStatus(dir)`.
 fn repo_status(dir: &Dir) -> Result<Map<String, Value>, Crash> {
     Ok(get_repo_status(Some(&dir.status_path()?)))
@@ -63,7 +68,7 @@ fn start() -> Result<(), Crash> {
         (leased, status)
     });
     let leased = leased.transpose()?;
-    let mut context = format_repo_context(&status?, Audience::Session);
+    let mut context = format_repo_context(&status?, session());
     if leased == Some(false) && truthy(input.get("session_id")) && !leases.autostart_disabled() {
         context.push_str("\nGmax has not confirmed this session's watch lease yet (daemon offline, starting or slow to answer); later activity retries it.");
     }
@@ -94,7 +99,7 @@ fn cwd_changed() -> Result<(), Crash> {
         }
     }
     leases.ensure(&input, &new_cwd, true, false)?;
-    emit("CwdChanged", &format_repo_context(&repo_status(&new_cwd)?, Audience::Session));
+    emit("CwdChanged", &format_repo_context(&repo_status(&new_cwd)?, session()));
     Ok(())
 }
 
