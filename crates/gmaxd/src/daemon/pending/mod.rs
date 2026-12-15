@@ -339,12 +339,25 @@ fn failed(ctx: &Ctx, root: &str, name: &str, start: Instant, stop: &AtomicBool, 
         return Ok(());
     }
     eprintln!("[daemon] indexPendingProject failed for {name} after {ms}ms: {e:#}");
-    if e.downcast_ref::<RegistryConflict>().is_none()
-        && let Some(mut project) = get_project_raw(&ctx.home, root)?
-    {
-        project.insert("status".into(), json!("error"));
-        register_project(&ctx.home, &project)?;
-        schedule_retry(ctx, root);
+    if e.downcast_ref::<RegistryConflict>().is_some() {
+        return Ok(());
+    }
+    // The retry comes first, so a registry that refuses the `error` mark
+    // cannot leave the project with no retry until the next start.
+    let marked = match get_project_raw(&ctx.home, root) {
+        Ok(None) => return Ok(()),
+        Ok(Some(mut project)) => {
+            project.insert("status".into(), json!("error"));
+            schedule_retry(ctx, root);
+            register_project(&ctx.home, &project)
+        }
+        Err(read) => {
+            schedule_retry(ctx, root);
+            Err(read)
+        }
+    };
+    if let Err(write) = marked {
+        eprintln!("[daemon] indexPendingProject could not mark {name} error: {write:#}");
     }
     Ok(())
 }
