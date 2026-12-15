@@ -18,8 +18,11 @@
 # GMAX_MUSL_JOBS        cargo jobs (default 4)
 # GMAX_MUSL_IMAGE       container image (default alpine:edge)
 # DOCKER                container command (default docker)
+# GMAX_LMDB_JS_DIR      lmdb-js 3.5.12, mounted read-only for lmdb-js/build.rs
+#                       (default the repo's node_modules/lmdb), so a `git archive`
+#                       export with no node_modules builds
 #
-# Needs `pnpm install` in the repo first (lmdb-js/build.rs reads node_modules/lmdb)
+# Needs `pnpm install` in the repo first, or GMAX_LMDB_JS_DIR,
 # and network access in the container (apk, rustup, crates.io, the Kotlin crate).
 set -eu
 
@@ -70,10 +73,13 @@ esac
 out=${GMAX_MUSL_TARGET_DIR:-$repo/crates/gmaxd/target}
 cache=${GMAX_MUSL_CACHE:-$out/musl-cache}
 mkdir -p "$out" "$cache"
+lmdb=$(cd "${GMAX_LMDB_JS_DIR:-$repo/node_modules/lmdb}" && pwd -P)
 for arch in $arches; do
-  ${DOCKER:-docker} run --rm --platform linux/amd64 \
+  # --init: cargo is not PID 1, so a stopped run (timeout, Ctrl-C) stops the
+  # build; the target folder keeps what finished and the next run resumes.
+  ${DOCKER:-docker} run --rm --init --platform linux/amd64 \
     -e GMAX_MUSL_RUST="${GMAX_MUSL_RUST:-1.98.0}" -e GMAX_MUSL_JOBS="${GMAX_MUSL_JOBS:-4}" \
-    -v "$repo:/src:ro" -v "$out:/out" -v "$cache:/cache" \
+    -v "$repo:/src:ro" -v "$out:/out" -v "$cache:/cache" -v "$lmdb:/lmdb-js:ro" -e GMAX_LMDB_JS_DIR=/lmdb-js \
     "${GMAX_MUSL_IMAGE:-alpine:edge}" sh /src/scripts/build-musl.sh --inside "$arch"
   echo "$out/$arch-unknown-linux-musl/release/gmaxd"
 done

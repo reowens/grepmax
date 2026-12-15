@@ -7,25 +7,20 @@
 // which `postbuild` copies to `dist/vendor/gmaxd/` for the launcher.
 //
 // Takes binaries already built: <binaries>/<platform>/gmaxd[.exe]. It never
-// builds and never publishes.
+// builds and never publishes. A release packs through assemble-gmaxd.mjs,
+// which checks each platform's proof first and adds the source digest and
+// each binary's THIRD-PARTY-NOTICES.txt.
 //
 //   node scripts/pack-platforms.mjs --binaries <dir> [--out npm] [--require-all]
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-export const PLATFORMS = {
-  "darwin-arm64": { os: "darwin", cpu: "arm64", target: "aarch64-apple-darwin", file: "gmaxd" },
-  "linux-x64-gnu": { os: "linux", cpu: "x64", libc: "glibc", target: "x86_64-unknown-linux-gnu", file: "gmaxd" },
-  "linux-arm64-gnu": { os: "linux", cpu: "arm64", libc: "glibc", target: "aarch64-unknown-linux-gnu", file: "gmaxd" },
-  "linux-x64-musl": { os: "linux", cpu: "x64", libc: "musl", target: "x86_64-unknown-linux-musl", file: "gmaxd" },
-  "linux-arm64-musl": { os: "linux", cpu: "arm64", libc: "musl", target: "aarch64-unknown-linux-musl", file: "gmaxd" },
-  "win32-x64-msvc": { os: "win32", cpu: "x64", target: "x86_64-pc-windows-msvc", file: "gmaxd.exe" },
-  "win32-arm64-msvc": { os: "win32", cpu: "arm64", target: "aarch64-pc-windows-msvc", file: "gmaxd.exe" },
-};
+export const { PLATFORMS } = createRequire(import.meta.url)("./gmaxd-acceptance.cjs");
 
 export const packageName = (main, key) => `${main}-${key}`;
 
@@ -69,7 +64,7 @@ function sha256(file) {
 }
 
 /** Writes the platform packages and the manifest; returns the manifest. Throws on any refusal. */
-export function pack({ root = ROOT, binaries, out, requireAll = false }) {
+export function pack({ root = ROOT, binaries, out, requireAll = false, sourceSha256, notices = {} }) {
   const main = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const found = Object.keys(PLATFORMS).filter((key) => fs.existsSync(path.join(binaries, key, PLATFORMS[key].file)));
   if (!found.length) throw new Error(`no binaries under ${binaries}: expected <platform>/gmaxd for one of ${Object.keys(PLATFORMS).join(", ")}`);
@@ -83,7 +78,7 @@ export function pack({ root = ROOT, binaries, out, requireAll = false }) {
       throw new Error(`package.json optionalDependencies must pin ${name} to ${main.version}`);
     }
   }
-  const manifest = { schemaVersion: 1, version: main.version, binaries: {} };
+  const manifest = { schemaVersion: 1, version: main.version, ...(sourceSha256 ? { sourceSha256 } : {}), binaries: {} };
   for (const key of found) {
     const spec = PLATFORMS[key];
     const source = path.join(binaries, key, spec.file);
@@ -97,6 +92,7 @@ export function pack({ root = ROOT, binaries, out, requireAll = false }) {
     fs.copyFileSync(source, binary);
     fs.chmodSync(binary, 0o755);
     fs.copyFileSync(path.join(root, "LICENSE"), path.join(dir, "LICENSE"));
+    if (notices[key]) fs.copyFileSync(notices[key], path.join(dir, "THIRD-PARTY-NOTICES.txt"));
     const pkg = {
       name,
       version: main.version,
@@ -104,7 +100,7 @@ export function pack({ root = ROOT, binaries, out, requireAll = false }) {
       os: [spec.os],
       cpu: [spec.cpu],
       ...(spec.libc ? { libc: [spec.libc] } : {}),
-      files: [spec.file, "LICENSE"],
+      files: [spec.file, "LICENSE", ...(notices[key] ? ["THIRD-PARTY-NOTICES.txt"] : [])],
       license: main.license,
       repository: main.repository,
     };
