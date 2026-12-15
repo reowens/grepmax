@@ -111,11 +111,11 @@ test('each precondition refuses with 1 plain line', t => {
   fs.writeFileSync(path.join(native, 'gmax-bounded-maintenance-linux-x64'), 'restored');
 
   fs.rmSync(path.join(gmaxd, 'acceptance.json'));
-  fs.rmSync(path.join(gmaxd, 'win32-arm64-msvc'), { recursive: true });
-  assert.equal(line(), `Assembled native gmax packages missing in ${gmaxd}: acceptance.json, win32-arm64-msvc/; run scripts/assemble-gmaxd.mjs --release`);
+  fs.rmSync(path.join(gmaxd, 'linux-arm64-musl'), { recursive: true });
+  assert.equal(line(), `Assembled native gmax packages missing in ${gmaxd}: acceptance.json, linux-arm64-musl/; run scripts/assemble-gmaxd.mjs --release`);
   fs.writeFileSync(path.join(gmaxd, 'acceptance.json'), '{}');
-  fs.mkdirSync(path.join(gmaxd, 'win32-arm64-msvc'));
-  fs.writeFileSync(path.join(gmaxd, 'win32-arm64-msvc', 'package.json'), '{}');
+  fs.mkdirSync(path.join(gmaxd, 'linux-arm64-musl'));
+  fs.writeFileSync(path.join(gmaxd, 'linux-arm64-musl', 'package.json'), '{}');
 
   assert.match(line({ toolchain: { actual: { node: 'v26.13.2', npm: '10.9.0' }, expected: toolchain } }), /^npm 10\.9\.0 differs from release\.yml's npm 12\.2\.3/);
 

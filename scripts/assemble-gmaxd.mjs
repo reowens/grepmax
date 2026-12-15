@@ -13,7 +13,7 @@
 //
 // --release applies the release rules (gmaxd-acceptance.cjs: exact targets,
 // a run on each platform, the harnesses, license texts) and implies
-// --require-all (all 7 platforms). Every refusal is printed before it exits.
+// --require-all (all 5 platforms). Every refusal is printed before it exits.
 //
 //   node scripts/assemble-gmaxd.mjs --results <dir> [--out npm] [--require-all] [--release]
 import crypto from "node:crypto";

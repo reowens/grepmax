@@ -60,7 +60,7 @@ test('complete results assemble under the release rules and pass the release pre
   assert.equal(acceptance.release, true);
   const pkg = JSON.parse(fs.readFileSync(path.join(out, 'linux-arm64-musl', 'package.json'), 'utf8'));
   assert.deepEqual([pkg.name, pkg.os, pkg.cpu, pkg.libc, pkg.files], ['grepmax-linux-arm64-musl', ['linux'], ['arm64'], ['musl'], ['gmaxd', 'LICENSE', 'THIRD-PARTY-NOTICES.txt']]);
-  assert.equal(fs.readFileSync(path.join(out, 'win32-x64-msvc', 'THIRD-PARTY-NOTICES.txt'), 'utf8'), 'notices for win32-x64-msvc');
+  assert.equal(fs.readFileSync(path.join(out, 'darwin-arm64', 'THIRD-PARTY-NOTICES.txt'), 'utf8'), 'notices for darwin-arm64');
   const result = prepare(root, path.join(out, 'manifest.json'));
   assert.equal(result.status, 0, result.stderr);
   for (const name of ['manifest.json', 'acceptance.json']) {

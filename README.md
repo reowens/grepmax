@@ -71,8 +71,6 @@ Requires **Node.js 22.12.0 or newer**, for npm and the small launcher behind `gm
 | `grepmax-linux-arm64-gnu`  | Linux arm64, glibc 2.28 or newer | `gmaxd`     |
 | `grepmax-linux-x64-musl`   | Linux x64, musl (Alpine)         | `gmaxd`     |
 | `grepmax-linux-arm64-musl` | Linux arm64, musl (Alpine)       | `gmaxd`     |
-| `grepmax-win32-x64-msvc`   | Windows x64                      | `gmaxd.exe` |
-| `grepmax-win32-arm64-msvc` | Windows arm64                    | `gmaxd.exe` |
 
 **The launcher.** `gmax` on PATH is `dist/launcher.js`. It finds the platform package, checks that its version matches, checks the binary's size and SHA-256 against the manifest `grepmax` carries, and runs it with the same arguments, passing stdio, the exit code and signals through. The first call hashes the binary and runs its `--version`, and records the result beside the manifest; later calls skip both while the file is unchanged. In a dry run of the packages on 1 Linux machine, the first `gmax --version` took 0.21 s and later ones 0.05 s. An install folder the launcher cannot write to (a root-owned global install) cannot record the result, so every call pays the hash.
 
@@ -92,7 +90,7 @@ apk add onnxruntime
 
 The binary needs ONNX Runtime 1.30 or newer, which Alpine edge ships; Alpine 3.23's 1.23 is too old and is refused. The musl binary looks for `libonnxruntime.so.1` in `/usr/lib`, `/usr/local/lib` and `/lib`, and `add`, `index` and `search` name `apk add onnxruntime` when it is missing. On glibc Linux, macOS and Windows, ONNX Runtime comes from the `onnxruntime-node` dependency, with nothing to install.
 
-**macOS** binaries carry an ad hoc signature. **Windows** binaries are built with zig on Linux and are not code-signed, so Windows Smart App Control blocks them where it is on.
+**macOS** binaries carry an ad hoc signature. **Windows** has no native package in this release: `gmax` there prints that the native manifest has no binary for the platform and exits 1.
 
 **Upgrading.** After `npm install -g grepmax@latest`, run `gmax plugin update` to refresh the agent integrations. Installing never edits your agent configuration or your gmax home.
 

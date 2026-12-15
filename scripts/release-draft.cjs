@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // After `npm version` has pushed v<version>: rebuild the archive the way
-// release.yml rebuilds it, pack the 7 native gmax platform packages that
+// release.yml rebuilds it, pack the 5 native gmax platform packages that
 // scripts/assemble-gmaxd.mjs --release assembled, write the source receipt,
 // attach all of them to a draft GitHub release and print the release.yml
 // dispatch.
@@ -14,7 +14,7 @@ const { spawnSync } = require('node:child_process');
 const REPO = 'reowens/grepmax';
 const NATIVE_FILES = ['manifest.json', 'acceptance.json', 'THIRD-PARTY-NOTICES.txt',
   'gmax-bounded-maintenance-darwin-arm64', 'gmax-bounded-maintenance-linux-x64'];
-const GMAXD_PLATFORMS = ['darwin-arm64', 'linux-x64-gnu', 'linux-arm64-gnu', 'linux-x64-musl', 'linux-arm64-musl', 'win32-x64-msvc', 'win32-arm64-msvc'];
+const GMAXD_PLATFORMS = ['darwin-arm64', 'linux-x64-gnu', 'linux-arm64-gnu', 'linux-x64-musl', 'linux-arm64-musl'];
 const USAGE = 'Usage: node scripts/release-draft.cjs [--dry-run] [--dispatch] [--native <dir>] [--gmaxd <dir>] [--out <dir>] [--notes-file <file>]';
 
 function parseArgs(argv) {

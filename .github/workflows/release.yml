@@ -33,7 +33,7 @@ jobs:
   publish-npm:
     if: github.repository == 'reowens/grepmax' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # 8 packages: the 7 native gmax platform packages, then grepmax.
+    # 6 packages: the 5 native gmax platform packages, then grepmax.
     timeout-minutes: 90
     permissions:
       contents: write
@@ -101,7 +101,7 @@ jobs:
                   entry = package.getmember('package/dist/vendor/gmaxd/' + name)
                   assert entry.isfile(), 'Native gmax manifest is not a regular file'
                   (gmaxd / name).write_bytes(package.extractfile(entry).read())
-          # The 7 native gmax packages: each archive is the one the receipt
+          # The 5 native gmax packages: each archive is the one the receipt
           # names, and its binary is the one the main archive's manifest names.
           binaries = json.loads((root / 'gmaxd/manifest.json').read_text())['binaries']
           platforms = receipt.get('platforms', {})
