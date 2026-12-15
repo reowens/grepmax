@@ -224,10 +224,13 @@ pub struct LocalSync {
     pub chunk_count: f64,
     fingerprint: Option<String>,
     rebuild_id: Option<String>,
+    /// The generation the rows were embedded at, which the stamp records.
+    generation: crate::generation::Generation,
 }
 
 /// Node's direct mode: the project's store and MetaCache under a shared
-/// lease (none on a dry run), embedded by gmaxd's ONNX embedder on the configured generation.
+/// lease (none on a dry run), embedded by gmaxd's ONNX embedder on the configured generation:
+/// the `small` or `standard` tier's own model, at the configured table width.
 pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<AtomicBool>>, progress: Arc<Mutex<Progress>>) -> anyhow::Result<LocalSync> {
     use crate::index::worker::EmbedWorker;
     use crate::lease::{Options, StoreLease};
@@ -235,14 +238,17 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
     let entry = get_project_raw(&home, root)?;
     let field = |k: &str| entry.as_ref().and_then(|e| e.get(k)).and_then(Value::as_str).map(str::to_string);
     let (fingerprint, rebuild_id) = (field("embeddingFingerprint"), field("rebuildId"));
-    let mark = crate::generation::configured_mark(&home)?;
+    let config = crate::generation::config::read_global_config(&home);
+    let generation = crate::cli::embed_local::sync_generation(&config).unwrap_or_else(crate::generation::embedder_generation);
+    let mark = crate::generation::configured_mark_for(&home, &generation)?;
+    let vector_dim = crate::cli::embed_local::table_dim(&config);
     let paths = crate::cli::project::ensure_project_paths(root);
     let options = SyncOptions {
         project_root: root.to_string(),
         reset,
         dry_run,
         stop,
-        generation: crate::generation::project::ProjectGeneration::for_mark(Some(&mark)),
+        generation: Some(crate::generation::project::ProjectGeneration { home: crate::generation::default_home(), generation: generation.clone() }),
         generation_mark: Some(mark),
         on_progress: Some(Box::new(move |p: &SyncProgress| {
             if let Ok(mut pr) = progress.lock() {
@@ -294,7 +300,8 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let started = Instant::now();
         rt.block_on(async {
-            let db = crate::write::table::WriteTable::connect(&paths.lancedb_dir).await?;
+            let mut db = crate::write::table::WriteTable::connect(&paths.lancedb_dir).await?;
+            db.vector_dim = vector_dim;
             let result = initial_sync(&db, meta, &worker, &options).await?;
             if !dry_run && (result.indexed > 0 || result.stale > 0 || result.final_policy_deletes > 0) {
                 let fts = Instant::now();
@@ -309,7 +316,7 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
                 let table = db.ensure_table().await?;
                 table.count_rows(Some(crate::write::table::path_starts_with(&prefix))).await? as f64
             };
-            Ok::<_, anyhow::Error>(LocalSync { result, chunk_count, fingerprint, rebuild_id })
+            Ok::<_, anyhow::Error>(LocalSync { result, chunk_count, fingerprint, rebuild_id, generation })
         })
     })();
     let released = lease.as_mut().map_or(Ok(()), |l| l.release());
@@ -337,7 +344,7 @@ pub fn stamp(root: &str, name: &str, synced: &LocalSync, chunker_version: f64) -
         &FullSyncStamp {
             root: root.to_string(),
             name: Some(name.to_string()),
-            generation: crate::generation::embedder_generation(),
+            generation: synced.generation.clone(),
             embed_mode,
             chunk_count: synced.chunk_count,
             chunker_version,

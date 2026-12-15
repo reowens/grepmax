@@ -12,12 +12,15 @@
 //! empty string. With no `(?-i:` group, the text itself is canonicalized, so
 //! backreferences compare case-insensitively as JavaScript's do.
 //!
-//! What fancy-regex cannot express is refused with a reason: a
+//! What fancy-regex cannot express runs on a small backtracking matcher over
+//! the same parse (`Node`, `Matcher`), as JavaScript's own matcher does: a
 //! backreference to a group inside a repeated part (JavaScript clears it on
 //! each repetition), a backreference inside a lookbehind (JavaScript matches
-//! it right to left), a case-insensitive backreference in a pattern that
-//! also turns case-insensitivity off, and what fancy-regex cannot compile,
-//! such as a lookbehind of no fixed length.
+//! a lookbehind right to left), a case-insensitive backreference in a
+//! pattern that also turns case-insensitivity off, and what fancy-regex
+//! cannot compile, such as a lookbehind of no fixed length or
+//! `a{2147483647}`. A match past the matcher's step budget counts as no
+//! match, as one past fancy-regex's backtracking limit does.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -25,44 +28,52 @@ use std::sync::OnceLock;
 /// A compiled `new RegExp(source, "i")`.
 #[derive(Debug)]
 pub struct JsRegex {
-    re: fancy_regex::Regex,
-    fold: bool,
+    engine: Engine,
+}
+
+#[derive(Debug)]
+enum Engine {
+    Fancy { re: fancy_regex::Regex, fold: bool },
+    Backtrack { node: Node, groups: usize },
 }
 
 impl JsRegex {
     /// `regex.test(text)`; a match that exceeds fancy-regex's backtracking
-    /// limit counts as no match.
+    /// limit or the matcher's step budget counts as no match.
     pub fn is_match(&self, text: &str) -> bool {
-        let units: String = text.encode_utf16().map(|u| unit_char(if self.fold { canon(u) } else { u })).collect();
-        self.re.is_match(&units).unwrap_or(false)
+        match &self.engine {
+            Engine::Fancy { re, fold } => {
+                let units: String = text.encode_utf16().map(|u| unit_char(if *fold { canon(u) } else { u })).collect();
+                re.is_match(&units).unwrap_or(false)
+            }
+            Engine::Backtrack { node, groups } => {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                Matcher::test(node, *groups, &units)
+            }
+        }
     }
 }
 
-/// `new RegExp(source, "i")`: `Ok(None)` where JavaScript throws, `Err` with
-/// the reason where fancy-regex cannot say the same.
-pub fn new_regexp_i(source: &str) -> Result<Option<JsRegex>, String> {
+/// `new RegExp(source, "i")`: `None` where JavaScript throws.
+pub fn new_regexp_i(source: &str) -> Option<JsRegex> {
     let src: Vec<u16> = source.encode_utf16().collect();
     let scan = prescan(&src);
     let mut p = Parser { src: &src, pos: 0, scan, groups: vec![], named: vec![], path: vec![], disjunctions: 0, backrefs: vec![], behind: 0, case_off: false };
     let flags = Flags { i: true, m: false, s: false };
-    let Ok(body) = p.disjunction(flags) else { return Ok(None) };
+    let Ok((body, node)) = p.disjunction(flags) else { return None };
     if p.pos < src.len() {
-        return Ok(None); // an unmatched `)`
+        return None; // an unmatched `)`
     }
-    for b in &p.backrefs {
-        if b.behind {
-            return Err("a backreference inside a lookbehind, which JavaScript matches right to left".into());
-        }
-        if b.targets.iter().any(|&n| p.groups[n - 1].repeated) {
-            return Err("a backreference to a group inside a repeated part, which JavaScript clears on each repetition".into());
-        }
-        if p.case_off && b.ignore_case && !b.targets.is_empty() {
-            return Err("a case-insensitive backreference in a pattern that also turns case-insensitivity off".into());
-        }
+    let backtrack = || Some(JsRegex { engine: Engine::Backtrack { node, groups: p.groups.len() } });
+    let fancy_cannot = p.backrefs.iter().any(|b| {
+        b.behind || b.targets.iter().any(|&n| p.groups[n - 1].repeated) || (p.case_off && b.ignore_case && !b.targets.is_empty())
+    });
+    if fancy_cannot {
+        return backtrack();
     }
     match fancy_regex::Regex::new(&body) {
-        Ok(re) => Ok(Some(JsRegex { re, fold: !p.case_off })),
-        Err(e) => Err(format!("what fancy-regex cannot compile ({e})")),
+        Ok(re) => Some(JsRegex { engine: Engine::Fancy { re, fold: !p.case_off } }),
+        Err(_) => backtrack(),
     }
 }
 
@@ -114,6 +125,12 @@ fn unit_char(u: u16) -> char {
 /// A set of UTF-16 units.
 #[derive(Clone)]
 struct Set(Vec<u64>);
+
+impl std::fmt::Debug for Set {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.ranges()).finish()
+    }
+}
 
 impl Set {
     fn empty() -> Set {
@@ -407,33 +424,40 @@ impl Parser<'_> {
         }
     }
 
-    fn disjunction(&mut self, flags: Flags) -> Result<String, Throw> {
+    fn disjunction(&mut self, flags: Flags) -> Result<(String, Node), Throw> {
         let id = self.disjunctions;
         self.disjunctions += 1;
         let mut alts = vec![];
+        let mut nodes = vec![];
         loop {
             self.path.push((id, alts.len()));
             let alt = self.alternative(flags);
             self.path.pop();
-            alts.push(alt?);
+            let (s, n) = alt?;
+            alts.push(s);
+            nodes.push(n);
             if !self.eat('|') {
-                return Ok(alts.join("|"));
+                let node = if nodes.len() == 1 { nodes.pop().unwrap_or(Node::Seq(vec![])) } else { Node::Alt(nodes) };
+                return Ok((alts.join("|"), node));
             }
         }
     }
 
-    fn alternative(&mut self, flags: Flags) -> Result<String, Throw> {
+    fn alternative(&mut self, flags: Flags) -> Result<(String, Node), Throw> {
         let mut out = String::new();
+        let mut nodes = vec![];
         while let Some(c) = self.peek() {
             if c == u('|') || c == u(')') {
                 break;
             }
-            out.push_str(&self.term(flags)?);
+            let (s, n) = self.term(flags)?;
+            out.push_str(&s);
+            nodes.push(n);
         }
-        Ok(out)
+        Ok((out, Node::Seq(nodes)))
     }
 
-    fn term(&mut self, flags: Flags) -> Result<String, Throw> {
+    fn term(&mut self, flags: Flags) -> Result<(String, Node), Throw> {
         let c = self.peek().ok_or(Throw)?;
         let lt = || emit_set(&Set::of(LINE_TERMINATORS));
         let word = || emit_set(&Set::of(WORD));
@@ -441,21 +465,21 @@ impl Parser<'_> {
         match c {
             0x5E => {
                 self.pos += 1;
-                return Ok(if flags.m { format!("(?:^|(?<={}))", lt()) } else { "^".into() });
+                return Ok((if flags.m { format!("(?:^|(?<={}))", lt()) } else { "^".into() }, Node::Start(flags.m)));
             }
             0x24 => {
                 self.pos += 1;
-                return Ok(if flags.m { format!("(?:$|(?={}))", lt()) } else { "$".into() });
+                return Ok((if flags.m { format!("(?:$|(?={}))", lt()) } else { "$".into() }, Node::End(flags.m)));
             }
             0x5C if self.at(1) == Some(u('b')) => {
                 self.pos += 2;
                 let word = word();
-                return Ok(format!("(?:(?<={word})(?!{word})|(?<!{word})(?={word}))"));
+                return Ok((format!("(?:(?<={word})(?!{word})|(?<!{word})(?={word}))"), Node::Boundary(true)));
             }
             0x5C if self.at(1) == Some(u('B')) => {
                 self.pos += 2;
                 let word = word();
-                return Ok(format!("(?:(?<={word})(?={word})|(?<!{word})(?!{word}))"));
+                return Ok((format!("(?:(?<={word})(?={word})|(?<!{word})(?!{word}))"), Node::Boundary(false)));
             }
             0x28 if self.at(1) == Some(u('?')) && self.at(2) == Some(u('<')) && matches!(self.at(3), Some(0x3D | 0x21)) => {
                 let negative = self.at(3) == Some(u('!'));
@@ -463,21 +487,22 @@ impl Parser<'_> {
                 self.behind += 1;
                 let body = self.disjunction(flags);
                 self.behind -= 1;
-                let body = body?;
+                let (body, node) = body?;
                 if !self.eat(')') {
                     return Err(Throw);
                 }
-                return Ok(format!("(?<{}{body})", if negative { '!' } else { '=' }));
+                let look = Node::Look { node: Box::new(node), ahead: false, negative };
+                return Ok((format!("(?<{}{body})", if negative { '!' } else { '=' }), look));
             }
             _ => {}
         }
         let groups_before = self.groups.len();
-        let (atom, lookahead) = self.atom(flags)?;
-        let Some((min, max, lazy)) = self.quantifier()? else { return Ok(atom) };
+        let (atom, node, lookahead) = self.atom(flags)?;
+        let Some((min, max, lazy)) = self.quantifier()? else { return Ok((atom, node)) };
         if lookahead {
             // Each repetition of a lookahead matches the empty string, so past
             // its minimum none is kept; below it, 1 stands for all.
-            return Ok(if min == 0 { format!("(?:(?!){atom}|)") } else { atom });
+            return Ok(if min == 0 { (format!("(?:(?!){atom}|)"), Node::Seq(vec![])) } else { (atom, node) });
         }
         if max.is_none_or(|m| m > 1) {
             for g in &mut self.groups[groups_before..] {
@@ -492,7 +517,8 @@ impl Parser<'_> {
         // fancy-regex repeats no empty group or bare assertion, which
         // JavaScript does; a unit repeated 0 times makes any group repeatable.
         let pad = if atom.is_empty() || atom.starts_with("(?:") { "\\x{0}{0}" } else { "" };
-        Ok(format!("(?:{atom}{pad}){count}{}", if lazy { "?" } else { "" }))
+        let repeat = Node::Repeat { node: Box::new(node), min, max, lazy, groups: (groups_before, self.groups.len()) };
+        Ok((format!("(?:{atom}{pad}){count}{}", if lazy { "?" } else { "" }), repeat))
     }
 
     /// `*`, `+`, `?` or a braced count, then `?` for lazy, with V8's counts:
@@ -521,33 +547,34 @@ impl Parser<'_> {
     }
 
     /// An atom, and whether it is a lookahead.
-    fn atom(&mut self, flags: Flags) -> Result<(String, bool), Throw> {
+    fn atom(&mut self, flags: Flags) -> Result<(String, Node, bool), Throw> {
         let c = self.peek().ok_or(Throw)?;
+        let unit = |set: Set| (emit_set(&set), Node::Set(set), false);
         match c {
             0x2A | 0x2B | 0x3F => Err(Throw),
             0x7B if braced(self.src, self.pos).is_some() => Err(Throw),
             0x2E => {
                 self.pos += 1;
-                let set = if flags.s { Set::empty().invert() } else { Set::of(LINE_TERMINATORS).invert() };
-                Ok((emit_set(&set), false))
+                Ok(unit(if flags.s { Set::empty().invert() } else { Set::of(LINE_TERMINATORS).invert() }))
             }
             0x5B => {
                 self.pos += 1;
-                Ok((self.class(flags)?, false))
+                Ok(unit(self.class(flags)?))
             }
             0x28 => self.group(flags),
             0x5C => {
                 self.pos += 1;
-                Ok((self.atom_escape(flags)?, false))
+                let (s, n) = self.atom_escape(flags)?;
+                Ok((s, n, false))
             }
             _ => {
                 self.pos += 1;
-                Ok((literal(c, flags), false))
+                Ok(unit(literal_set(c, flags)))
             }
         }
     }
 
-    fn group(&mut self, flags: Flags) -> Result<(String, bool), Throw> {
+    fn group(&mut self, flags: Flags) -> Result<(String, Node, bool), Throw> {
         self.pos += 1;
         if !self.eat('?') {
             return self.capture(flags, None);
@@ -568,11 +595,12 @@ impl Parser<'_> {
             }
         };
         self.pos += 1;
-        let body = self.disjunction(inner)?;
+        let (body, node) = self.disjunction(inner)?;
         if !self.eat(')') {
             return Err(Throw);
         }
-        Ok((format!("{open}{body})"), lookahead))
+        let node = if lookahead { Node::Look { node: Box::new(node), ahead: true, negative: open == "(?!" } } else { node };
+        Ok((format!("{open}{body})"), node, lookahead))
     }
 
     /// `(?ims-ims:`: the flags it adds and removes, each at most once.
@@ -606,7 +634,7 @@ impl Parser<'_> {
         Ok(flags)
     }
 
-    fn capture(&mut self, flags: Flags, name: Option<String>) -> Result<(String, bool), Throw> {
+    fn capture(&mut self, flags: Flags, name: Option<String>) -> Result<(String, Node, bool), Throw> {
         self.groups.push(Group { closed: false, repeated: false });
         let index = self.groups.len();
         if let Some(name) = name {
@@ -618,16 +646,16 @@ impl Parser<'_> {
             }
             self.named.push((name, self.path.clone()));
         }
-        let body = self.disjunction(flags)?;
+        let (body, node) = self.disjunction(flags)?;
         if !self.eat(')') {
             return Err(Throw);
         }
         self.groups[index - 1].closed = true;
-        Ok((format!("({body})"), false))
+        Ok((format!("({body})"), Node::Group(index, Box::new(node)), false))
     }
 
     /// After `\` outside a class.
-    fn atom_escape(&mut self, flags: Flags) -> Result<String, Throw> {
+    fn atom_escape(&mut self, flags: Flags) -> Result<(String, Node), Throw> {
         let c = self.peek().ok_or(Throw)?;
         if (u('1')..=u('9')).contains(&c) {
             let start = self.pos;
@@ -655,20 +683,23 @@ impl Parser<'_> {
         }
         if let Some(set) = class_escape(c) {
             self.pos += 1;
-            return Ok(emit_set(&if flags.i { set.case_closed() } else { set }));
+            let set = if flags.i { set.case_closed() } else { set };
+            return Ok((emit_set(&set), Node::Set(set)));
         }
-        let unit = self.character_escape(false)?;
-        Ok(literal(unit, flags))
+        let set = literal_set(self.character_escape(false)?, flags);
+        Ok((emit_set(&set), Node::Set(set)))
     }
 
     /// A backreference: the empty string for a group not yet closed (it is
     /// cleared or unset whenever this runs), else each named group's text
-    /// once it has matched.
-    fn backref(&mut self, targets: Vec<usize>, flags: Flags) -> String {
+    /// once it has matched. The matcher's node keeps every target and reads
+    /// which has matched as it runs, right to left in a lookbehind.
+    fn backref(&mut self, targets: Vec<usize>, flags: Flags) -> (String, Node) {
+        let node = Node::Backref { targets: targets.clone(), fold: flags.i };
         let closed: Vec<usize> = targets.into_iter().filter(|&n| self.groups.get(n - 1).is_some_and(|g| g.closed)).collect();
         let out = closed.iter().rev().fold(String::new(), |rest, n| format!("(?({n})\\{n}|{rest})"));
         self.backrefs.push(Backref { targets: closed, ignore_case: flags.i, behind: self.behind > 0 });
-        out
+        (out, node)
     }
 
     /// A `CharacterEscape` after `\`, Annex B's legacy forms included; in a
@@ -732,7 +763,7 @@ impl Parser<'_> {
     }
 
     /// After `[`: the class's units, case-closed under `i`, as a set.
-    fn class(&mut self, flags: Flags) -> Result<String, Throw> {
+    fn class(&mut self, flags: Flags) -> Result<Set, Throw> {
         let negated = self.eat('^');
         let mut set = Set::empty();
         loop {
@@ -765,7 +796,7 @@ impl Parser<'_> {
             }
         }
         let set = if flags.i { set.case_closed() } else { set };
-        Ok(emit_set(&if negated { set.invert() } else { set }))
+        Ok(if negated { set.invert() } else { set })
     }
 
     fn class_atom(&mut self) -> Result<ClassAtom, Throw> {
@@ -806,13 +837,13 @@ impl ClassAtom {
 }
 
 /// A literal unit, with every unit that canonicalizes alike under `i`.
-fn literal(c: u16, flags: Flags) -> String {
+fn literal_set(c: u16, flags: Flags) -> Set {
     let mut set = Set::empty();
     match canon_classes().get(&canon(c)) {
         Some(all) if flags.i => all.iter().for_each(|&x| set.add(x)),
         _ => set.add(c),
     }
-    emit_set(&set)
+    set
 }
 
 /// `{n}`, `{n,}` or `{n,m}` at `at`: its counts and the index past `}`.
@@ -841,10 +872,178 @@ fn braced(src: &[u16], at: usize) -> Option<(u32, Option<u32>, usize)> {
     Some((min, max.filter(|&m| m != u32::MAX), i + 1))
 }
 
+/// The parse the backtracking matcher runs. Character sets carry the
+/// pattern's case folding already; only a backreference folds as it runs.
+#[derive(Debug)]
+enum Node {
+    /// 1 unit from the set.
+    Set(Set),
+    Seq(Vec<Node>),
+    Alt(Vec<Node>),
+    /// Capturing group `n` (from 1).
+    Group(usize, Box<Node>),
+    /// `node` `min` to `max` times; `groups` is the range of group indexes
+    /// (from 0) inside it, which each repetition clears.
+    Repeat { node: Box<Node>, min: u32, max: Option<u32>, lazy: bool, groups: (usize, usize) },
+    Look { node: Box<Node>, ahead: bool, negative: bool },
+    /// The first of `targets` that has matched, or the empty string.
+    Backref { targets: Vec<usize>, fold: bool },
+    /// `^` and `$`, multiline when true.
+    Start(bool),
+    End(bool),
+    /// `\b` when true, `\B` when false.
+    Boundary(bool),
+}
+
+fn in_ranges(ranges: &[(u16, u16)], u: u16) -> bool {
+    ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&u))
+}
+
+/// The most steps 1 `test` takes before it counts as no match.
+const STEP_BUDGET: u64 = 1_000_000;
+
+/// JavaScript's backtracking `RegExpBuiltinExec` over UTF-16 units, with
+/// captures cleared on each repetition, the empty-check on repetitions past
+/// the minimum, and lookbehinds matched right to left.
+struct Matcher<'a> {
+    text: &'a [u16],
+    caps: Vec<Option<(usize, usize)>>,
+    steps: u64,
+}
+
+type Cont<'k, 'a> = &'k mut dyn FnMut(&mut Matcher<'a>, usize) -> bool;
+
+impl<'a> Matcher<'a> {
+    /// `regex.test(text)`: a match at any start.
+    fn test(node: &Node, groups: usize, text: &'a [u16]) -> bool {
+        let mut m = Matcher { text, caps: vec![None; groups], steps: 0 };
+        for start in 0..=text.len() {
+            m.caps.iter_mut().for_each(|c| *c = None);
+            if m.run(node, start, false, &mut |_, _| true) {
+                return true;
+            }
+            if m.steps > STEP_BUDGET {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn run(&mut self, node: &Node, pos: usize, back: bool, k: Cont<'_, 'a>) -> bool {
+        self.steps += 1;
+        if self.steps > STEP_BUDGET {
+            return false;
+        }
+        match node {
+            Node::Set(set) => {
+                if back {
+                    pos > 0 && set.has(self.text[pos - 1]) && k(self, pos - 1)
+                } else {
+                    pos < self.text.len() && set.has(self.text[pos]) && k(self, pos + 1)
+                }
+            }
+            Node::Seq(items) => self.seq(items, pos, back, k),
+            Node::Alt(alts) => alts.iter().any(|alt| self.run(alt, pos, back, &mut *k)),
+            Node::Group(n, inner) => {
+                let i = n - 1;
+                self.run(inner, pos, back, &mut |m, end| {
+                    let saved = m.caps[i];
+                    m.caps[i] = Some(if back { (end, pos) } else { (pos, end) });
+                    if k(m, end) {
+                        return true;
+                    }
+                    m.caps[i] = saved;
+                    false
+                })
+            }
+            Node::Repeat { node, min, max, lazy, groups } => self.repeat(node, *min, *max, *lazy, *groups, 0, pos, back, k),
+            Node::Look { node, ahead, negative } => {
+                let saved = self.caps.clone();
+                let matched = self.run(node, pos, !ahead, &mut |_, _| true);
+                if *negative {
+                    self.caps = saved;
+                    return !matched && k(self, pos);
+                }
+                if matched && k(self, pos) {
+                    return true;
+                }
+                self.caps = saved;
+                false
+            }
+            Node::Backref { targets, fold } => {
+                let Some((s, e)) = targets.iter().find_map(|&n| self.caps[n - 1]) else { return k(self, pos) };
+                let len = e - s;
+                let from = if back {
+                    let Some(from) = pos.checked_sub(len) else { return false };
+                    from
+                } else {
+                    if pos + len > self.text.len() {
+                        return false;
+                    }
+                    pos
+                };
+                let same = (0..len).all(|j| {
+                    let (a, b) = (self.text[s + j], self.text[from + j]);
+                    a == b || (*fold && canon(a) == canon(b))
+                });
+                same && k(self, if back { from } else { pos + len })
+            }
+            Node::Start(multiline) => {
+                let at = pos == 0 || (*multiline && in_ranges(LINE_TERMINATORS, self.text[pos - 1]));
+                at && k(self, pos)
+            }
+            Node::End(multiline) => {
+                let at = pos == self.text.len() || (*multiline && in_ranges(LINE_TERMINATORS, self.text[pos]));
+                at && k(self, pos)
+            }
+            Node::Boundary(want) => {
+                let before = pos > 0 && in_ranges(WORD, self.text[pos - 1]);
+                let after = pos < self.text.len() && in_ranges(WORD, self.text[pos]);
+                (before != after) == *want && k(self, pos)
+            }
+        }
+    }
+
+    /// A sequence, last term first when matching right to left.
+    fn seq(&mut self, items: &[Node], pos: usize, back: bool, k: Cont<'_, 'a>) -> bool {
+        let Some((first, rest)) = (if back { items.split_last() } else { items.split_first() }) else { return k(self, pos) };
+        self.run(first, pos, back, &mut |m, p| m.seq(rest, p, back, &mut *k))
+    }
+
+    /// `RepeatMatcher`: repetition `count` from `pos`. A repetition below the
+    /// minimum that matches the empty string would match it again each time
+    /// up to the minimum, so it counts as all of them, which keeps a count
+    /// such as `{2147483647}` from recursing that deep.
+    #[allow(clippy::too_many_arguments)]
+    fn repeat(&mut self, node: &Node, min: u32, max: Option<u32>, lazy: bool, groups: (usize, usize), count: u32, pos: usize, back: bool, k: Cont<'_, 'a>) -> bool {
+        if max == Some(count) {
+            return k(self, pos);
+        }
+        let once = |m: &mut Matcher<'a>, k: Cont<'_, 'a>| {
+            let saved: Vec<_> = m.caps[groups.0..groups.1].to_vec();
+            m.caps[groups.0..groups.1].iter_mut().for_each(|c| *c = None);
+            let matched = m.run(node, pos, back, &mut |m, p| {
+                if p == pos && count >= min {
+                    return false;
+                }
+                let next = if p == pos { min } else { count.saturating_add(1) };
+                m.repeat(node, min, max, lazy, groups, next, p, back, &mut *k)
+            });
+            if !matched {
+                m.caps[groups.0..groups.1].copy_from_slice(&saved);
+            }
+            matched
+        };
+        if count < min {
+            return once(self, k);
+        }
+        if lazy { k(self, pos) || once(self, k) } else { once(self, &mut *k) || k(self, pos) }
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::new_regexp_i;
+    use super::{Engine, new_regexp_i};
 
     // Each expected value is Node 26's `new RegExp(pattern, "i").test(text)`.
     const MATCHES: &[(&str, &[(&str, bool)])] = &[
@@ -929,14 +1128,31 @@ mod tests {
         "(?i-i:a)", "(?x:a)", "(?i)a", "[z-a]", r"(?<n>a)\k", r"(?<n>a)\k<n", r"(?<n>a)[\k]", r"(?<a>x)\k<b>",
         "(?<a>x)(?<a>y)", "(?<a>x)(?:(?<a>y)|z)", "(?<1a>x)", "(?<\u{1df1f}>x)", "(?>a)", "a++", "(?P<n>x)",
     ];
-    const REFUSED: &[&str] = &[
-        "(?<=a+)b", r"(?:(a)|b)+\1", r"(a)*\1", r"(?<=(a)\1)b", r"(?-i:x)(a)\1", "a{2147483647}",
+    // The patterns fancy-regex cannot say, which the backtracking matcher
+    // runs; each expected value is Node 26's.
+    const BACKTRACKED: &[(&str, &[(&str, bool)])] = &[
+        ("(?<=a+)b", &[("aab", true), ("b", false), ("ab", true)]),
+        (r"^(?:(a)|b)+\1$", &[("aba", false), ("ab", true), ("b", true), ("aa", true), ("aaa", true), ("ba", false), ("abb", true)]),
+        (r"^(a)*\1$", &[("aa", true), ("a", false), ("", true), ("aaa", true)]),
+        (r"^(?:(a)\1)*b$", &[("aab", true), ("aaaab", true), ("ab", false), ("b", true), ("aAb", true)]),
+        (r"^(?:(a)|(b))+\2$", &[("bab", false), ("ba", true), ("bb", true), ("ab", false)]),
+        (r"(?<=(a)\1)b", &[("aab", true), ("ab", true), ("b", false)]),
+        (r"(?<=\1(a))b", &[("aab", true), ("ab", false), ("b", false)]),
+        (r"^a(?<=\1(a))$", &[("a", false)]),
+        (r"(?<=([ab])\1)c", &[("aac", true), ("abc", true), ("AAc", true)]),
+        (r"(?-i:x)(a)\1", &[("xaA", true), ("xaa", true), ("Xaa", false), ("xab", false)]),
+        ("a{2147483647}", &[("a", false), ("aaaa", false), ("", false)]),
+        ("(?:){2147483647}a", &[("a", true), ("b", false)]),
+        ("(?<=^|_)get", &[("get", true), ("_get", true), ("forget", false)]),
+        (r"(?<!\d+)x", &[("1x", false), ("x", true), ("ax", true)]),
+        ("(?<=(?:ab)+)c", &[("ababc", true), ("abc", true), ("bc", false), ("c", false)]),
     ];
 
     #[test]
     fn matches_as_javascript_does() {
         for (pattern, cases) in MATCHES {
-            let re = new_regexp_i(pattern).unwrap_or_else(|e| panic!("{pattern}: refused: {e}")).unwrap_or_else(|| panic!("{pattern}: read as a throw"));
+            let re = new_regexp_i(pattern).unwrap_or_else(|| panic!("{pattern}: read as a throw"));
+            assert!(matches!(re.engine, Engine::Fancy { .. }), "{pattern}: left fancy-regex");
             for (text, want) in *cases {
                 assert_eq!(re.is_match(text), *want, "{pattern} on {text:?}");
             }
@@ -946,14 +1162,23 @@ mod tests {
     #[test]
     fn throws_where_javascript_does() {
         for pattern in THROWS {
-            assert!(matches!(new_regexp_i(pattern), Ok(None)), "{pattern}");
+            assert!(new_regexp_i(pattern).is_none(), "{pattern}");
         }
     }
 
+    /// The patterns the parser itself sends to the matcher.
+    const REFUSED: &[&str] = &[r"^(?:(a)|b)+\1$", r"^(a)*\1$", r"(?<=(a)\1)b", r"(?<=\1(a))b", r"(?-i:x)(a)\1"];
+
     #[test]
-    fn refuses_what_fancy_regex_cannot_say() {
-        for pattern in REFUSED {
-            assert!(new_regexp_i(pattern).is_err(), "{pattern}");
+    fn backtracks_what_fancy_regex_cannot_say() {
+        for (pattern, cases) in BACKTRACKED {
+            let re = new_regexp_i(pattern).unwrap_or_else(|| panic!("{pattern}: read as a throw"));
+            if REFUSED.contains(pattern) {
+                assert!(matches!(re.engine, Engine::Backtrack { .. }), "{pattern}: not backtracked");
+            }
+            for (text, want) in *cases {
+                assert_eq!(re.is_match(text), *want, "{pattern} on {text:?}");
+            }
         }
     }
 }

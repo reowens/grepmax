@@ -207,3 +207,22 @@ fn onnx_fallback() {
     let gemma = resolve_generation(&config(json!({"modelTier": "gemma2"}))).unwrap();
     assert!(!is_onnx_fallback_compatible(&gemma.identity));
 }
+
+/// `gemma2Query` answers, from Node's function on the shipped contract.
+#[test]
+fn gemma2_query_routes_documentation_without_tests_to_question_answering() {
+    let code = "task: code retrieval | query: ";
+    let docs = "task: question answering | query: ";
+    for (text, prefix) in [
+        ("add two numbers", code),
+        ("where are the docs for setup", docs),
+        ("README", docs),
+        ("the setup guide", docs),
+        ("guide me through setup", code),
+        ("docs for the unit tests", code),
+        ("Docs", docs),
+        ("user guide?", docs),
+    ] {
+        assert_eq!(gemma2_query(text), format!("{prefix}{text}"), "{text}");
+    }
+}

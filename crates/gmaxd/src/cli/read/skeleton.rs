@@ -3,8 +3,8 @@
 //! in this process (`cli::embed_local`), and `--sync` with no daemon syncs
 //! in this process too (`index_local::local_sync`). Hand-offs to Node,
 //! decided before anything else is printed: a sync or query mode with no
-//! daemon where `embed_local` cannot embed as Node's worker would (another
-//! model tier or mode, the gemma2 profile for a sync, no ONNX Runtime). A first run downloads the models first (`ensureSetup`,
+//! daemon where `embed_local` cannot embed as Node's worker would (a custom
+//! generation, the gemma2 tier for a sync, no ONNX Runtime). A first run downloads the models first (`ensureSetup`,
 //! `cli::admin::download`). A store with no table gets one, as Node's first
 //! lookup makes it.
 
@@ -234,7 +234,9 @@ fn ensure_table(root: &str) -> Result<(), Failure> {
         if crate::meta::store_mutation_denied_reason().is_some() {
             anyhow::bail!("gmax store is quarantined and has no existing table");
         }
-        crate::write::table::WriteTable::connect(&dir).await?.ensure_table().await.map(drop)
+        let mut db = crate::write::table::WriteTable::connect(&dir).await?;
+        db.vector_dim = embed_local::table_dim(&crate::generation::config::read_global_config(&crate::cli::home::global_root()));
+        db.ensure_table().await.map(drop)
     })?;
     Ok(())
 }
@@ -343,7 +345,7 @@ fn sync_index(root: &str) -> Result<bool, Failure> {
             },
             in_process: &mut || {
                 let config = crate::generation::config::read_global_config(&crate::cli::home::global_root());
-                if ipc::gemma2_profile() || !embed_local::can_embed(&config) {
+                if !embed_local::can_sync(&config) {
                     needs_node = true;
                     return Ok(());
                 }

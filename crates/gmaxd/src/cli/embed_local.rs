@@ -81,17 +81,42 @@ pub fn configured_tier(config: &Map<String, Value>) -> Option<&'static crate::ge
     (stock.fingerprint == g.fingerprint).then_some(tier)
 }
 
+/// The generation an in-process sync embeds for `config`: the configured
+/// tier's own when it is one [`shared_embedder`] loads on ONNX (`small` or
+/// `standard`), else `None`.
+pub fn sync_generation(config: &Map<String, Value>) -> Option<crate::generation::Generation> {
+    configured_tier(config).filter(|t| t.id != "gemma2")?;
+    crate::generation::resolve_generation(config).ok()
+}
+
+/// Whether this process indexes in-process as Node's direct mode would for
+/// `config` once setup has run: not the gemma2 profile, a tier the embedder
+/// loads ([`sync_generation`]) and ONNX Runtime in place.
+pub fn could_sync(config: &Map<String, Value>) -> bool {
+    !crate::cli::ipc::gemma2_profile() && sync_generation(config).is_some() && Path::new(&onnx_runtime_library()).is_file()
+}
+
+/// [`could_sync`] with first-run setup done.
+pub fn can_sync(config: &Map<String, Value>) -> bool {
+    setup_ready() && could_sync(config)
+}
+
+/// `new VectorDB(dir)`'s width: `readGlobalConfig().vectorDim`, the
+/// configured tier's when the file names none.
+pub fn table_dim(config: &Map<String, Value>) -> i32 {
+    let stored = config.get("vectorDim").and_then(Value::as_f64).filter(|d| d.fract() == 0.0 && *d > 0.0 && *d <= i32::MAX as f64);
+    let tier = config.get("modelTier").and_then(Value::as_str).and_then(crate::generation::model_tier);
+    stored.map_or_else(|| tier.map_or(crate::embed::VECTOR_DIM as i32, |t| t.vector_dim as i32), |d| d as i32)
+}
+
 /// [`could_embed`] for every model tier the pool's worker runs: `small` and
 /// `standard` on ONNX (MLX first for a mode other than `cpu`), and `gemma2`,
-/// whose worker refuses at start off its profile ([`worker_refusal`]). The
-/// gemma2 profile itself embeds through its own service, which this process
-/// does not run. Missing models fail in the encoder, as in Node's worker.
+/// whose worker refuses at start off its profile ([`worker_refusal`]) and on
+/// it asks the MLX sidecar with `gemma2Query`'s prefix, never falling back
+/// to ONNX (`Encoder::encode_query_mlx`). Missing models fail in the
+/// encoder, as in Node's worker.
 pub fn could_embed_tier(config: &Map<String, Value>) -> bool {
-    let Some(tier) = configured_tier(config) else { return false };
-    if tier.id == "gemma2" && worker_refusal(config).is_none() {
-        return false;
-    }
-    Path::new(&onnx_runtime_library()).is_file()
+    configured_tier(config).is_some() && Path::new(&onnx_runtime_library()).is_file()
 }
 
 /// `assertGemma2Profile` as the pool's worker runs it at start: the error
@@ -240,10 +265,16 @@ pub fn shared_embedder(threads: usize) -> anyhow::Result<Arc<crate::embed::Embed
     }
     // The global config's tier, as `getWorkerPool()` reads it for its worker.
     let config = crate::generation::config::read_global_config(&global_root());
-    let (dense, dim) = configured_tier(&config)
-        .filter(|t| t.id != "gemma2")
-        .map_or((crate::embed::DENSE_MODEL, crate::embed::VECTOR_DIM), |t| (t.onnx_model, t.vector_dim as usize));
-    let e = Arc::new(crate::embed::Embedder::for_tier(&models, Path::new(&onnx_runtime_library()), threads, dense, dim)?);
+    let ort = Path::new(&onnx_runtime_library()).to_path_buf();
+    let tier = configured_tier(&config);
+    let e = Arc::new(if tier.is_some_and(|t| t.id == "gemma2") {
+        // The gemma2 worker loads ColBERT only, on its first query; its dense
+        // vector comes from the sidecar alone.
+        crate::embed::Embedder::deferred(&models, &ort, threads)
+    } else {
+        let (dense, dim) = tier.map_or((crate::embed::DENSE_MODEL, crate::embed::VECTOR_DIM), |t| (t.onnx_model, t.vector_dim as usize));
+        crate::embed::Embedder::for_tier(&models, &ort, threads, dense, dim)?
+    });
     *first = Some(e.clone());
     Ok(e)
 }

@@ -97,9 +97,12 @@ impl Encoder {
 
     /// `encodeQuery` with the worker's dense backend: the sidecar's vector
     /// when it answers, else the ONNX model's.
-    /// The gemma2 tier never falls back (`isOnnxFallbackCompatible`).
+    /// The gemma2 tier never falls back (`isOnnxFallbackCompatible`), and
+    /// its sidecar gets the query with `gemma2Query`'s prefix while ColBERT
+    /// reads the text as typed.
     pub fn encode_query_mlx(&self, text: &str, client: &crate::embed::mlx::Client, backend: &crate::embed::mlx::Backend) -> Result<QueryEncoding> {
-        let dense = match client.embed(&[text], backend)?.and_then(|v| v.into_iter().next()) {
+        let dense_text = if backend.contract.is_some() { crate::generation::gemma2_query(text) } else { text.to_string() };
+        let dense = match client.embed(&[dense_text.as_str()], backend)?.and_then(|v| v.into_iter().next()) {
             Some(v) => v,
             None if backend.contract.is_some() => {
                 return Err(anyhow!("MLX embedding model {} is unavailable; ONNX fallback is disabled for this custom embedding generation", backend.model));

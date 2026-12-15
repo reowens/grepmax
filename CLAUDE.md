@@ -499,7 +499,7 @@ command, option or help text changes) and prints Node's help and errors.
   `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
   (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
 - **Hand-offs:** a ported command whose path has no Rust equivalent yet (an in-process
-  sync on a model tier other than the small one) calls
+  sync on the gemma2 tier, or on a custom generation) calls
   `cli::hand_off()`
   before printing anything, which runs Node with the command line as typed
   (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
@@ -522,7 +522,11 @@ command, option or help text changes) and prints Node's help and errors.
   at its width (`Embedder::for_tier`); a `gemma2` tier off its profile, or
   `GMAX_GEMMA_PROFILE=1` on another tier, gets the lines Node's pool writes when its worker
   throws at start, then the query's embedding failure (`embed_local::worker_refusal`);
-  the gemma2 profile itself and an in-process sync on another tier hand off. Missing models
+  the gemma2 profile itself asks the sidecar with `gemma2Query`'s prefix on the dense text
+  alone and never falls back to ONNX (`Encoder::encode_query_mlx`), and an in-process sync on
+  gemma2 hands off. An in-process sync on `standard` embeds with that tier's model, creates
+  the table at the configured `vectorDim` and stamps the standard generation
+  (`embed_local::sync_generation`, `generation::configured_mark_for`). Missing models
   fail as the query's embedding in `context` and `investigate`, as in Node's worker; `search`
   and `skeleton` download them first as Node's `ensureSetup` does. An `embedMode` other than `cpu` asks the MLX sidecar for the dense vector first, as
   Node's worker does (`embed/mlx.rs`, `MLX_EMBED_PORT`, default 8100), and falls back to ONNX
@@ -538,7 +542,9 @@ command, option or help text changes) and prints Node's help and errors.
 - **Name filters** (`search --name`, MCP `name_pattern`) read the pattern as Node's
   `new RegExp(source, "i")` does (`cli/js_regex.rs`: no `u` flag, so Annex B grammar, UTF-16 code
   units and JavaScript's case folding); where JavaScript throws, the filter is skipped, as Node
-  skips it, and a pattern fancy-regex cannot express hands off (CLI) or answers not ported (MCP).
+  skips it. A pattern fancy-regex cannot express (a backreference in a repeat or a lookbehind,
+  a lookbehind of varying length, `a{2147483647}`) runs on the module's own backtracking
+  matcher, whose step budget counts as no match.
 - **`gmax serve`** stops after 30 idle minutes unless `--no-idle-timeout`
   (`GMAX_SERVE_IDLE_TIMEOUT_MS` sets it for tests); its `--background` child gets
   `GMAX_SERVE_CHILD=1` and never backgrounds again, however `-b` was written (`-bp 5000`).

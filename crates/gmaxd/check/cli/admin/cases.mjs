@@ -175,6 +175,9 @@ function addCases(ctx) {
     { name: "add index secondary store", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_SECONDARY_STORE: "1", GMAX_NO_AUTOSTART: "1" } },
     // The gemma2 profile embeds through its own service, which gmaxd does not run.
     { name: "add index gemma2 no daemon", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_GEMMA_PROFILE: "1" }, handoffs: ["add"] },
+    // The standard tier indexes in-process on its own model: the table at
+    // 768 and the stamp at the standard generation.
+    { name: "add index standard bypassed", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "config.json"), json({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })); }, env: { GMAX_NO_DAEMON: "1" } },
   ];
 }
 
@@ -461,6 +464,7 @@ function indexCases(ctx) {
     { name: "index bypassed", argv: ["index", "--dry-run"], cwd: "repo", setup: repo(), env: { GMAX_NO_DAEMON: "1" } },
     { name: "index autostart marker reset", argv: ["index", "--reset"], cwd: "repo", setup: () => { repo()(); write(path.join(ctx.data, "autostart-disabled"), ""); } },
     { name: "index secondary store", argv: ["index"], cwd: "repo", setup: repo(), env: { GMAX_SECONDARY_STORE: "1", GMAX_NO_AUTOSTART: "1" } },
+    { name: "index standard bypassed", argv: ["index"], cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "standard" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })); }, env: { GMAX_NO_DAEMON: "1" } },
   ];
 }
 

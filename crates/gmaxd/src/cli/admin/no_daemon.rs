@@ -8,10 +8,10 @@ use crate::cli::ipc;
 use crate::cli::store_access::daemon_bypassed;
 
 /// Whether this process indexes as Node's direct mode would: not the gemma2
-/// profile (its own embedding service), and the global config's tier and
-/// mode are the ones gmaxd's embedder runs. Otherwise the run goes to Node.
+/// profile (its own embedding service), and the global config's tier is one
+/// gmaxd's embedder loads (`small` or `standard`). Otherwise the run goes to Node.
 pub fn indexes_in_process() -> bool {
-    !ipc::gemma2_profile() && crate::cli::embed_local::could_embed(&crate::generation::config::read_global_config(&global_root()))
+    crate::cli::embed_local::could_sync(&crate::generation::config::read_global_config(&global_root()))
 }
 
 /// `autostartDisabledNotice()`.

@@ -194,6 +194,12 @@ const searchCases = [
   ["search", "math", "-m", "1"],
   ["search", "math", "--min-score", "abc", "--agent"],
   ["search", "math", "--name", "(?<=a)dd", "--agent"],
+  // Name patterns fancy-regex cannot say, run on js_regex's backtracking matcher.
+  ...["(?<=a+)dd", "^(?:(a)|d)+\\1$", "(?<=\\1(d))d", "(?-i:a)(d)\\1", "a{2147483647}"].map((p) => ({
+    cwd: "repo",
+    argv: ["search", "math", "--name", p, "--agent"],
+    noNode: true,
+  })),
   ["search", "computeTotal", "--symbol", "--plain"],
   ["search", "multiply", "--imports", "--plain"],
   ["search", "multiply", "--context-for-llm", "--budget", "0"],
@@ -520,6 +526,10 @@ const tierQueries = [
   ["context", "add two numbers", "--agent"],
   ["skeleton", "math helpers", "--agent"],
 ];
+const tierSyncs = [
+  ["search", "math", "--sync", "--agent"],
+  ["skeleton", "math helpers", "--sync", "--agent"],
+];
 const tierCases = which.includes("search")
   ? [
       ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake" })),
@@ -528,6 +538,13 @@ const tierCases = which.includes("search")
       ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "gpu", models: "fake", mlx: m }))),
       ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "gpu", models: "fake", mlx: m }))),
       ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "cpu", models: "fake" })),
+      // The in-process sync on the standard tier, which no longer hands off.
+      // The fixture's projects are stamped small, so both sides refuse them
+      // as stale before syncing; the admin cases "add index standard
+      // bypassed" and "index standard bypassed" reach the sync itself.
+      ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "copy" })),
+      ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "no-table" })),
+      ...["up", "down"].map((m) => ({ cwd: "repo", argv: tierSyncs[0], tier: "standard", mode: "gpu", models: "fake", mlx: m, fresh: "no-table" })),
     ].map((c) => ({ noNode: true, uncaught: c.tier === "gemma2", ...c }))
   : [];
 const tierLabel = (c) => `tier:${c.tier}/${c.mode}/${c.models}${c.mlx ? `/mlx-${c.mlx}` : ""}${c.fresh ? `/${c.fresh}` : ""}`;

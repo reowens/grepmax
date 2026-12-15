@@ -3,9 +3,8 @@
 //! (`exec::local_search`), then MCP's pointer or detail text, with no
 //! `structuredContent`: clients that show it in place of the text would hand
 //! the agent the longer JSON. Node's worker stands in only where
-//! `embed_local` cannot embed with no daemon, and a `name_pattern`
-//! fancy-regex cannot say as JavaScript reads it (`cli::js_regex`) is not
-//! ported either.
+//! `embed_local` cannot embed with no daemon. A `name_pattern` reads as
+//! JavaScript reads it (`cli::js_regex`).
 
 use super::context::{end_line, result_path, search_error, start_line};
 use super::exec::{self, Exec, StoreCtx, resolve_mcp_project};
@@ -272,11 +271,7 @@ fn search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, query: &str, a
     let include_imports = truthy(args.get("include_imports"));
     let mode = str_opt(args, "mode").unwrap_or("default");
     // `new RegExp(namePattern, "i")`, the filter skipped where it throws.
-    let regex = match str_opt(args, "name_pattern").filter(|p| !p.is_empty()).map(new_regexp_i) {
-        None | Some(Ok(None)) => None,
-        Some(Ok(Some(re))) => Some(re),
-        Some(Err(why)) => return Ok(not_ported(&format!("with a name_pattern holding {why}"))),
-    };
+    let regex = str_opt(args, "name_pattern").filter(|p| !p.is_empty()).and_then(new_regexp_i);
     let mut imports: HashMap<String, String> = HashMap::new();
     let mut imports_for = |abs: &str| -> String {
         if !include_imports || abs.is_empty() {

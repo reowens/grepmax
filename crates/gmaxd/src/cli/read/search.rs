@@ -3,10 +3,9 @@
 //! searches in this process (`cli::embed_local`), as `--sync` and
 //! `--dry-run` always do, syncing first for those and for a project with no
 //! rows (first-run indexing, `index_local::local_sync`). Node's CLI runs
-//! with the original arguments, decided before anything is printed, for a
-//! `--name` pattern fancy-regex cannot say as JavaScript reads it
-//! (`cli::js_regex`), and, with no daemon: a model tier `embed_local`
-//! cannot embed for and a sync on the gemma2 profile. Missing models are
+//! with the original arguments, decided before anything is printed, with no
+//! daemon for a model tier `embed_local` cannot embed for and for a sync on
+//! the gemma2 tier (`embed_local::could_sync`). Missing models are
 //! downloaded first, as Node's `ensureSetup` does. On a terminal the human view is the plain one, as `--plain`
 //! prints it. A skeleton neither the daemon nor the store holds is drawn
 //! here (`search_render::output_skeletons`). With autostart on, the
@@ -237,13 +236,8 @@ pub fn run(inv: &Invocation) -> i32 {
             node_path::relative(&cwd_project_root, n)
         ));
     }
-    // `new RegExp(name, "i")`, the filter skipped where it throws; decided
-    // here so a hand-off comes before anything prints.
-    let name_regex = match opt_str(inv, "name").filter(|n| !n.is_empty()).map(crate::cli::js_regex::new_regexp_i) {
-        None | Some(Ok(None)) => None,
-        Some(Ok(Some(re))) => Some(re),
-        Some(Err(_)) => return hand_off(),
-    };
+    // `new RegExp(name, "i")`, the filter skipped where it throws.
+    let name_regex = opt_str(inv, "name").filter(|n| !n.is_empty()).and_then(crate::cli::js_regex::new_regexp_i);
     if !cross.active {
         use crate::cli::admin::serve::{list_servers, server_for_project};
         let server = match list_servers() {
@@ -494,8 +488,8 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         }
     };
     let needs_sync = l.sync || !has_rows;
-    // The in-process sync writes the small tier's rows only.
-    if needs_sync && (crate::cli::ipc::gemma2_profile() || !embed_local::could_embed(&config)) {
+    // The in-process sync writes the `small` and `standard` tiers' rows.
+    if needs_sync && !embed_local::could_sync(&config) {
         return Step::HandOff;
     }
     // `parseInt(options.m, 10)`, a whole number `Searcher.search` carries;
@@ -601,7 +595,8 @@ fn create_table_leased(lancedb_dir: &str) -> Result<(), Failure> {
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(anyhow::Error::from)?;
     rt.block_on(async {
-        let db = crate::write::table::WriteTable::connect(lancedb_dir).await?;
+        let mut db = crate::write::table::WriteTable::connect(lancedb_dir).await?;
+        db.vector_dim = crate::cli::embed_local::table_dim(&crate::generation::config::read_global_config(&crate::cli::home::global_root()));
         db.ensure_table().await.map(drop)
     })?;
     Ok(())

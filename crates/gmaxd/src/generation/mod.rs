@@ -96,6 +96,21 @@ pub fn gemma2_contract(text: &str) -> Result<Gemma2Contract> {
 pub static GEMMA2: LazyLock<Gemma2Contract> =
     LazyLock::new(|| gemma2_contract(GEMMA2_CONTRACT).expect("the shipped gemma contract parses"));
 
+/// `gemma2Query(text)`: the contract's question-answering prefix for a query
+/// that asks for documentation and not tests, else its code-retrieval
+/// prefix, each pattern read as `new RegExp(pattern, "i")`.
+pub fn gemma2_query(text: &str) -> String {
+    let value: Value = serde_json::from_str(GEMMA2_CONTRACT).unwrap_or(Value::Null);
+    let field = |k: &str| value.get(k).and_then(Value::as_str).unwrap_or_default();
+    let test = |k: &str| {
+        crate::cli::js_regex::new_regexp_i(field(k)).is_some_and(|re| re.is_match(text))
+    };
+    let documentation = test("queryDocumentationPattern");
+    let tests = test("queryTestsPattern");
+    let prefix = if documentation && !tests { field("queryDocument") } else { field("queryCode") };
+    format!("{prefix}{text}")
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -475,9 +490,14 @@ pub fn embedder_generation() -> Generation {
 /// (`syncer.ts`), a configured generation the embedder does not run is an
 /// error, not a mark on rows it did not make.
 pub fn configured_mark(home: &std::path::Path) -> Result<String> {
+    configured_mark_for(home, &embedder_generation())
+}
+
+/// [`configured_mark`] for a process whose embedder runs `embedder`: the
+/// CLI's in-process sync, which loads the configured tier's own model.
+pub fn configured_mark_for(home: &std::path::Path, embedder: &Generation) -> Result<String> {
     let config = config::read_global_config(home);
     let generation = resolve_generation(&config)?;
-    let embedder = embedder_generation();
     if embedder.fingerprint != generation.fingerprint {
         bail!(
             "Worker pool embedding generation does not match sync: {} configures {} ({}), gmaxd embeds {} ({})",
