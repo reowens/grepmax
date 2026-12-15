@@ -128,7 +128,7 @@ impl handler::Deps for ServerDeps<'_> {
     /// mode other than `cpu` only while MLX is known up for its model.
     fn query_state(&self) -> String {
         let ready = ops::paused_reason().is_none()
-            && (crate::index::pool::embed_mode() == "cpu"
+            && (cpu_onnx()
                 || crate::index::pool::mlx().is_some_and(|(client, backend)| client.existing_ready(&backend.model)));
         if ready { "ready" } else { "embedding_unavailable" }.into()
     }
@@ -144,6 +144,10 @@ impl handler::Deps for ServerDeps<'_> {
             return Err(contract::fail("host_pressure"));
         }
         if crate::index::pool::embed_mode() == "cpu" {
+            // A custom generation never falls back to ONNX, `cpu` mode included.
+            if !cpu_onnx() {
+                return Err(contract::fail("embedding_unavailable"));
+            }
             return self.server.encoder.embedder().dense(query).map_err(fail_of);
         }
         let Some((client, backend)) = crate::index::pool::mlx().filter(|(c, b)| c.existing_ready(&b.model)) else {
@@ -195,4 +199,10 @@ impl handler::Deps for ServerDeps<'_> {
     fn last_indexed(&self, root: &str) -> Result<Option<Value>, Fail> {
         Ok(get_project_raw(&self.server.home, root).map_err(fail_of)?.and_then(|e| e.get("lastIndexed").cloned()))
     }
+}
+
+/// `cpu` mode with a generation the ONNX model may embed for: a stock tier,
+/// never a custom MLX model or gemma2 (`Backend::onnx_fallback`).
+fn cpu_onnx() -> bool {
+    crate::index::pool::embed_mode() == "cpu" && crate::index::pool::mlx().is_none_or(|(_, backend)| backend.onnx_fallback())
 }

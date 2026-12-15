@@ -470,8 +470,10 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     if let Some(missing) = crate::cli::admin::index_local::onnx_runtime_missing() {
         return Step::Failed(Failure::Error(missing));
     }
-    if !embed_local::could_embed_tier(&config) {
-        return Step::Refused(format!("search with no daemon running is not supported here: {}", embed_local::cannot_embed()));
+    // `new Searcher` builds the pool, which throws on a generation that does
+    // not resolve, as context and skeleton fail.
+    if let Some(e) = embed_local::generation_error(&config) {
+        return Step::Failed(Failure::Error(e));
     }
     let has_table = embed_local::table_exists(&lancedb_dir);
     let has_rows = if !has_table {

@@ -164,7 +164,8 @@ fn system_onnx_runtime(exists: impl Fn(&Path) -> bool) -> String {
 }
 
 /// On a musl build with no system ONNX Runtime, the line saying how to
-/// install it; elsewhere a missing library hands off to Node as before.
+/// install it; elsewhere a missing library fails in the pool's worker
+/// (`embed_local::ort_load_error`).
 pub fn onnx_runtime_missing() -> Option<String> {
     if !cfg!(target_env = "musl") {
         return None;

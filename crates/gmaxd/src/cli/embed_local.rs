@@ -105,10 +105,11 @@ pub fn sync_generation(config: &Map<String, Value>) -> Option<crate::generation:
 
 /// Whether this process indexes in-process as Node's direct mode would for
 /// `config` once setup has run: a generation that resolves
-/// ([`sync_generation`]) and ONNX Runtime in place. A worker that throws at
-/// start ([`worker_start_error`]) fails each file in the sync.
+/// ([`sync_generation`]), and on musl the system ONNX Runtime. A worker that
+/// throws at start ([`worker_start_error`]), a missing ONNX Runtime included,
+/// fails each file in the sync as Node's pool does.
 pub fn could_sync(config: &Map<String, Value>) -> bool {
-    sync_generation(config).is_some() && Path::new(&onnx_runtime_library()).is_file()
+    sync_generation(config).is_some() && crate::cli::admin::index_local::onnx_runtime_missing().is_none()
 }
 
 /// [`could_sync`] with first-run setup done.
@@ -180,14 +181,12 @@ pub fn worker_start_error(config: &Map<String, Value>) -> Option<&'static str> {
 }
 
 /// Why [`could_sync`] is false for `config`: an invalid generation, or no
-/// ONNX Runtime.
+/// system ONNX Runtime on musl.
 pub fn cannot_sync(config: &Map<String, Value>) -> String {
     if !could_embed_tier(config) {
         return cannot_embed();
     }
-    let lib = onnx_runtime_library();
-    crate::cli::admin::index_local::onnx_runtime_missing()
-        .unwrap_or_else(|| format!("ONNX Runtime is missing at {lib}; reinstall grepmax so its onnxruntime-node dependency is in place"))
+    crate::cli::admin::index_local::onnx_runtime_missing().unwrap_or_default()
 }
 
 /// `assertGemma2Profile` as the pool's worker runs it at start: the error

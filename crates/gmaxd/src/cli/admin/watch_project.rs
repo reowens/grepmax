@@ -45,6 +45,11 @@ pub fn run(inv: &Invocation) -> i32 {
     if !crate::cli::embed_local::could_sync(&config) {
         return crate::cli::refuse(&format!("watch for one project is not supported here: {}", crate::cli::embed_local::cannot_sync(&config)));
     }
+    // Node's watcher starts and fails each file in its worker; this one loads
+    // its embedder at start, so it refuses instead.
+    if let Some(e) = crate::cli::embed_local::ort_load_error() {
+        return crate::cli::refuse(&format!("watch for one project needs ONNX Runtime: {e}; reinstall grepmax so its onnxruntime-node dependency is in place"));
+    }
     if let Err(message) = super::download::ensure_setup() {
         error(&message);
         return 1;
