@@ -7,10 +7,11 @@
 //! the initial sync of an unindexed root, `startWatcher` over the real
 //! processor, the watcher store entry with its heartbeat and nested
 //! `indexState`, the 30-minute idle stop and the stop on SIGINT or SIGTERM.
-//! It hands off to Node only where this process cannot embed as Node's
-//! worker would (`embed_local::can_embed`, or an MLX embed mode).
+//! It runs the configured `small` or `standard` tier, through the MLX
+//! sidecar first for an embed mode other than `cpu`, after downloading
+//! missing models; the gemma2 tier and a custom embedding model are refused
+//! (`embed_local::could_sync`).
 
-use super::index_local::hand_off;
 use super::opt;
 use super::procs::{is_process_running, watcher_covering_path};
 use crate::cli::commands::flag;
@@ -39,8 +40,12 @@ pub fn run(inv: &Invocation) -> i32 {
         return 1;
     }
     let config = crate::generation::config::read_global_config(&global_root());
-    if !crate::cli::embed_local::can_embed(&config) || crate::cli::embed_local::global_dense_backend().is_some() {
-        return hand_off();
+    if !crate::cli::embed_local::could_sync(&config) {
+        return crate::cli::refuse(&format!("watch for one project is not supported here: {}", crate::cli::embed_local::cannot_sync(&config)));
+    }
+    if let Err(message) = super::download::ensure_setup() {
+        error(&message);
+        return 1;
     }
     fg::run(&root, &name, inv.opts.get("idleTimeout") != Some(&serde_json::Value::Bool(false)))
 }

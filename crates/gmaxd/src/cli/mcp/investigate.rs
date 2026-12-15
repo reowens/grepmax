@@ -78,7 +78,7 @@ pub fn investigate(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> Re
     }
     Ok(match run(exec, &question, &ctx.root, max_rounds) {
         Ok(Some(answer)) => ok(&answer, None),
-        Ok(None) => err("gmax: investigate is not ported to the Rust MCP server for this embedding setup; set GMAX_RUST_MCP=0 to use Node's"),
+        Ok(None) => err("gmax: investigate is not supported for a custom embedding model or with ONNX Runtime missing; set a stock tier with gmax config --model-tier small"),
         Err(e) => err(&format!("Investigate failed: {e}")),
     })
 }
@@ -104,7 +104,7 @@ fn run(exec: &Exec, question: &str, root: &str, max_rounds: f64) -> Result<Optio
     if let Some(denied) = embed_local::spawn_denied() {
         bail!(denied);
     }
-    if !embed_local::can_embed(&crate::generation::config::read_global_config(&global_root())) {
+    if !embed_local::could_embed_tier(&crate::generation::config::read_global_config(&global_root())) {
         return Ok(None);
     }
     let mut tools = FirstLookup { lancedb: &lancedb, root, opened: None };

@@ -1,12 +1,12 @@
 //! `src/commands/index.ts`: a registered project reindexed through the
 //! daemon's `index`, or in-process when no daemon may be started or none
 //! came up (any watcher covering it stopped first and started again after).
-//! A run with no daemon on the gemma2 profile or another tier or mode goes
-//! to Node before anything is written; missing models and grammars are
-//! downloaded first (`download.rs`).
+//! A run with no daemon on the gemma2 tier or a custom embedding model is
+//! refused before anything is written (`no_daemon::refusal`); missing models
+//! and grammars are downloaded first (`download.rs`).
 
 use super::add::{Launch, daemon_unavailable, launch_watcher, watcher_covering};
-use super::index_local::{Progress, Spinner, hand_off, local_sync, stamp};
+use super::index_local::{Progress, Spinner, local_sync, stamp};
 use super::procs::{is_process_running, unregister_watcher};
 use super::{basename, js_str, opt, store_mutation_check};
 use crate::cli::commands::flag;
@@ -65,7 +65,7 @@ fn index(inv: &Invocation) -> Result<i32, String> {
         return Err(missing);
     }
     if daemon_unavailable() && !super::no_daemon::indexes_in_process() {
-        return Ok(hand_off());
+        return Ok(super::no_daemon::refusal("index"));
     }
     super::download::ensure_setup()?;
     let (dry_run, reset) = (flag(inv, "dryRun"), flag(inv, "reset"));

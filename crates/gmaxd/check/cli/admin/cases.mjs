@@ -556,7 +556,7 @@ for (const { key, value } of db.getRange()) db.putSync(key, value.subarray(0, va
   // `gmax watch --daemon -b` through the key, then its socket.
   const detachedDaemon = () => {
     const entry = path.resolve(path.dirname(ctx.ORT_LIB), "../../../../../../dist/bin.js");
-    const env = { PATH: "/usr/bin:/bin", HOME: ctx.home, GMAX_HOME: ctx.data, GMAX_NODE_ENTRY: entry, GMAX_EMBED_MODE: "cpu", GMAX_WORKER_THREADS: "1" };
+    const env = { PATH: "/usr/bin:/bin", HOME: ctx.home, GMAX_HOME: ctx.data, GMAX_NODE_ENTRY: entry, GMAX_PACKAGE_ROOT: path.dirname(path.dirname(entry)), GMAX_EMBED_MODE: "cpu", GMAX_WORKER_THREADS: "1" };
     spawnSync(ctx.RUST, ["gmax", "watch", "--daemon", "-b"], { env, stdio: "ignore" });
     for (let i = 0; i < 300 && !fs.existsSync(path.join(ctx.data, "daemon.sock")); i++) spawnSync("sleep", ["0.1"]);
   };

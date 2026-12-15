@@ -3,10 +3,10 @@
 //! MCP server's (`cli/mcp/investigate.rs`), with the CLI's round cap, its
 //! `-v` trace and a store opened at the first lookup a tool makes.
 //!
-//! Hand-off to Node: an embedding setup this process cannot embed a
-//! `search` for (a model tier other than the small one, missing models),
-//! decided after `llm-start` and before anything prints. An embed mode
-//! other than `cpu` embeds through the MLX sidecar (`embed_local`).
+//! Refused, before the daemon starts or anything prints: an embedding setup
+//! this process cannot embed a `search` for (a custom embedding model, no
+//! ONNX Runtime). An embed mode other than `cpu` embeds through the MLX
+//! sidecar (`embed_local`).
 
 use super::{js_str, opt, opt_arg};
 use crate::cli::embed_local;
@@ -29,6 +29,9 @@ pub fn run(inv: &Invocation) -> i32 {
     let Some(root) = resolve_root_or_exit(opt(inv, "root")) else { return 1 };
     let project_root = find_project_root(&root);
     let max_rounds = max_rounds(opt(inv, "rounds"));
+    if !embed_local::could_embed_tier(&crate::generation::config::read_global_config(&global_root())) {
+        return crate::cli::refuse(&format!("investigate is not supported here: {}", embed_local::cannot_embed()));
+    }
     let remote = check_remote_llm();
     if let Some(Err(e)) = &remote {
         error(&format!("LLM server error: {e}"));
@@ -60,9 +63,6 @@ pub fn run(inv: &Invocation) -> i32 {
                 return 1;
             }
         }
-    }
-    if !embed_local::could_embed_tier(&crate::generation::config::read_global_config(&global_root())) {
-        return crate::cli::hand_off();
     }
     let question = opt_arg(inv, 0).unwrap_or("");
     let verbose = truthy(inv.opts.get("verbose"));

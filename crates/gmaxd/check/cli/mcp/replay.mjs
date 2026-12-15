@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The MCP server's acceptance harness: one fixed JSON-RPC session per case,
 // sent to Node's server (dist/bin.js mcp) and to the Rust one (gmaxd called
-// as gmax, GMAX_RUST_MCP=1), comparing every stdout line byte for byte.
+// as gmax), comparing every stdout line byte for byte.
 //
 //   node crates/gmaxd/check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir> [--live] [--only <label text>]
 //     [--symbol <name>] [--target <path>] [--query <text>]   (the tools session's arguments)
@@ -42,6 +42,7 @@ fs.mkdirSync(bin, { recursive: true });
 fs.symlinkSync(RUST, path.join(bin, "gmax"));
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GMAX_|VITEST|NODE_ENV|COLUMNS)/.test(k)));
 env.GMAX_NODE_ENTRY = NODE_ENTRY;
+env.GMAX_PACKAGE_ROOT = GMAX;
 let home, data, repo;
 if (LIVE) {
   repo = GMAX;
@@ -1172,7 +1173,7 @@ const NORMALIZE = [
 const normalize = (s) => NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s);
 
 async function runSession(which, s) {
-  const runEnv = { ...env, ...s.env, ...(which === "rust" ? { GMAX_RUST_MCP: "1" } : {}) };
+  const runEnv = { ...env, ...s.env };
   const child = which === "node"
     ? spawn(process.execPath, [NODE_ENTRY, "mcp", ...(s.args ?? [])], { cwd: s.cwd, env: runEnv })
     : spawn(path.join(bin, "gmax"), ["mcp", ...(s.args ?? [])], { cwd: s.cwd, env: runEnv });

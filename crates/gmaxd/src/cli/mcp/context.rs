@@ -12,11 +12,6 @@ use crate::cli::read::search_libs::pack_by_budget;
 use crate::cli::store_access::{Failure, js_string};
 use serde_json::{Map, Value, json};
 
-/// With no daemon the topic is embedded in this process; Node's worker
-/// stands in only where `embed_local` cannot (another model tier or mode, no
-/// ONNX Runtime or models, a limit it cannot carry).
-const NO_DAEMON: &str =
-    "gmax: build_context without the daemon is not ported to the Rust MCP server for this embedding setup; set GMAX_RUST_MCP=0 to use Node's";
 
 /// `Number(v) || fallback`.
 fn number_or(v: Option<&Value>, fallback: f64) -> f64 {
@@ -103,7 +98,7 @@ fn context(exec: &Exec, ctx: &StoreCtx, topic: &str, budget: f64, limit: f64) ->
         &mut |resp| Ok(Some(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default())),
         Some(&search_error),
     )?;
-    let Some(data) = data else { return Ok(err(NO_DAEMON)) };
+    let Some(data) = data else { return Ok(err(&format!("gmax: build_context {}", exec::NO_LOCAL_SEARCH))) };
     if data.is_empty() {
         return Ok(ok(&format!("No results found for \"{topic}\"."), None));
     }

@@ -139,13 +139,11 @@ describe("nativeCommand", () => {
 });
 
 describe("launchEnv", () => {
-  it("names this package's Node CLI unless one is set", () => {
-    expect(launchEnv(root, {}).GMAX_NODE_ENTRY).toBe(
-      path.join(root, "dist", "bin.js"),
+  it("names this package's folder unless one is set", () => {
+    expect(launchEnv(root, {}).GMAX_PACKAGE_ROOT).toBe(root);
+    expect(launchEnv(root, { GMAX_PACKAGE_ROOT: "/x" }).GMAX_PACKAGE_ROOT).toBe(
+      "/x",
     );
-    expect(
-      launchEnv(root, { GMAX_NODE_ENTRY: "/x/bin.js" }).GMAX_NODE_ENTRY,
-    ).toBe("/x/bin.js");
   });
 });
 
@@ -165,49 +163,49 @@ describe("resolveNative", () => {
     });
   });
 
-  it("uses Node when the host has no build", () => {
+  it("refuses when the host has no build", () => {
     install(VERSION_SCRIPT);
     expect(resolveNative({ root, key: null })).toMatchObject({
-      kind: "node",
+      kind: "unavailable",
       reason: expect.stringMatching(/^no native gmax is built for /),
     });
   });
 
-  it("uses Node when the package carries no manifest", () => {
+  it("refuses when the package carries no manifest", () => {
     install(VERSION_SCRIPT);
     fs.rmSync(path.join(root, MANIFEST_PATH));
     expect(resolveNative({ root, key: KEY })).toEqual({
-      kind: "node",
+      kind: "unavailable",
       reason: "this package carries no native binary manifest",
     });
   });
 
-  it("uses Node when the manifest has no entry for the host", () => {
+  it("refuses when the manifest has no entry for the host", () => {
     install(VERSION_SCRIPT);
     expect(resolveNative({ root, key: "linux-arm64-musl" })).toEqual({
-      kind: "node",
+      kind: "unavailable",
       reason: "the native manifest has no binary for linux-arm64-musl",
     });
   });
 
-  it("uses Node when the platform package is not installed", () => {
+  it("refuses when the platform package is not installed", () => {
     install(VERSION_SCRIPT);
     fs.rmSync(path.join(root, "node_modules"), { recursive: true });
     expect(resolveNative({ root, key: KEY })).toEqual({
-      kind: "node",
-      reason: `${PKG} is not installed`,
+      kind: "unavailable",
+      reason: `${PKG} is not installed; install it with: npm install -g ${PKG}@1.2.3`,
     });
   });
 
   it("refuses a manifest or platform package of another version", () => {
     install(VERSION_SCRIPT, { manifestVersion: "1.2.2" });
     expect(resolveNative({ root, key: KEY })).toEqual({
-      kind: "node",
+      kind: "unavailable",
       reason: `the native manifest is for 1.2.2, not ${VERSION}`,
     });
     install(VERSION_SCRIPT, { pkgVersion: "1.2.2" });
     expect(resolveNative({ root, key: KEY })).toEqual({
-      kind: "node",
+      kind: "unavailable",
       reason: `${PKG} is 1.2.2, not ${VERSION}`,
     });
   });
@@ -215,7 +213,7 @@ describe("resolveNative", () => {
   it("refuses a binary of the wrong size", () => {
     install(VERSION_SCRIPT, { manifestSize: 5 });
     expect(resolveNative({ root, key: KEY })).toMatchObject({
-      kind: "node",
+      kind: "unavailable",
       reason: expect.stringContaining("the manifest says 5"),
     });
   });
@@ -225,7 +223,7 @@ describe("resolveNative", () => {
     expect(resolveNative({ root, key: KEY }).kind).toBe("native");
     corrupt();
     expect(resolveNative({ root, key: KEY })).toEqual({
-      kind: "node",
+      kind: "unavailable",
       reason: `${binaryPath()} does not match its checksum`,
     });
   });
@@ -239,7 +237,7 @@ describe("resolveNative", () => {
       JSON.stringify({ ...stamp, ok: false, reason: "stamped bad" }),
     );
     expect(resolveNative({ root, key: KEY })).toEqual({
-      kind: "node",
+      kind: "unavailable",
       reason: "stamped bad",
     });
     fs.writeFileSync(
@@ -267,11 +265,11 @@ describe.skipIf(process.platform === "win32")("the --version check", () => {
     expect(readStamp().ok).toBe(true);
   });
 
-  it("keeps launches on Node when --version disagrees", () => {
+  it("refuses launches when --version disagrees", () => {
     install("#!/bin/sh\necho 9.9.9\n");
     const result = resolveNative({ root, key: KEY });
     expect(result).toMatchObject({
-      kind: "node",
+      kind: "unavailable",
       reason: expect.stringContaining(
         "--version printed '9.9.9' (exit 0), not 1.2.3",
       ),
@@ -280,10 +278,10 @@ describe.skipIf(process.platform === "win32")("the --version check", () => {
     expect(resolveNative({ root, key: KEY })).toEqual(result);
   });
 
-  it("keeps launches on Node when the binary exits non-zero", () => {
+  it("refuses launches when the binary exits non-zero", () => {
     install("#!/bin/sh\nexit 1\n");
     expect(resolveNative({ root, key: KEY })).toMatchObject({
-      kind: "node",
+      kind: "unavailable",
       reason: expect.stringContaining("(exit 1)"),
     });
     expect(readStamp()).toMatchObject({ ok: false });

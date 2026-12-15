@@ -1,14 +1,13 @@
 //! `src/commands/skeleton.ts`: a file's signatures without bodies, found by
 //! path, by symbol or by a search query. Query mode with no daemon searches
 //! in this process (`cli::embed_local`), and `--sync` with no daemon syncs
-//! in this process too (`index_local::local_sync`). Hand-offs to Node,
-//! decided before anything else is printed: a sync or query mode with no
-//! daemon where `embed_local` cannot embed as Node's worker would (a custom
-//! generation, the gemma2 tier for a sync, no ONNX Runtime). A first run downloads the models first (`ensureSetup`,
+//! in this process too (`index_local::local_sync`). Refused with no daemon:
+//! a sync or query mode where `embed_local` cannot embed (a custom
+//! embedding model, the gemma2 tier for a sync, no ONNX Runtime). A first run downloads the models first (`ensureSetup`,
 //! `cli::admin::download`). A store with no table gets one, as Node's first
 //! lookup makes it.
 
-use crate::cli::hand_off;
+use crate::cli::refuse;
 use super::common::*;
 use crate::chunk::{js, skeleton::file_skeleton};
 use crate::cli::home::cwd;
@@ -277,11 +276,11 @@ fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Resu
 }
 
 /// `searchFiles(projectRoot, lancedbDir, query, limit)`: the daemon's
-/// `search`, else `Searcher.search` in this process. `None` when the
-/// in-process search has to run in Node (see `embed_local`).
+/// `search`, else `Searcher.search` in this process. `None` when this
+/// process cannot embed (see `embed_local`).
 fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>>, Failure> {
     let cmd = json!({"cmd": "search", "projectRoot": root, "query": query, "limit": limit, "pathPrefix": root});
-    let mut needs_node = false;
+    let mut unsupported = false;
     let data = with_store_read(
         "skeleton search",
         StoreRead {
@@ -289,7 +288,7 @@ fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>
             in_process: &mut || match embed_local::search_project(root, query, limit as f64, false) {
                 Ok(Some(data)) => Ok(data),
                 Ok(None) => {
-                    needs_node = true;
+                    unsupported = true;
                     Ok(vec![])
                 }
                 Err(f) => Err(f),
@@ -301,21 +300,20 @@ fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>
             skip_daemon: false,
         },
     )?;
-    Ok(if needs_node { None } else { Some(data) })
+    Ok(if unsupported { None } else { Some(data) })
 }
 
 /// `syncIndex`: the daemon's `ensure-project` with its progress, or with no
 /// daemon `initialSync` in this process (`index_local::local_sync`) and the
 /// registry stamp under the project's name, else its basename. `false` when
-/// that sync is one gmaxd cannot embed for, which goes to Node before
-/// anything is printed.
+/// that sync is one gmaxd cannot embed for, which the caller refuses.
 fn sync_index(root: &str) -> Result<bool, Failure> {
     use crate::cli::admin::index_local::{Progress, Spinner, local_sync, stamp};
     use std::sync::{Arc, Mutex};
     let spinner = Spinner::new();
     let progress = Arc::new(Mutex::new(Progress::new(root)));
     let cmd = json!({"cmd": "ensure-project", "root": root});
-    let mut needs_node = false;
+    let mut unsupported = false;
     with_store_read(
         "skeleton sync",
         StoreRead {
@@ -346,7 +344,7 @@ fn sync_index(root: &str) -> Result<bool, Failure> {
             in_process: &mut || {
                 let config = crate::generation::config::read_global_config(&crate::cli::home::global_root());
                 if !embed_local::can_sync(&config) {
-                    needs_node = true;
+                    unsupported = true;
                     return Ok(());
                 }
                 let synced = local_sync(root, false, false, None, progress.clone()).map_err(|e| Failure::Error(e.to_string()))?;
@@ -373,7 +371,7 @@ fn sync_index(root: &str) -> Result<bool, Failure> {
             skip_daemon: false,
         },
     )?;
-    Ok(!needs_node)
+    Ok(!unsupported)
 }
 
 pub fn run(inv: &Invocation) -> i32 {
@@ -395,7 +393,8 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
     ensure_project_paths(&project_root);
     let root = project_root.as_str();
     if flag(inv, "sync") && !sync_index(root)? {
-        return Ok(hand_off());
+        let config = crate::generation::config::read_global_config(&crate::cli::home::global_root());
+        return Ok(refuse(&format!("skeleton --sync with no daemon running is not supported here: {}", embed_local::cannot_sync(&config))));
     }
 
     let resolved = target_path(root, &target)?;
@@ -463,7 +462,9 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
 
     let parsed = parse_int(opt_str(inv, "limit").unwrap_or("3"));
     let limit = (if parsed.is_nan() || parsed == 0.0 { 3.0 } else { parsed }).min(10.0) as i64;
-    let Some(data) = search_files(root, &target, limit)? else { return Ok(hand_off()) };
+    let Some(data) = search_files(root, &target, limit)? else {
+        return Ok(refuse(&format!("skeleton of a search query with no daemon running is not supported here: {}", embed_local::cannot_embed())));
+    };
     if data.is_empty() {
         crate::cli::out::error(&format!("No results found for: {target}"));
         return Ok(1);

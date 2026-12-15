@@ -272,9 +272,14 @@ fn watch_root(root: &str, name: &str, idle_timeout: bool) -> anyhow::Result<i32>
     let meta = crate::index::cli::open_meta(&crate::walk::node_path::join(&paths.cache_dir, "meta.lmdb"))?;
     let policy = Rc::new(crate::walk::policy::ProjectFilePolicy::new(root));
     let threads = crate::embed::onnx_threads(std::env::var("GMAX_ONNX_THREADS").ok().as_deref());
+    // The configured tier's model, with the MLX sidecar first for an embed
+    // mode other than `cpu`, as the in-process sync and Node's worker embed.
+    let config = crate::generation::config::read_global_config(&home);
+    crate::index::pool::set_dense(&config);
     let worker = crate::index::pool::PoolWorker::new(crate::cli::embed_local::shared_embedder(threads)?);
-    let mark = crate::generation::configured_mark(&home)?;
-    let generation = crate::generation::project::ProjectGeneration::for_mark(Some(&mark));
+    let embeds = crate::cli::embed_local::sync_generation(&config).unwrap_or_else(crate::generation::embedder_generation);
+    let mark = crate::generation::configured_mark_for(&home, &embeds)?;
+    let generation = Some(crate::generation::project::ProjectGeneration { home: crate::generation::default_home(), generation: embeds });
     let mut proc = crate::index::processor::IndexProcessor::new(policy.clone(), &paths.lancedb_dir, worker, Box::new(meta), generation, Some(mark))?;
     let on_reindex = watch.clone();
     proc.set_standalone(Box::new(move |files, ms| on_reindex.reindexed(files, ms)));

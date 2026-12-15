@@ -2,10 +2,9 @@
 //! Rust answers through the daemon, and with no daemon (or `GMAX_NO_DAEMON`)
 //! searches in this process (`cli::embed_local`), as `--sync` and
 //! `--dry-run` always do, syncing first for those and for a project with no
-//! rows (first-run indexing, `index_local::local_sync`). Node's CLI runs
-//! with the original arguments, decided before anything is printed, with no
-//! daemon for a model tier `embed_local` cannot embed for and for a sync on
-//! the gemma2 tier (`embed_local::could_sync`). Missing models are
+//! rows (first-run indexing, `index_local::local_sync`). With no daemon, a
+//! custom embedding model and a sync on the gemma2 tier are refused before
+//! anything is printed (`embed_local::could_sync`). Missing models are
 //! downloaded first, as Node's `ensureSetup` does. On a terminal the human view is the plain one, as `--plain`
 //! prints it. A skeleton neither the daemon nor the store holds is drawn
 //! here (`search_render::output_skeletons`). With autostart on, the
@@ -14,7 +13,7 @@
 //! the root answers over HTTP (`search_server`); an unreadable `servers.json`
 //! is refused as `serve status` refuses it.
 
-use crate::cli::hand_off;
+use crate::cli::refuse;
 use super::common::{flag, get_project, opt_list, opt_str, parse_int, resolve_scope, warn_cross_project_dim, warn_stale_chunker, warn_stale_embedding};
 use super::search_libs::{format_search_warnings, parse_cli_per_file};
 use super::search_render::{Render, render};
@@ -391,7 +390,7 @@ pub fn run(inv: &Invocation) -> i32 {
                 dry_run,
             };
             match in_process(&local, &mut pre) {
-                Step::HandOff => return hand_off(),
+                Step::Refused(why) => return refuse(&why),
                 Step::Failed(f) => return fail(&mut pre, &f, &pattern, &log_project, started),
                 Step::Answer(resp) => resp,
                 Step::DryRun => {
@@ -430,7 +429,8 @@ struct Local<'a> {
 }
 
 enum Step {
-    HandOff,
+    /// A case gmax does not support, refused before anything prints.
+    Refused(String),
     Failed(Failure),
     Answer(Value),
     /// A dry-run sync printed its summary; nothing is searched.
@@ -444,9 +444,9 @@ const NAN_LIMIT_ERROR: &str = "Failed to execute query stream: GenericFailure, I
 /// warning, the sync (`--sync`, or a project with no rows: first-run
 /// indexing), `launchWatcher`, then `Searcher.search`, with the graph
 /// `renderSearchOutput` builds from the store. The response has the
-/// daemon's shape. Node runs it, decided before anything prints, where
-/// `embed_local` could not embed as its worker would and for a sync on the
-/// gemma2 profile; missing models are downloaded after the preamble.
+/// daemon's shape. Where `embed_local` could not embed as Node's worker
+/// would, and for a sync on the gemma2 tier, it is refused before anything
+/// prints; missing models are downloaded after the preamble.
 /// `--skeleton` gets the store's skeletons (`getStoredSkeleton`). Before
 /// searching it calls `launchWatcher(projectRoot)`, which may start a
 /// daemon, unless the daemon is bypassed or a test runner is set.
@@ -468,7 +468,7 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         return Step::Failed(Failure::Error(missing));
     }
     if !embed_local::could_embed_tier(&config) {
-        return Step::HandOff;
+        return Step::Refused(format!("search with no daemon running is not supported here: {}", embed_local::cannot_embed()));
     }
     let has_table = embed_local::table_exists(&lancedb_dir);
     let has_rows = if !has_table {
@@ -490,7 +490,8 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     let needs_sync = l.sync || !has_rows;
     // The in-process sync writes the `small` and `standard` tiers' rows.
     if needs_sync && !embed_local::could_sync(&config) {
-        return Step::HandOff;
+        let what = if l.sync { "search --sync" } else { "a first search that indexes the project" };
+        return Step::Refused(format!("{what} with no daemon running is not supported here: {}", embed_local::cannot_sync(&config)));
     }
     // `parseInt(options.m, 10)`, a whole number `Searcher.search` carries;
     // `None` is NaN, which the search refuses.

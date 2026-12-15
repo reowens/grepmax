@@ -9,9 +9,16 @@ use crate::cli::store_access::daemon_bypassed;
 
 /// Whether this process indexes as Node's direct mode would: not the gemma2
 /// profile (its own embedding service), and the global config's tier is one
-/// gmaxd's embedder loads (`small` or `standard`). Otherwise the run goes to Node.
+/// gmaxd's embedder loads (`small` or `standard`). Otherwise [`refusal`].
 pub fn indexes_in_process() -> bool {
     crate::cli::embed_local::could_sync(&crate::generation::config::read_global_config(&global_root()))
+}
+
+/// `command` refused where [`indexes_in_process`] is false: exit 2.
+pub fn refusal(command: &str) -> i32 {
+    let config = crate::generation::config::read_global_config(&global_root());
+    let why = crate::cli::embed_local::cannot_sync(&config);
+    crate::cli::refuse(&format!("{command} with no daemon running is not supported here: {why}"))
 }
 
 /// `autostartDisabledNotice()`.

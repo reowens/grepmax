@@ -366,12 +366,16 @@ pub fn in_process_search_denied(exec: &Exec) -> Option<Failure> {
     Some(Failure::Error(denied))
 }
 
+/// The refusal, after the tool's name, for an [`in_process_search`] that
+/// answered `None`.
+pub const NO_LOCAL_SEARCH: &str = "is not supported with no daemon for a custom embedding model, missing ONNX Runtime, a secondary store on another model tier or with no table yet, or a fractional limit over 100; use a stock tier (gmax config --model-tier small), a whole-number limit, or start the daemon (gmax watch --daemon -b)";
+
 /// `searchStore`'s `inProcess` branch: `localStore` and `new Searcher(
 /// vectorDb, pool).search(query, limit, {rerank, projectRoot}, {}, root)`,
 /// embedded in this process (`cli::embed_local`). A secondary store's pool
 /// is its own (`new WorkerPool(storeConfig)`), spawned on each call; else
 /// the process's shared pool. `None` when this process cannot embed as that
-/// pool's worker would, which the caller reports as not ported.
+/// pool's worker would, which the caller refuses with [`NO_LOCAL_SEARCH`].
 pub fn in_process_search(exec: &Exec, ctx: &StoreCtx, root: &str, query: &str, limit: f64, rerank: bool) -> Result<Option<Vec<Value>>, Failure> {
     let filters = json!({});
     let opts = crate::cli::embed_local::options(root, rerank);
@@ -399,7 +403,12 @@ pub fn local_search(
     // A missing table is created at the first lookup, at the vector size of
     // the global config, which a secondary store's own config may not share.
     let new_table = !embed_local::table_exists(&ctx.lancedb_dir);
-    if !embed_local::can_embed(&config) || (new_table && ctx.secondary) {
+    // The process's embedder loads the global config's tier, which a
+    // secondary store's own config may not share.
+    let same_tier = !ctx.secondary
+        || embed_local::configured_tier(&config).map(|t| t.id)
+            == embed_local::configured_tier(&crate::generation::config::read_global_config(&global_root())).map(|t| t.id);
+    if !embed_local::could_embed_tier(&config) || !same_tier || (new_table && ctx.secondary) {
         return Ok(None);
     }
     // `Searcher.search` embeds the query before its first lookup takes the

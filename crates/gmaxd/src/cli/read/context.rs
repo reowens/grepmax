@@ -1,14 +1,13 @@
 //! `src/commands/context.ts`: a token-budgeted summary of a topic (search,
 //! bodies, skeletons, related files) or of a path named outright. With no
-//! daemon the topic is searched in this process (`cli::embed_local`); it
-//! goes to Node, before anything prints, where `embed_local` cannot embed as
-//! Node's worker would (another model tier or mode, no ONNX Runtime or
-//! models, a `--max-results` below 1, no table).
+//! daemon the topic is searched in this process (`cli::embed_local`); it is
+//! refused, before anything prints, where `embed_local` cannot embed (a
+//! custom embedding model, no ONNX Runtime).
 
 use super::common::*;
 use super::skeleton::{SkelResult, models_home, read_contained_text, skeletonize_file};
 use crate::chunk::js;
-use crate::cli::hand_off;
+use crate::cli::refuse;
 use crate::cli::home::cwd;
 use crate::cli::ipc;
 use crate::cli::out::{js_number, locale_compare, log, node_fs_error};
@@ -240,7 +239,7 @@ pub fn run(inv: &Invocation) -> i32 {
 }
 
 /// The search round trip, else `Searcher.search` in this process; `None`
-/// when that has to run in Node (see `embed_local`).
+/// when this process cannot embed (see `embed_local`).
 fn search(project_root: &str, topic: &str, max_results: f64) -> Result<Option<Vec<Value>>, Failure> {
     let cmd = json!({
         "cmd": "search",
@@ -279,7 +278,9 @@ fn context(inv: &Invocation, root: &str) -> Result<i32, Failure> {
         return Ok(0);
     }
 
-    let Some(data) = search(&project_root, &topic, max_results)? else { return Ok(hand_off()) };
+    let Some(data) = search(&project_root, &topic, max_results)? else {
+        return Ok(refuse(&format!("context with no daemon running is not supported here: {}", crate::cli::embed_local::cannot_embed())));
+    };
     let scoped: Vec<&Value> = data.iter().filter(|r| is_path_within(&project_root, &chunk_path(r))).collect();
     if scoped.is_empty() {
         log(&format!("No results found for \"{topic}\"."));

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // `gmax` on PATH. Runs the native binary from this platform's package
 // (`grepmax-<platform>`, an optional dependency) when it is installed and
-// matches the manifest written at pack time; otherwise runs Node's CLI,
-// `dist/bin.js`, with 1 line on stderr saying why.
+// matches the manifest written at pack time; otherwise prints 1 line on
+// stderr naming what is missing and how to install it, and exits 1. On Linux
+// and macOS `scripts/postinstall.js` replaces this file with a link to the
+// binary, so most calls never start Node.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -37,7 +39,7 @@ export interface Stamp {
 
 export type Resolution =
   | { kind: "native"; key: string; binary: string }
-  | { kind: "node"; reason: string };
+  | { kind: "unavailable"; reason: string };
 
 export const MANIFEST_PATH = path.join(
   "dist",
@@ -216,19 +218,19 @@ function resolvePackageJson(name: string, root: string): string {
   return require.resolve(`${name}/package.json`, { paths: [root] });
 }
 
-/** Where `gmax` should run: the verified native binary or Node's CLI, with the reason. */
+/** Where `gmax` should run: the verified native binary, or why it cannot. */
 export function resolveNative(opts: ResolveOptions): Resolution {
   const { root } = opts;
   const key = opts.key === undefined ? platformKey() : opts.key;
   if (!key)
     return {
-      kind: "node",
+      kind: "unavailable",
       reason: `no native gmax is built for ${process.platform}-${process.arch}`,
     };
   const manifest = readJson<Manifest>(path.join(root, MANIFEST_PATH));
   if (!manifest)
     return {
-      kind: "node",
+      kind: "unavailable",
       reason: "this package carries no native binary manifest",
     };
   const version = readJson<{ version?: string }>(
@@ -236,25 +238,28 @@ export function resolveNative(opts: ResolveOptions): Resolution {
   )?.version;
   if (manifest.version !== version)
     return {
-      kind: "node",
+      kind: "unavailable",
       reason: `the native manifest is for ${manifest.version}, not ${version}`,
     };
   const entry = manifest.binaries?.[key];
   if (!entry)
     return {
-      kind: "node",
+      kind: "unavailable",
       reason: `the native manifest has no binary for ${key}`,
     };
   let pkgJson: string;
   try {
     pkgJson = (opts.resolvePackage ?? resolvePackageJson)(entry.package, root);
   } catch {
-    return { kind: "node", reason: `${entry.package} is not installed` };
+    return {
+      kind: "unavailable",
+      reason: `${entry.package} is not installed; install it with: npm install -g ${entry.package}@${version}`,
+    };
   }
   const pkgVersion = readJson<{ version?: string }>(pkgJson)?.version;
   if (pkgVersion !== version)
     return {
-      kind: "node",
+      kind: "unavailable",
       reason: `${entry.package} is ${pkgVersion}, not ${version}`,
     };
   const binary = path.join(path.dirname(pkgJson), entry.file);
@@ -262,7 +267,7 @@ export function resolveNative(opts: ResolveOptions): Resolution {
     versionError(binary, version, root),
   );
   return failed
-    ? { kind: "node", reason: failed }
+    ? { kind: "unavailable", reason: failed }
     : { kind: "native", key, binary };
 }
 
@@ -276,14 +281,12 @@ export function nativeCommand(
     : { args: argv, argv0: "gmax" };
 }
 
-/** The native CLI finds Node's CLI, ONNX Runtime and the plugin files through this package's `dist/bin.js`. */
+/** The native binary finds ONNX Runtime, the grammars and the plugin files in this package's folder. */
 export function launchEnv(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  return env.GMAX_NODE_ENTRY
-    ? env
-    : { ...env, GMAX_NODE_ENTRY: path.join(root, "dist", "bin.js") };
+  return env.GMAX_PACKAGE_ROOT ? env : { ...env, GMAX_PACKAGE_ROOT: root };
 }
 
 function passThrough(
@@ -314,17 +317,9 @@ function passThrough(
   });
 }
 
-function runNode(root: string, argv: string[], reason: string): void {
-  process.stderr.write(`gmax: ${reason}; running the Node CLI.\n`);
-  const child = spawn(
-    process.execPath,
-    [path.join(root, "dist", "bin.js"), ...argv],
-    { stdio: "inherit" },
-  );
-  passThrough(child, (err) => {
-    process.stderr.write(`gmax: could not start Node's CLI: ${err.message}\n`);
-    process.exit(127);
-  });
+function unavailable(reason: string): never {
+  process.stderr.write(`gmax: ${reason}\n`);
+  process.exit(1);
 }
 
 export function main(
@@ -332,10 +327,7 @@ export function main(
   root: string = path.resolve(__dirname, ".."),
 ): void {
   const resolved = resolveNative({ root });
-  if (resolved.kind === "node") {
-    runNode(root, argv, resolved.reason);
-    return;
-  }
+  if (resolved.kind === "unavailable") unavailable(resolved.reason);
   const { args, argv0 } = nativeCommand(argv);
   const child = spawn(resolved.binary, args, {
     argv0,
@@ -343,7 +335,7 @@ export function main(
     env: launchEnv(root),
   });
   passThrough(child, (err) =>
-    runNode(root, argv, `${resolved.binary} could not run: ${err.message}`),
+    unavailable(`${resolved.binary} could not run: ${err.message}`),
   );
 }
 

@@ -7,9 +7,8 @@
 //! both profiles, tool input validation, cancellation, every tool in the
 //! catalog (`tools::PORTED`; the model tools call the local LLM server from
 //! this process as Node's do) and the document-search bridge
-//! (`documents.rs`) run here. A path not ported (another embedding tier
-//! with no daemon) answers a tool error naming it. `GMAX_RUST_MCP=0`
-//! selects Node's server instead.
+//! (`documents.rs`) run here. A case gmax does not support (a custom
+//! embedding model with no daemon) answers a tool error naming it.
 
 mod audit;
 mod context;
@@ -37,16 +36,7 @@ mod trace;
 use super::parse::Invocation;
 use super::{help, out, parse, table};
 
-/// `mcp::COMMANDS.contains(&name)` in `cli/mod.rs`: true for `mcp` unless
-/// `GMAX_RUST_MCP=0`, which hands the server to Node.
-pub struct RustMcpGate;
-pub const COMMANDS: RustMcpGate = RustMcpGate;
-
-impl RustMcpGate {
-    pub fn contains(&self, name: &&str) -> bool {
-        *name == "mcp" && std::env::var("GMAX_RUST_MCP").as_deref() != Ok("0")
-    }
-}
+pub const COMMANDS: &[&str] = &["mcp"];
 
 pub fn run(_inv: &Invocation) -> i32 {
     action()

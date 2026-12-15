@@ -6,7 +6,7 @@
 #
 #   scripts/smoke-gmaxd.sh <gmaxd> <models dir> <work dir> <checks.json> [host label]
 #
-# The binary finds ONNX Runtime as it does in an install: GMAX_NODE_ENTRY
+# The binary finds ONNX Runtime as it does in an install: GMAX_PACKAGE_ROOT
 # naming a grepmax package with onnxruntime-node beside it, or on musl the
 # system library (`apk add onnxruntime`). Nothing outside <work dir> is
 # written; <work dir> is removed first.

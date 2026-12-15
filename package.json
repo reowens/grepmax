@@ -10,7 +10,6 @@
     "type": "git",
     "url": "https://github.com/reowens/grepmax.git"
   },
-  "main": "dist/index.js",
   "bin": {
     "gmax": "dist/launcher.js"
   },
@@ -79,7 +78,9 @@
     "cli"
   ],
   "files": [
-    "dist",
+    "dist/launcher.js",
+    "dist/vendor/gmaxd",
+    "dist/vendor/maintenance",
     ".claude-plugin",
     "plugins",
     "scripts/postinstall.js",

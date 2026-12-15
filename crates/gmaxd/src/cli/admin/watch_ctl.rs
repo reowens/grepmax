@@ -1,13 +1,12 @@
 //! `gmax watch status`, `watch stop` and `watch restart`
 //! (`src/commands/watch.ts`). `status` reads a per-project watcher's nested
 //! `indexState` whole (`watcher_store::decode::read_nested`); on an entry Node's
-//! read throws on it fails as Node does, and it hands off only on one that
-//! holds a value msgpackr reads and it has no form for (a Date or another
-//! of msgpackr's built-in extensions). `watch pin` and `unpin`
+//! read throws on it fails as Node does, and one that holds a value msgpackr
+//! reads and it has no form for (a Date or another of msgpackr's built-in
+//! extensions) is refused. `watch pin` and `unpin`
 //! take and drop the daemon's pin lease on a registered project.
 
 use super::daemon_restart::{RestartResult, format_restart_result, restart_daemon, spawn_daemon_process, systemd_service_unit};
-use super::index_local::hand_off;
 use super::js_str;
 use super::procs::{is_process_running, kill_process, list_watchers, unregister_watcher, watcher_for_project};
 use crate::cli::commands::{flag, iso, date_parse};
@@ -171,8 +170,11 @@ fn status() -> i32 {
     // An entry Node's `listWatchers` throws on ends the command after the
     // daemon's lines, as Node's uncaught error does.
     let unread = watchers.iter().find_map(|w| w.unread.clone());
-    if unread.is_none() && watchers.iter().any(|w| !w.complete && w.nested.is_none()) {
-        return hand_off();
+    if let Some(w) = watchers.iter().find(|w| !w.complete && w.nested.is_none()).filter(|_| unread.is_none()) {
+        let pid = w.pid().map_or_else(|| "unknown".into(), js_number);
+        return crate::cli::refuse(&format!(
+            "watch status cannot show the per-project watcher with PID {pid}: its entry holds a msgpackr extension value (such as a Date) that gmax does not read"
+        ));
     }
     let mut lines = if ok(&resp) { daemon_lines(&resp) } else { vec![] };
     if let Some(message) = unread {

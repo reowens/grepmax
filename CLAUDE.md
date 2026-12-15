@@ -495,14 +495,18 @@ dumped from `src/cli-program.ts` by `check/cli/table.ts`; regenerate it with
 `node --import tsx crates/gmaxd/check/cli/table.ts > crates/gmaxd/src/cli/table.json` whenever a
 command, option or help text changes) and prints Node's help and errors.
 
-- **Which side runs a command:** a name listed in its group's `COMMANDS` (`cli/commands/`,
-  `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
-  (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
-- **Hand-offs:** a ported command whose path has no Rust equivalent yet (an in-process
-  sync on the gemma2 tier, or on a custom generation) calls
-  `cli::hand_off()`
-  before printing anything, which runs Node with the command line as typed
-  (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
+- **Node never runs:** every command runs in Rust (the groups' `COMMANDS` in `cli/commands/`,
+  `cli/read/`, `cli/admin/`, `cli/mcp/`). A case gmax does not support (with no daemon, a
+  custom embedding model or missing ONNX Runtime, `embed_local::cannot_embed`; indexing on
+  the gemma2 tier, `embed_local::cannot_sync`; a `watch status` entry holding a msgpackr
+  extension value) is refused with `cli::refuse`: 1 line `gmax: ...` on stderr, exit 2,
+  before anything else prints. The MCP tools answer those cases with a tool error
+  (`mcp::exec::NO_LOCAL_SEARCH`).
+- **The package folder** (`cli::package_root`): `GMAX_PACKAGE_ROOT` (the launcher sets it;
+  the harnesses set it to the checkout), else found from the binary's own path (the
+  postinstall link in `<grepmax>/dist/`, or `grepmax-<platform>/gmaxd` beside or below
+  `grepmax`), else npm's global folder. ONNX Runtime (`node_modules/onnxruntime-node`), the
+  grammars, the plugin files and `mlx-embed-server` are read from there.
 - **First-run downloads** (`cli/admin/download.rs`): `setup`, `add`, `index` and `skeleton`
   download missing models, ColBERT's `skiplist.json` and grammars as Node's `ensureSetup` and
   `ensureGrammars` do (the Swift grammar from the package's `grammars/`; a musl build with no
@@ -524,7 +528,7 @@ command, option or help text changes) and prints Node's help and errors.
   throws at start, then the query's embedding failure (`embed_local::worker_refusal`);
   the gemma2 profile itself asks the sidecar with `gemma2Query`'s prefix on the dense text
   alone and never falls back to ONNX (`Encoder::encode_query_mlx`), and an in-process sync on
-  gemma2 hands off. An in-process sync on `standard` embeds with that tier's model, creates
+  gemma2 is refused. An in-process sync on `standard` embeds with that tier's model, creates
   the table at the configured `vectorDim` and stamps the standard generation
   (`embed_local::sync_generation`, `generation::configured_mark_for`). Missing models
   fail as the query's embedding in `context` and `investigate`, as in Node's worker; `search`
@@ -538,7 +542,8 @@ command, option or help text changes) and prints Node's help and errors.
   embeds only on a sidecar already known up, as Node's `encodeQueryExisting` does. `search --sync`, `--dry-run` and a first search of a project with no rows,
   and `skeleton --sync` with no daemon, index in-process first (`index_local::local_sync`);
   `search` stops that sync after 60 s when stdout is not a terminal, as Node's does.
-- **Hooks** are `gmaxd hook <name>`, not `gmax hook`, which Node reads as a search.
+- **Hooks** are `gmax hook <name>` (or `gmaxd hook <name>`); `plugins/grepmax/hooks.json`
+  runs `gmax hook <name>` from PATH, which reaches the postinstall link or the launcher.
 - **Name filters** (`search --name`, MCP `name_pattern`) read the pattern as Node's
   `new RegExp(source, "i")` does (`cli/js_regex.rs`: no `u` flag, so Annex B grammar, UTF-16 code
   units and JavaScript's case folding); where JavaScript throws, the filter is skipped, as Node
@@ -552,17 +557,17 @@ command, option or help text changes) and prints Node's help and errors.
   `servers.json` Node throws on (not an array, an entry that is not an object) gets 1 line and
   exit 1 from `serve`, `serve status`, `serve stop` and `search`, the file left alone, and a pid
   that is not a whole number from 1 up is pruned, never signalled.
-- **Switching a host to the Rust client:** link `gmax` on PATH to the binary (it is the CLI when
-  called as `gmax`); the Claude Code plugin's MCP entry runs `gmax mcp` from PATH, so it follows.
-  The plugin's hooks run `node hooks/<name>.js` from its `hooks.json`; pointing each at
-  `<binary> hook <name>` moves them, as a local edit that a plugin update replaces. Roll back by
-  pointing the link at `dist/bin.js` and restoring `hooks.json`. The daemon moves separately,
-  through `config.json` `gmaxd`.
+- **On PATH:** `gmax` is the launcher (`src/launcher.ts`), which runs the verified platform
+  binary or prints 1 line naming what is missing and exits 1; on Linux and macOS under npm,
+  `scripts/postinstall.js` replaces it with a hard link (or copy) to the binary. The plugin's
+  MCP entry runs `gmax mcp` and its hooks `gmax hook <name>`, both from PATH. The daemon
+  moves separately, through `config.json` `gmaxd`. Node's CLI (`dist/bin.js`) is still built
+  as the harnesses' reference but does not ship.
 - **Starting the daemon from `search`:** with no daemon and autostart on, `search` starts the
   watcher itself (`cli::admin::add::launch_watcher`) and answers in Rust.
-- **MCP** (`cli/mcp/`) answers `gmax mcp` and `gmax mcp --existing-index-only` (`documents.rs`)
-  unless `GMAX_RUST_MCP=0`, which hands both to Node; a path not ported (another embedding tier
-  with no daemon) returns a tool error naming it. The server speaks both protocol eras (2025 and 2026-07-28, `era.rs`),
+- **MCP** (`cli/mcp/`) answers `gmax mcp` and `gmax mcp --existing-index-only` (`documents.rs`);
+  a case it does not support (a custom embedding model with no daemon) returns a tool error
+  naming it. The server speaks both protocol eras (2025 and 2026-07-28, `era.rs`),
   reads each line as `JSON.parse` does (`cli/js_json.rs`, shared with `gmax serve`'s bodies:
   `Infinity`, lone surrogates and any depth, written back as `JSON.stringify` writes them),
   checks every message as the SDK's schemas do (`message.rs`), runs each tool call on its own

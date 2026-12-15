@@ -58,6 +58,7 @@ Object.assign(env, {
   GMAX_LLM_PORT: "9",
   GMAX_BOUNDED_FIRST_DELAY_MS: "3600000",
   GMAX_NODE_ENTRY: NODE_ENTRY,
+  GMAX_PACKAGE_ROOT: GMAX,
 });
 
 // --- Cases ------------------------------------------------------------------

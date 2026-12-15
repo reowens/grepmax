@@ -4,10 +4,10 @@
 //! `src/lib/workers/pool.ts`). gmaxd's ONNX embedder stands in for the
 //! pool's worker and is loaded once per process.
 //!
-//! Callers decide before printing anything: [`can_embed`] is false wherever
-//! Node's worker would do something this process does not (download models,
-//! run another model tier), and [`top_k`] is `None` for a limit the port
-//! cannot carry; both mean a hand-off to Node. An embed mode other than
+//! Callers decide before printing anything: [`could_embed_tier`] is false
+//! for a custom embedding model or no ONNX Runtime, and [`could_sync`] for
+//! indexing on the gemma2 tier; each is refused with the reason
+//! [`cannot_embed`] or [`cannot_sync`] gives. An embed mode other than
 //! `cpu` asks the MLX sidecar for the dense vector first, as the worker does
 //! ([`dense_backend`], `crate::embed::mlx`), on the shared pool's worker
 //! state ([`WORKER`]) or, for a pool of its own, a fresh one. [`spawn_denied`] is the
@@ -54,21 +54,6 @@ pub fn embed_mode(config: &Map<String, Value>) -> String {
     }
 }
 
-/// Whether this process embeds a query as the pool's worker would for
-/// `config` (the global config, or a secondary store's): the models are in
-/// place, ONNX Runtime is found and the configured generation is the one
-/// `crate::embed` runs (`embeddingEnv` in `pool.ts`), with MLX in front of
-/// it for a mode other than `cpu`.
-pub fn can_embed(config: &Map<String, Value>) -> bool {
-    setup_ready() && could_embed(config)
-}
-
-/// [`can_embed`] once first-run setup has downloaded the models.
-pub fn could_embed(config: &Map<String, Value>) -> bool {
-    let configured = crate::generation::resolve_generation(config).ok().map(|g| g.fingerprint);
-    Path::new(&onnx_runtime_library()).is_file() && configured == Some(crate::generation::embedder_generation().fingerprint)
-}
-
 /// The model tier `config` configures when its generation is that tier's
 /// own (`isOnnxFallbackCompatible`, gemma2 included): the one the pool's
 /// worker runs. `None` for a custom generation or one that does not resolve.
@@ -109,7 +94,8 @@ pub fn table_dim(config: &Map<String, Value>) -> i32 {
     stored.map_or_else(|| tier.map_or(crate::embed::VECTOR_DIM as i32, |t| t.vector_dim as i32), |d| d as i32)
 }
 
-/// [`could_embed`] for every model tier the pool's worker runs: `small` and
+/// Whether this process embeds a query as the pool's worker would for
+/// `config`, for every model tier that worker runs: `small` and
 /// `standard` on ONNX (MLX first for a mode other than `cpu`), and `gemma2`,
 /// whose worker refuses at start off its profile ([`worker_refusal`]) and on
 /// it asks the MLX sidecar with `gemma2Query`'s prefix, never falling back
@@ -117,6 +103,27 @@ pub fn table_dim(config: &Map<String, Value>) -> i32 {
 /// encoder, as in Node's worker.
 pub fn could_embed_tier(config: &Map<String, Value>) -> bool {
     configured_tier(config).is_some() && Path::new(&onnx_runtime_library()).is_file()
+}
+
+/// Why [`could_embed_tier`] is false for `config`, for a refusal: no ONNX
+/// Runtime, or a custom embedding model.
+pub fn cannot_embed() -> String {
+    let lib = onnx_runtime_library();
+    if !Path::new(&lib).is_file() {
+        return crate::cli::admin::index_local::onnx_runtime_missing()
+            .unwrap_or_else(|| format!("ONNX Runtime is missing at {lib}; reinstall grepmax so its onnxruntime-node dependency is in place"));
+    }
+    "the configured embedding model is a custom one, not the small, standard or gemma2 tier; set a tier with gmax config --model-tier small".into()
+}
+
+/// Why [`could_sync`] is false for `config` once ONNX Runtime and the model
+/// are in place: the gemma2 tier or profile, which only Node's in-process
+/// indexing ran (its daemon and watcher refuse the profile).
+pub fn cannot_sync(config: &Map<String, Value>) -> String {
+    if !could_embed_tier(config) {
+        return cannot_embed();
+    }
+    "indexing on the gemma2 tier (or with GMAX_GEMMA_PROFILE=1) is not supported; use the small or standard tier (gmax config --model-tier small)".into()
 }
 
 /// `assertGemma2Profile` as the pool's worker runs it at start: the error
@@ -420,7 +427,7 @@ pub async fn search_at(store: &crate::store::Store, req: Request<'_>, top_k: f64
 /// `context` and `skeleton` run it with no daemon. A store with no table
 /// gets one at the search's first lookup, after the query is embedded, as
 /// MCP's local search makes it (`mcp::exec::local_search`). `None` when
-/// this process cannot embed as the pool's worker would ([`can_embed`]), or
+/// this process cannot embed as the pool's worker would ([`could_embed_tier`]), or
 /// for a fraction whose candidates `Searcher.search` would count past 500;
 /// nothing is printed then.
 pub fn search_project(project_root: &str, query: &str, limit: f64, rerank: bool) -> Result<Option<Vec<Value>>, Failure> {

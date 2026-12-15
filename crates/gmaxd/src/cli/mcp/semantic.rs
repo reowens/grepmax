@@ -25,9 +25,6 @@ use crate::walk::node_path;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-fn not_ported(what: &str) -> Value {
-    err(&format!("gmax: semantic_search {what} is not ported to the Rust MCP server; set GMAX_RUST_MCP=0 to use Node's"))
-}
 
 /// `isExplicitCrossProjectSearch(args)`.
 fn search_all(args: &Map<String, Value>) -> bool {
@@ -246,7 +243,7 @@ fn search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, query: &str, a
         Ok(Some(Found { data: resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default(), warnings }))
     };
     let found = exec::read_store(ctx, "search", &mut || exec::send_mcp_command(exec, &cmd, 60_000), &mut in_process, &mut render, Some(&search_error))?;
-    let Some(Found { data, warnings }) = found else { return Ok(not_ported("without the daemon for this embedding setup")) };
+    let Some(Found { data, warnings }) = found else { return Ok(err(&format!("gmax: semantic_search {}", exec::NO_LOCAL_SEARCH))) };
     let data: Vec<Value> = data
         .into_iter()
         .filter(|r| {

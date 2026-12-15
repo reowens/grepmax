@@ -177,10 +177,9 @@ pub fn resolve(p: &str) -> String {
     crate::paths::resolve(&cwd(), p)
 }
 
-/// `getPackageRoot()`: `dist/..`, from the Node entry the CLI hands off to.
+/// `getPackageRoot()`: the grepmax package's folder (`cli::package_root`).
 pub fn package_root() -> String {
-    let entry = crate::cli::node_entry();
-    resolve(&dirname(&dirname(&entry)))
+    resolve(&crate::cli::package_root())
 }
 
 /// `fs.existsSync(p)`.

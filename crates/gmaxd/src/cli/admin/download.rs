@@ -321,11 +321,9 @@ pub fn ensure_setup() -> Result<(), String> {
 
 // ---------- Grammars (ensureGrammars) ----------
 
-/// The package's `grammars/` folder, beside Node's CLI entry's `dist/`.
+/// The package's `grammars/` folder (`cli::package_root`).
 fn bundled_dir() -> PathBuf {
-    let entry = crate::cli::node_entry();
-    let dist = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
-    dist.parent().map(Path::to_path_buf).unwrap_or(dist).join("grammars")
+    PathBuf::from(crate::cli::package_root()).join("grammars")
 }
 
 /// A musl build can run with no Node package beside it, so it carries the

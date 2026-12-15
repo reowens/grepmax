@@ -17,201 +17,175 @@
   <a href="https://deepwiki.com/reowens/grepmax">
     <img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki" />
   </a>
-
-<a>
-  <img alt="CodeRabbit Pull Request Reviews" src="https://img.shields.io/coderabbit/prs/github/reowens/grepmax">
-</a>
 </div>
 
-Natural-language search that works like `grep`. Fast, local, and built for coding agents.
+Natural-language code search that works like `grep`, built for coding agents. It runs on your machine, as 1 native binary.
 
-- **Semantic:** Finds concepts ("where do transactions get created?"), not just strings.
-- **Call Graph Tracing:** Map dependencies with `trace`, find tests with `test`, measure blast radius with `impact`.
-- **Role Detection:** Distinguishes `ORCHESTRATION` (high-level logic) from `DEFINITION` (types/classes).
-- **Local & Private:** 100% local embeddings via ONNX (CPU) or MLX (Apple Silicon GPU).
-- **Centralized Index:** One database at `~/.gmax/` — index once, search from anywhere.
-- **Agent-Ready:** `--agent` returns one line per hit — path:line, score, symbol — instead of code snippets.
+- **Semantic:** finds concepts ("where do transactions get created?"), not only strings.
+- **Call graph:** `trace` maps callers and callees, `test` finds tests, `impact` measures the blast radius of a change.
+- **Roles:** tells `ORCHESTRATION` (high-level logic) from `DEFINITION` (types and classes) and `IMPLEMENTATION`.
+- **Local and private:** embeddings run locally through ONNX on the CPU, or MLX on an Apple silicon GPU.
+- **1 index:** everything lives in `~/.gmax/`; index once and search from anywhere.
+- **Agent output:** `--agent` prints 1 line per hit (path:line, score, symbol) instead of code.
+- **Native:** the CLI, the daemon, the MCP server and the agent hooks are 1 Rust binary.
 
-**0.26.110:** Choose a compact eight-tool MCP catalog with
-`GMAX_MCP_TOOL_PROFILE=core`; unset/full keeps the existing 28 tools. Review
-failures and cancellation are reported accurately, and selected write operations
-close their local Lance table handles after work settles. No index rebuild is
-needed; memory or relevance gains have not been measured.
+## For coding agents
 
-**0.26.109:** Current-repo discovery/status and clearer agent setup, with
-LanceDB SDK/native packages **0.40.0** (embedded Lance **13**) and Python
-maintenance **13.0.0**. See the [release notes](https://github.com/reowens/grepmax/releases/tag/v0.26.109)
-for compatibility and validation scope.
-
-**CPU search in 0.26.100:** ColBERT reranking batches token dot products and
-reuses decoding buffers. Search fetches selected payloads by row ID within one
-snapshot. Existing indexes need no rebuild. A bounded warm P3 comparison on 96
-synthetic documents measured reranked search at 44.05 → 27.48 ms median with
-identical results; workload and host conditions determine the gain.
-
-**CPU search in 0.26.101:** Search materializes Arrow candidate rows directly.
-A paired warm P3 fixture with 3,072 rows (32 copies of 96 encoded documents)
-measured default median latency at 36.77 → 26.87 ms and median CPU time
-24.3% lower; reranked median CPU was 22.8% lower. Complete responses matched
-exactly. Default p95 rose from 44.39 to 56.74 ms in that shared-host sample;
-these results establish no production tail-latency or relevance guarantee.
-
-**CPU search and FTS catch-up in 0.26.102:** Ranking materializes bounded content
-prefixes, then restores full bodies for final results on the same snapshot.
-A paired warm P3 fixture with 3,072 synthetic rows measured default p95
-52.28 → 32.44 ms and median CPU 3.3% lower, with exact full-response parity
-across 240 queries per arm. These shared-host results are not a production
-latency or relevance guarantee. An explicit Linux-only `fts-refresh` command
-can catch up an existing full-text index under exclusive ownership and input,
-resource and interruption guards; it does not compact data or prune versions.
-Models, dependencies and full-table containment are unchanged.
-
-**Bounded FTS catch-up in 0.26.103:** Each explicit `fts-refresh --run`
-processes one batch of whole pending fragments within the existing 100,000
-physical-row and 64 MiB live-content limits. Physical rows include deletions.
-The command copies stored tokenizer settings, retains existing index segments,
-and reports `batchRows`, `selectedFragments` and `remainingRows`. Inspect the
-new head version before selecting another batch. A single fragment exceeding
-admission is refused. Indexes without complete, matching physical tokenizer
-metadata are refused before writes; custom stop-word lists are preserved,
-including an explicit empty list. Synthetic Linux fixtures verified two-batch catch-up of
-106,496 physical / 53,248 live pending rows, preserved snapshots and payloads,
-and interruption handling; production throughput remains unqualified.
-
-**Background indexing and watch leases in 0.26.104:** A retry for the same
-project and file waits until its previous worker task finishes, including when
-the original caller cancels. Searches and unrelated files remain eligible;
-blocked retries do not trigger additional demand-driven workers. A lease renewed
-while teardown is queued keeps the project watched. Explicit indexing/removal
-operations can still detach watchers. Focused mocked-worker and lease tests cover
-these behaviors; a production CPU or latency improvement has not been measured.
-
-## Quick Start
-
-Requires **Node.js 22.12.0 or newer**.
+Start here if you are an agent reading this file.
 
 ```bash
-npm install -g grepmax        # 1. Install
-cd my-repo && gmax add        # 2. Add + index
-gmax "where do we handle auth?" --agent  # 3. Search
+gmax "where do we handle auth?" --agent   # search by meaning: 1 line per hit
+gmax extract handleAuth                   # the full body of a symbol, with line numbers
+gmax peek handleAuth                      # signature, callers and callees
+gmax trace handleAuth -d 2                # the call graph, 2 hops
+gmax skeleton src/lib/auth.ts             # a file's structure with bodies collapsed
+gmax impact handleAuth                    # dependents and the tests they affect
+gmax status --current --json              # is this repo indexed? (opens no index, starts nothing)
 ```
 
-gmax auto-detects your platform (GPU on Apple Silicon, CPU elsewhere). Models download when indexing or search needs them; current-repo status does not download models.
+- **Use gmax for where and how questions** when you do not know the exact name. Use `rg` for an exact string and read a known file directly.
+- **Pass `--agent`.** In a measured run the default view of the same query was about 4 times larger ([Tokens](#the-tokens-gmax-adds-to-a-session)). When stdout is not a terminal and no other view option is given, `search` prints the `--agent` view anyway.
+- **Through MCP,** call `semantic_search`; its default answer is the same pointer text as `--agent`. Then read the `file:line` pointers it returns.
+- **Index only when the person asks.** In a repo gmax has not indexed, ask once. A yes runs `gmax add`; a no runs `gmax decline`, and later sessions stop asking.
+- **Do not start the local LLM** (`gmax llm start`, `investigate`, `review`) on your own: it can load a model of many GB. Search, `trace`, `impact` and `context` need no LLM.
 
-### Earlier release: 0.26.99
-
-[0.26.99](https://github.com/reowens/grepmax/releases/tag/v0.26.99) routes daemon
-startup through recognized installed systemd user services, preserving their
-resource limits when hooks or CLI/MCP startup find no running daemon. The prior
-0.26.98 repairs cover busy read-only startup, FTS adoption and cleanup backoff.
-Granite Small remains the default.
-
-### CPU worker budget
-
-Automatic workers use process CPU affinity and the tightest readable Linux
-cgroup-v2 ancestor quota, rounded down with a one-CPU floor. The default keeps
-up to four workers. `gmax config --worker-threads auto` removes the stored
-override and reports this automatic value; `GMAX_WORKER_THREADS` still wins over
-a stored explicit count. Restart the daemon through its existing service owner.
-Background file work shares one pool-wide limit across projects:
-`max(1, min(effective CPUs - 1, max workers - 1))`. Foreground query work has
-priority. Cancelled or failed callers retain their native file ownership until
-the worker completes or exits; timed-out children remain tracked through shutdown.
-Explicit worker settings remain unchanged and do not bypass file admission.
-
-### Setup & Config
+## Install
 
 ```bash
-gmax setup                    # Interactive wizard (models, embedding mode, plugins)
-gmax config                   # View current settings
-gmax config --embed-mode gpu  # Switch to GPU (Apple Silicon)
-gmax config --worker-threads 2  # Cap worker processes (auto = default); applies on daemon restart
-gmax doctor                   # Health check
-gmax doctor --fix             # Repair checks; full-table maintenance is disabled
+npm install -g grepmax                      # 1. install
+cd my-repo && gmax add                      # 2. add and index this repo
+gmax "where do we handle auth?" --agent     # 3. search
+gmax plugin add                             # 4. optional: wire up the agents found on this machine
 ```
 
-**Storage containment:** full-table compaction is disabled, including forced maintenance and doctor repair. Existing retained index copies are not reclaimed by this release. The verified prune-only recovery path is separate work; normal incremental indexing remains available when the host is healthy and not quarantined. A persistent host safety stop blocks mutation and normal daemon restart; an explicit read-only start can serve the retained index. Installing an update preserves existing quarantine. Speculative embedding warmup and maintenance timers are disabled. Under the default `strict` host policy on macOS, startup, heavy queries, worker forks and MLX launches require known normal OS memory pressure and a healthy kernel-zone sample; warning or unavailable probes pause heavy work while the daemon serves bounded reads. The explicit `critical-only` policy keeps semantic search and indexing available under warning or unavailable probes. Known critical pressure still stops the daemon.
+Requires **Node.js 22.12.0 or newer**, for npm and the small launcher behind `gmax`; the work itself runs in the native binary. gmax picks the GPU on Apple silicon and the CPU elsewhere. Models download the first time indexing or search needs them; `gmax status --current` never downloads anything.
 
-### Optional EmbeddingGemma 2 on Apple Silicon
+### The platform packages
 
-Granite Small remains the default. The experimental `gemma2` tier uses the qualified text-only BF16 MLX backend, a separate index and port, and explicit in-process indexing. It has no CPU fallback and does not run a watcher or daemon. See [setup and return to Small](mlx-embed-server/gemma/README.md).
+`grepmax` lists 1 package per platform in `optionalDependencies`, the way LanceDB ships its native module. Each declares its `os`, `cpu` and, on Linux, `libc`, so npm installs only the one that matches the host. All 7 carry the same version as `grepmax`.
 
-### Core Commands
+| Package                    | Platform                         | Binary      |
+| -------------------------- | -------------------------------- | ----------- |
+| `grepmax-darwin-arm64`     | macOS, Apple silicon             | `gmaxd`     |
+| `grepmax-linux-x64-gnu`    | Linux x64, glibc 2.28 or newer   | `gmaxd`     |
+| `grepmax-linux-arm64-gnu`  | Linux arm64, glibc 2.28 or newer | `gmaxd`     |
+| `grepmax-linux-x64-musl`   | Linux x64, musl (Alpine)         | `gmaxd`     |
+| `grepmax-linux-arm64-musl` | Linux arm64, musl (Alpine)       | `gmaxd`     |
+| `grepmax-win32-x64-msvc`   | Windows x64                      | `gmaxd.exe` |
+| `grepmax-win32-arm64-msvc` | Windows arm64                    | `gmaxd.exe` |
+
+**The launcher.** `gmax` on PATH is `dist/launcher.js`. It finds the platform package, checks that its version matches, checks the binary's size and SHA-256 against the manifest `grepmax` carries, and runs it with the same arguments, passing stdio, the exit code and signals through. The first call hashes the binary and runs its `--version`, and records the result beside the manifest; later calls skip both while the file is unchanged. In a dry run of the packages on 1 Linux machine, the first `gmax --version` took 0.21 s and later ones 0.05 s. An install folder the launcher cannot write to (a root-owned global install) cannot record the result, so every call pays the hash.
+
+If the platform package is missing (`--omit=optional`, a failed optional install) or its binary fails the check, the launcher prints 1 line on stderr and exits 1; Node's CLI no longer ships, so nothing else runs. For a missing package the line names it and the install command:
+
+```
+gmax: grepmax-linux-x64-gnu is not installed; install it with: npm install -g grepmax-linux-x64-gnu@<version>
+```
+
+**The postinstall link.** On Linux and macOS, when npm runs `grepmax`'s `postinstall`, it checks the binary the same way and replaces `dist/launcher.js` with a hard link to it (a copy when the link fails), so `gmax` on PATH is the binary and a call starts no Node. Any failure keeps the launcher. npm 12 runs the script only when you allow `grepmax`'s install scripts, and other package managers keep the launcher, since their bin shims can run `node <file>`.
+
+**Alpine and other musl systems.** The musl binaries load the system's ONNX Runtime, so install it first:
 
 ```bash
-gmax "where do we handle auth?" --agent  # Semantic search (compact output)
-gmax extract handleAuth                  # Full function body with line numbers
-gmax peek handleAuth                     # Signature + callers + callees
-gmax trace handleAuth -d 2              # Call graph (2-hop)
-gmax skeleton src/lib/auth.ts           # File structure (bodies collapsed)
-gmax symbols auth                       # List indexed symbols
+apk add onnxruntime
 ```
 
-### Analysis Commands
+The binary needs ONNX Runtime 1.30 or newer, which Alpine edge ships; Alpine 3.23's 1.23 is too old and is refused. The musl binary looks for `libonnxruntime.so.1` in `/usr/lib`, `/usr/local/lib` and `/lib`, and `add`, `index` and `search` name `apk add onnxruntime` when it is missing. On glibc Linux, macOS and Windows, ONNX Runtime comes from the `onnxruntime-node` dependency, with nothing to install.
 
-```bash
-gmax log src/lib/auth.ts                 # Git commit history for a path or symbol
-gmax test handleAuth                     # Find tests via reverse call graph
-gmax impact handleAuth                   # Dependents + affected tests
-gmax similar handleAuth                  # Find similar code patterns
-gmax audit --top 10                      # God nodes, hub files, file cycles, dead candidates
-gmax surprises --experimental --agent    # Experimental: similar but graph-disconnected file pairs
-gmax dead handleAuth                     # Unused-symbol check via call graph (DEAD / PUBLIC EXPORT / LIVE)
-gmax context "auth system" --budget 4000 # Token-budgeted topic summary
-gmax context src/lib/auth.ts --budget 4000 # Deterministic file/path context
-```
+**macOS** binaries carry an ad hoc signature. **Windows** binaries are built with zig on Linux and are not code-signed, so Windows Smart App Control blocks them where it is on.
 
-### Project Commands
+**Upgrading.** After `npm install -g grepmax@latest`, run `gmax plugin update` to refresh the agent integrations. Installing never edits your agent configuration or your gmax home.
 
-```bash
-gmax project                  # Languages, structure, key symbols
-gmax related src/lib/auth.ts  # Dependencies + dependents
-gmax status                   # All indexed projects + chunk counts
-gmax status --json            # The same plus daemon, settings and workers, as JSON
-gmax status --current --json   # Cached setup/status for this repo only
-```
+## What the Rust binary changes
 
-The recorded benchmark below showed about 20% fewer LLM tokens and a 30% speedup on its workload. Results depend on the repository, query and agent workflow.
+The CLI, the daemon, the MCP server and the hooks were a Node program. They are now 1 Rust binary, `gmaxd`, which reads the name it was called by: called as `gmax` it is the CLI, and `gmax watch --daemon` runs the same file as the daemon.
+
+- **Same index, no rebuild.** The binary reads and writes the same `~/.gmax` store, registry, metadata cache and socket. An existing index keeps working.
+- **Same agent output.** `--agent`, `--json` and the MCP tools are ported to answer with the Node version's bytes, and the port is checked against Node's output with recorded cases.
+- **Plainer terminal views.** On a terminal, `search` prints the plain view (as `--plain` did) instead of syntax-highlighted code. `setup` keeps its interactive prompts but draws no colors or spinners.
+- **Fast start.** A CLI call, an MCP server and a hook start in milliseconds, with no JavaScript runtime to load ([measured below](#node-against-rust)). Through npm's `gmax` without the postinstall link, the launcher's Node start comes first; see [the launcher](#the-platform-packages).
+- **Less memory.** On the CPU path the daemon embeds in its own process instead of in Node worker processes. On Apple silicon's GPU path it uses the MLX sidecar, as before.
+- **Full-text catch-up.** Every 10 minutes the daemon checks how many rows are outside the full-text index and, at 5,000 or more, adds them in bounded batches while reads keep answering.
+- **A different build for the daemon.** On Linux and Windows, `"gmaxd": "/absolute/path/to/gmaxd"` in `~/.gmax/config.json` runs that binary as the daemon instead of the installed one.
+
+## Node against Rust
+
+Measured on 1 Linux workstation (24 cores, 61 GiB of memory), each side in its own scratch home with the same models and settings. These are early numbers, not a controlled benchmark.
+
+| Measure                                    | Node     | Rust   | How it was measured                 |
+| ------------------------------------------ | -------- | ------ | ----------------------------------- |
+| CLI start                                  | 538 ms   | 7 ms   | 1 run, at a load average of 4 to 40 |
+| MCP server start                           | 214 ms   | 7.7 ms | 1 run, at a load average of 4 to 40 |
+| MCP server memory                          | 87 MB    | 29 MB  | 1 run, at a load average of 4 to 40 |
+| Daemon peak memory, indexing the gmax repo | 1,959 MB | 735 MB | 1 run, at a load average of 4 to 40 |
+
+The machine was busy with other builds and tests during these runs, so they were not counted as results; the controlled rounds have not run yet.
+
+The hooks were timed separately, 15 runs of each, as median (max), with the same output from each side:
+
+| Hook             | Node           | Rust          |
+| ---------------- | -------------- | ------------- |
+| `pre-grep`       | 20.0 ms (24.0) | 4.6 ms (6.1)  |
+| `activity`       | 27.9 ms (31.3) | 4.7 ms (4.9)  |
+| `subagent-start` | 23.1 ms (44.1) | 8.2 ms (21.9) |
+| `cwd-changed`    | 39.1 ms (43.5) | 8.3 ms (10.6) |
+
+All of these called the binary directly. Through npm's `gmax` without the postinstall link, each call also starts the launcher (0.05 s per call in the package dry run above); with the link, `gmax` is the binary.
 
 <div align="center">
-  <img src="public/bench.png" alt="gmax benchmark" width="100%" style="border-radius: 8px; margin: 20px 0;" />
+  <img src="benchmark/rust-vs-node/charts/live-24h.svg" alt="The live daemon over 24 hours, Node against Rust, uncontrolled" width="100%" />
 </div>
 
-## Agent Plugins
+The chart is the live daemon on the same workstation over 24 hours of real sessions, sampled each minute: the memory of the daemon's cgroup and its CPU, for Node and 2 Rust runs. It is uncontrolled: other work ran on the machine, and Node's record has only 25 samples.
 
-gmax integrates with Claude Code, OpenCode, Codex, and Factory Droid. Install all detected clients at once:
+## The tokens gmax adds to a session
+
+Everything gmax puts in an agent's context costs tokens on every request: its tool list, its instructions, its hook text and its answers. These are the figures behind the current defaults, in bytes (about 4 bytes a token).
+
+**Answers, measured on 1 query:** `search --agent` 562 B, the default view of the same query 2,160 B, `--compact` 369 B. Before the cut below, an MCP `semantic_search` answer ran about 1,397 B against about 790 B for a CLI `--agent` query.
+
+**14 days of 1 developer's transcripts:**
+
+- gmax was about 0.4% of Claude Code's input (98M of 23,200M tokens, mostly cache reads), and about 1.1% on the first day the plugin registered the MCP server. It was about 0.2% of Codex's input (20M of 9,419M).
+- Each Claude Code session and subagent carried about 7.4 KB of gmax text on every request, and subagents were 75% of Claude Code's input.
+- Of that text, 52% was the 3 tools marked always loaded (`semantic_search`, `list_projects`, `repo_status`) and 42% was the same guidance repeated in each transcript (the MCP instructions, the `SubagentStart` hook, the skill and agent listing). Search results stayed in context longest in Codex.
+- Agents passed `--agent` on 98% of Claude Code runs and 96% of Codex runs.
+- Claude Code sends no output schema to the model, so `trace_calls`'s output schema reaches the model only in Codex, if it loads that tool (inferred, not measured).
+
+**The cut that followed:**
+
+| What                                 | Before   | After                  |
+| ------------------------------------ | -------- | ---------------------- |
+| Tools always loaded                  | 3        | `semantic_search` only |
+| `semantic_search` input schema       | 2,109 B  | about 1,329 B          |
+| MCP instructions                     | 1,647 B  | 997 B                  |
+| `SessionStart` hook text             | 694 B    | 235 B                  |
+| `SubagentStart` hook text            | 694 B    | 129 B                  |
+| `semantic-explore` agent description | 346 B    | 165 B                  |
+| `trace_calls` output schema          | 21,551 B | about 12,700 B         |
+
+`semantic_search` now answers with the `--agent` text alone, with no `structuredContent` copy, and a piped `search` with no view option prints the `--agent` view. Read from an installed build afterward: the `core` profile's 8 tools are 21,022 B and a `semantic_search` answer 437 B.
+
+## Agent plugins
+
+gmax wires itself into Claude Code, OpenCode, Codex and Factory Droid:
 
 ```bash
-gmax plugin add               # Install all detected clients
-gmax plugin                   # Show plugin status
-gmax plugin remove             # Remove all plugins
+gmax plugin add               # every client found on this machine
+gmax plugin add claude        # or 1 client: claude, opencode, codex, droid
+gmax plugin                   # status
+gmax plugin update            # refresh after an upgrade
+gmax plugin remove [client]   # remove
 ```
 
-Or manage individually:
-
-```bash
-gmax plugin add claude         # Claude Code only
-gmax plugin add opencode       # OpenCode only
-gmax plugin add codex          # Codex only
-gmax plugin add droid          # Factory Droid only
-gmax plugin remove claude      # Remove specific plugin
-```
-
-After upgrading with `npm install -g grepmax@latest`, run `gmax plugin update` (or `gmax plugin update <client>`) to refresh integrations. Package installation does not modify your agent configuration; its postinstall script only prints this reminder.
-
-Claude updates preserve the existing marketplace source, installation scope and
-disabled preferences. The Claude CLI selects the active account/configuration;
-plugin cache operations honor `CLAUDE_CONFIG_DIR` (default `~/.claude`). Codex
-instructions follow `CODEX_HOME` (default `~/.codex`), and matching STDIO
-registrations retain their options. A different launch configuration is reported
-instead of overwritten. Reconnect existing sessions as needed to consume updates.
+Claude updates keep the existing marketplace source, installation scope and disabled preferences, and plugin cache operations honor `CLAUDE_CONFIG_DIR` (default `~/.claude`). Codex instructions follow `CODEX_HOME` (default `~/.codex`). A different launch configuration is reported, never overwritten. Reconnect running sessions to pick up an update.
 
 ### How it works per client
 
-- **Claude Code:** The plugin starts the gmax MCP server with the core tool profile (`semantic_search` first), so search is in the agent's tool list when `gmax` is on PATH. Startup, cwd-change and subagent hooks report current-repo setup. In an indexed repo they tell the agent to use gmax for where/how questions. In a repo gmax has not indexed, the main session asks you once whether to index it: a yes runs `gmax add`, a no runs `gmax decline` and later sessions stop asking. Nothing is indexed without your yes. See [House rules](#house-rules) for stricter session text.
-- **OpenCode:** Tool shim with dynamic SKILL + session plugin for daemon startup. Model calls gmax tool directly.
-- **Codex:** MCP server registration + AGENTS.md skill instructions.
-- **Factory Droid:** Skills + SessionStart/SessionEnd hooks for daemon lifecycle.
+- **Claude Code:** the plugin starts `gmax mcp` with the `core` tool profile, so `semantic_search` is in the agent's tool list when `gmax` is on PATH. The [hooks](#hooks) report the current repo's setup and, in an indexed repo, tell the agent to use gmax for where and how questions. In a repo gmax has not indexed, the main session asks you once whether to index it. Nothing is indexed without your yes. See [House rules](#house-rules) for stricter wording.
+- **OpenCode:** a tool shim with a dynamic skill and a session plugin that starts the daemon.
+- **Codex:** an MCP server registration and `AGENTS.md` instructions.
+- **Factory Droid:** skills and SessionStart/SessionEnd hooks for the daemon's lifecycle.
 
 ### Current-repo status
 
@@ -220,227 +194,178 @@ gmax status --current --json
 gmax status --current --cwd /path/to/repo --json
 ```
 
-This reads bounded registry metadata and optionally pings an existing daemon;
-it does not open the index, index files, start services or load models. The MCP
-`repo_status` tool provides the same setup information, including unregistered
-repos. Counts are cached and do not establish index freshness.
+This reads the registry and may ping a running daemon. It opens no index, indexes nothing, starts no service and loads no model. The MCP `repo_status` tool gives the same answer, unregistered repos included. Counts are cached and do not prove the index is fresh.
 
-| Signal                      | What it establishes                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------ |
-| `indexState`, `matchedRoot` | Whether this repo is registered/indexed; preserve pending, error and unknown states. |
-| `daemon.state`              | Daemon readiness, independently of whether this repo is indexed.                     |
-| Client STDIO registration   | How the client is configured to launch Gmax.                                         |
-| Actual client tool catalog  | Whether Gmax tools are attached and available to that agent session.                 |
+| Signal                      | What it tells you                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------- |
+| `indexState`, `matchedRoot` | Whether this repo is registered and indexed, including pending, error and unknown. |
+| `daemon.state`              | Whether the daemon is ready, separately from whether this repo is indexed.         |
+| Client STDIO registration   | How the client is set up to launch gmax.                                           |
+| The client's tool catalog   | Whether gmax's tools are attached to that agent session.                           |
 
-`not_registered` applies to this repo even if another project is indexed or its
-daemon is ready. Status does not add a project or search a different one.
+`not_registered` applies to this repo even when another project is indexed. Status never adds a project or searches a different one.
 
-### MCP Server
+## MCP server
 
-MCP is local-only: the client spawns it and communicates through stdin/stdout pipes. It has no HTTP, SSE, or TCP listener and cannot be reached over the network. The daemon socket is restricted to your user account.
+`gmax mcp` is a STDIO server: the client starts it and talks over stdin and stdout. It has no HTTP, SSE or TCP listener, and the daemon socket is limited to your user account. It suits clients that support MCP but cannot run shell commands, as well as those that can.
 
-Register a STDIO server with command `gmax` and args `["mcp"]` in your client.
-For Codex, the existing installer adds this registration and agent guidance:
+Register command `gmax` with args `["mcp"]` on the host where the agent runs, with `gmax` on that environment's PATH. For Codex, `gmax plugin add codex` does it (or `codex mcp add gmax -- gmax mcp`). After registering or upgrading, reconnect and confirm `repo_status` and `semantic_search` in the client's own tool catalog; a hook or CLI line does not prove the tools are attached.
+
+**Tool profiles,** chosen with `GMAX_MCP_TOOL_PROFILE` in the registration's environment:
+
+- `core`, recommended and used by the Claude Code plugin: `semantic_search`, `repo_status`, `list_projects`, `list_symbols`, `extract_symbol`, `code_skeleton`, `trace_calls` and `impact_analysis`. Only `semantic_search` is always loaded.
+- `full`, or unset: all 28 tools in the table below.
+
+Any other value prints an error and exits 2 before the transport opens. The profile is read once per server.
+
+The server answers clients on the 2025 handshake and on the 2026-07-28 protocol revision over the same entry. Listing tools starts no daemon, model or watcher; index-reading tools take watch leases when first used, and disconnecting releases them. Search-backed tools use the daemon when it runs. Cancelling a request closes that request's daemon connection; other requests and leases continue, and completed index writes are not undone.
+
+`semantic_search` answers in text alone. `trace_calls`, `dead` and `index_status` also return `structuredContent` (`schemaVersion: 1`) alongside the text. Trace results carry evidence and coverage summaries, graph conclusions are marked `approximate: true`, and CLI `trace --agent` appends a `# evidence` comment line that parsers should skip. Traversals have work budgets (500 visited nodes for trace and neighbors, 1,000 for paths, a shared 15-second deadline); a limited or empty result does not prove absence.
+
+| Tool                     | What it does                                                                                 |
+| ------------------------ | -------------------------------------------------------------------------------------------- |
+| `repo_status`            | The current repo's registration and index state, and an optional daemon ping; starts nothing. |
+| `semantic_search`        | Search by meaning. Pointer mode matches CLI `--agent`; `detail=code/full` returns snippets.  |
+| `code_skeleton`          | A file's structure with bodies collapsed.                                                    |
+| `trace_calls`            | Importers, callers (several hops) and callees with file:line.                                |
+| `extract_symbol`         | The complete body of a function or class by name.                                            |
+| `peek_symbol`            | Signature, callers and callees.                                                              |
+| `dead`                   | Unused-symbol check through the call graph: `DEAD`, `PUBLIC EXPORT` or `LIVE`.               |
+| `audit`                  | God nodes, hub files, file dependency cycles and dead-code candidates.                       |
+| `surprising_connections` | Experimental: similar file pairs with no direct static edge. Needs `experimental:true`.      |
+| `get_neighbors`          | Symbols reachable from a node along call edges within N hops.                                |
+| `find_paths`             | The shortest call-graph path between 2 symbols.                                              |
+| `subgraph_for_files`     | The dependency subgraph for a set of files.                                                  |
+| `list_symbols`           | Indexed symbols with role and export status.                                                 |
+| `list_projects`          | Every indexed project (name, root, status, chunks), to pick a search scope.                  |
+| `index_status`           | Index health for all projects; use `repo_status` for the current repo.                       |
+| `summarize_project`      | Languages, structure, key symbols and entry points.                                          |
+| `summarize_directory`    | Kept for compatibility; summaries are turned off and it generates none.                      |
+| `related_files`          | Dependencies and dependents by shared symbols.                                               |
+| `recent_changes`         | Recently modified indexed files.                                                             |
+| `diff_changes`           | Search scoped to git changes.                                                                |
+| `find_tests`             | Tests found through the reverse call graph.                                                  |
+| `impact_analysis`        | Dependents and affected tests for a symbol or file.                                          |
+| `find_similar`           | Vector similarity search.                                                                    |
+| `build_context`          | A topic summary within a token budget.                                                       |
+| `investigate`            | Codebase questions answered by a local LLM using gmax's tools.                               |
+| `review_commit`          | Review a commit for bugs, security issues and breaking changes.                              |
+| `review_report`          | The accumulated review findings for the project.                                             |
+| `review_risk`            | Risk ranking of the symbols a commit touches (blast radius, tests, churn). No LLM.           |
+
+`gmax mcp --existing-index-only` is a separate read-only server for Markdown document search over an index that already exists. It never starts a daemon, watches, loads a model or writes. See [the document-search contract](DOCUMENT-SEARCH.md).
+
+## Hooks
+
+The Claude Code plugin registers 7 hooks, served by the same binary:
+
+| Event                             | What it does                                                             |
+| --------------------------------- | ------------------------------------------------------------------------ |
+| `SessionStart`                    | Takes a watch lease on the project and adds the current repo's status.   |
+| `SessionEnd`                      | Releases the session's lease.                                            |
+| `CwdChanged`                      | Moves the lease to the repo the session moved into and reports its status. |
+| `SubagentStart`                   | Gives a subagent the status line.                                        |
+| `PreToolUse` (Grep and Bash)      | Suggests gmax when a recursive grep looks like a where or how question. |
+| `UserPromptSubmit`, `PostToolUse` | Renew the session's lease while it is active.                            |
+
+Their times are in [Node against Rust](#node-against-rust) and their text sizes in [Tokens](#the-tokens-gmax-adds-to-a-session).
+
+## Commands
 
 ```bash
-gmax plugin add codex
-# Standard registration alone: codex mcp add gmax -- gmax mcp
+# Search and read
+gmax "query" --agent                       # semantic search
+gmax extract <symbol>                      # full body with line numbers
+gmax peek <symbol>                         # signature, callers, callees
+gmax trace <symbol> -d 2                   # call graph
+gmax skeleton <file>                       # structure, bodies collapsed
+gmax symbols [filter]                      # indexed symbols
+
+# Analysis
+gmax log <path|symbol>                     # git history
+gmax test <symbol>                         # tests through the reverse call graph
+gmax impact <symbol|file>                  # dependents and affected tests
+gmax similar <symbol>                      # similar code
+gmax audit --top 10                        # god nodes, hub files, cycles, dead candidates
+gmax dead <symbol>                         # DEAD, PUBLIC EXPORT or LIVE
+gmax context "auth system" --budget 4000   # topic summary within a token budget
+gmax context src/lib/auth.ts --budget 4000 # file or path context
+gmax surprises --experimental --agent      # similar but graph-disconnected file pairs
+
+# Projects
+gmax add [dir]                             # register and index
+gmax index [--reset]                       # reindex
+gmax remove [dir]                          # unregister
+gmax decline                               # stop asking to index this repo
+gmax project                               # languages, structure, key symbols
+gmax related <file>                        # dependencies and dependents
+gmax status [--json]                       # every project, the daemon, settings and workers
+
+# Setup
+gmax setup                                 # interactive: models, embedding mode, plugins
+gmax config                                # view settings
+gmax doctor [--fix] [--agent]              # health check
 ```
 
-Register on the host/user where the agent executes, with `gmax` available on its
-PATH and the correct workspace/configuration home. A GUI and a remote agent may
-use different environments. After registration or upgrade, reconnect if needed
-and confirm `repo_status` and `semantic_search` in the **actual client catalog**.
-A successful direct server listing, hook or CLI hint does not prove attachment;
-automatic catalog refresh on cwd changes is not promised.
-
-Select the startup catalog using the registration's environment:
-`GMAX_MCP_TOOL_PROFILE=core` exposes exactly `semantic_search`, `repo_status`,
-`list_projects`, `list_symbols`, `extract_symbol`, `code_skeleton`,
-`trace_calls` and `impact_analysis`. Explicit core is recommended for new or
-selected clients. `GMAX_MCP_TOOL_PROFILE=full`, or leaving it unset, preserves
-all 28 existing names and arguments. Full adds `peek_symbol`, `find_tests`,
-`related_files`, `find_similar`, `build_context`, `summarize_project`,
-`diff_changes`, `audit`, `dead`, `get_neighbors`, `find_paths`,
-`subgraph_for_files`, `surprising_connections`, `review_risk`, `index_status`,
-`recent_changes`, `review_report`, `investigate`, `review_commit` and
-`summarize_directory`. The directory summarizer is deliberately disabled;
-its full-profile compatibility entry reports that no summaries were generated.
-
-Only exact `core` and `full` are valid. An empty, whitespace or unknown value
-prints a stderr diagnostic and exits 2 before registering a client or opening
-the transport. The profile is read once per server lifecycle; calls and registry
-changes do not expand it. Keep command `gmax` and args `["mcp"]` unchanged. To
-migrate a selected registration later, back up its existing environment, change
-only this key, and use that client's supported restart/reconnect. Confirm the
-eight names in its actual catalog; shipping this option does not activate it in
-existing sessions. Restore the prior key/value (or remove the newly added key)
-and reconnect to roll back. No automatic refresh or child-session inheritance
-is promised. An unregistered current repo is indexed only when the person asks
-(`gmax add`) and never silently falls back to another corpus.
-
-`gmax mcp` uses the official MCP SDK v2.3.0 and serves both legacy (2025 handshake) and modern (2026-07-28 discovery and per-request metadata) clients over the same stdio entry. SDK major 2, JSON-RPC 2.0 and the date-versioned MCP protocol are distinct; a catalog listing alone does not establish the actual request protocol. Discovery and catalog listing perform no daemon, model or watcher startup. Index-reading tools acquire watch leases lazily; one timer renews the primary projects actually used, and disconnect closes the SDK connection and its timer.
-
-Clients requesting progress receive operation-stage messages with increasing stage counts and no estimated percentage. Cancelling a daemon read closes that request's IPC connection and prevents subsequent tool operations or fallback work; concurrent requests and the session's watch leases continue. An already-running local native query finishes under its existing deadline before its store closes. Cancellation does not undo completed indexing writes. Optional LLM startup, health and all inference rounds receive the caller signal. Aborting prevents later dispatches and a report append when observed before its synchronous write boundary. Already-started native work drains before its local store closes; this is not a native-quiescence guarantee. An accepted model-start request or server-side inference may continue after the client aborts. Cancellation never kills a shared model server or another client's leases.
-
-`gmax mcp` starts a stdio-based MCP server for clients that support MCP but can't run shell commands (Cursor, Windsurf, custom agents). Search-backed tools use the singleton daemon when available, avoiding a separate embedding worker per MCP session, and use an in-process worker for supported offline/secondary-store access. An unsupported daemon command requires `gmax watch restart`.
-
-`trace_calls`, `dead`, and `index_status` also advertise output schemas and return `structuredContent` with `schemaVersion: 1`, alongside the existing text. `semantic_search` answers in text alone: clients that show `structuredContent` in place of the text would hand the agent a JSON copy larger than the pointer lines. Trace results preserve caller ancestry and legacy edge classifications; unresolved callees have no location. Graph conclusions carry `approximate: true`. Index health includes embedding identity, watcher/reconciliation state, and the last compaction result; unavailable health is null or unobserved. Annotations are explicit and independent of output schemas. Only bounded `repo_status` claims no environmental writes. Watch-capable tools conservatively advertise possible destructive effects because background reconciliation can replace/remove indexed rows; this does not mean source files are deleted. Other helper calls can write query logs; local LLM tools can start an enabled model, and review appends its report. All have a closed local domain. These advisory hints do not change existing startup, logging, watching or model authorization requirements. `review_commit` inference errors (including timeouts and invalid output) fail rather than returning a clean verdict; valid clean/finding result shapes are unchanged. Foreground CLI failures remain nonzero, and background CLI acknowledgement still means queued.
-
-Trace adds `evidenceVersion: 1`, reference evidence, center-selection evidence and coverage summaries. Evidence identifies indexed spellings, source chunks and candidate targets; `bindingResolved: false` and a null callsite preserve what the index cannot establish. Legacy `EXTRACTED`/`INFERRED` and `free`/`member`/`type` labels do not prove a call or target binding. Coverage separates producer limits from display limits, reports unknown totals as null, and treats missing metadata from older daemons as unknown. The existing `omittedCallees`/`omittedImporters` fields count display omissions only. Public evidence spans are one-based. CLI `trace --agent` keeps its data rows and appends a reserved `# evidence` summary line; parsers should skip that comment line.
-
-Trace, neighbor and path traversals enforce request-local work budgets during consumption. Trace/neighbors admit at most 500 visited nodes; paths retain their 1,000-node ceiling. Pending queues, retained node occurrences and expansions have separate ceilings, alongside 10,000 examined edges, 20,000 copied symbol items, 10,000 fetched rows, 1,500 queries and a shared 15-second deadline. Existing smaller per-query windows still apply. Trace exposes optional `coverage.work`; neighbor/path daemon responses include `work`, and text output reports exhausted, hop-limited, budget-limited or target-found outcomes. A limited or legacy-unknown empty result does not prove absence. Counts cover admitted traversal work, including rejected fetched rows; they do not bound native scan bytes, row width or event-loop scheduling latency. File-subgraph aggregation and other graph tools retain their existing contracts.
-
-| Tool                     | Description                                                                                                                          |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `repo_status`            | Bounded current-repo registration/index state and optional daemon ping; no indexing or startup.                                      |
-| `semantic_search`        | Search by meaning. Pointer mode matches CLI `--agent` output; `detail=code/full` returns snippets.                                   |
-| `code_skeleton`          | File structure with bodies collapsed (~4x fewer tokens).                                                                             |
-| `trace_calls`            | Call graph: importers, callers (multi-hop), callees with file:line.                                                                  |
-| `extract_symbol`         | Complete function/class body by symbol name.                                                                                         |
-| `peek_symbol`            | Compact overview: signature + callers + callees.                                                                                     |
-| `dead`                   | Unused-symbol check via call graph. Returns `DEAD`, `PUBLIC EXPORT`, or `LIVE` with caller count.                                    |
-| `audit`                  | Graph summary: god nodes, hub files, symbol-derived file dependency cycles, and dead-code candidates.                                |
-| `surprising_connections` | Experimental orientation signal: embedding-similar file pairs with no direct indexed static file edge. Requires `experimental:true`. |
-| `get_neighbors`          | Graph primitive: symbols reachable from a node along call edges within N hops.                                                       |
-| `find_paths`             | Graph primitive: shortest call-graph path between two symbols.                                                                       |
-| `subgraph_for_files`     | Graph primitive: local dependency subgraph for a set of files.                                                                       |
-| `list_symbols`           | Indexed symbols with role and export status.                                                                                         |
-| `list_projects`          | List every indexed project (name, root, status, chunks) to pick a search scope.                                                      |
-| `index_status`           | All-project index health; use `repo_status` for lightweight current-repo setup.                                                      |
-| `summarize_project`      | Project overview: languages, structure, key symbols, entry points.                                                                   |
-| `summarize_directory`    | Compatibility entry; summarization is disabled and generates no summaries.                                                           |
-| `related_files`          | Dependencies and dependents by shared symbols.                                                                                       |
-| `recent_changes`         | Recently modified indexed files.                                                                                                     |
-| `diff_changes`           | Search scoped to git changes.                                                                                                        |
-| `find_tests`             | Find tests via reverse call graph.                                                                                                   |
-| `impact_analysis`        | Dependents + affected tests for a symbol or file.                                                                                    |
-| `find_similar`           | Vector similarity search.                                                                                                            |
-| `build_context`          | Token-budgeted topic summary.                                                                                                        |
-| `investigate`            | Agentic codebase Q&A using local LLM + gmax tools.                                                                                   |
-| `review_commit`          | Review a git commit for bugs, security issues, and breaking changes.                                                                 |
-| `review_report`          | Get accumulated code review findings for the current project.                                                                        |
-| `review_risk`            | Deterministic risk ranking of symbols a commit touches (blast radius × tests × churn). No LLM.                                       |
-
-## Search Options
+### Search options
 
 ```bash
 gmax "query" [options]
 ```
 
-| Flag                        | Description                                                                             | Default |
-| --------------------------- | --------------------------------------------------------------------------------------- | ------- |
-| `--agent`                   | Compact one-line output for AI agents; the default when stdout is not a terminal and no other view option is given. | `false` |
-| `-m <n>`                    | Max results.                                                                            | `5`     |
-| `--per-file <n>`            | Max matches per file.                                                                   | `3`     |
-| `--role <role>`             | Filter: `ORCHESTRATION`, `DEFINITION`, `IMPLEMENTATION`.                                | —       |
-| `--lang <ext>`              | Filter by extension (e.g. `ts`, `py`).                                                  | —       |
-| `--file <name>`             | Filter by filename.                                                                     | —       |
-| `--exclude <prefix>`        | Exclude path prefix.                                                                    | —       |
-| `--symbol`                  | Append call graph after results.                                                        | `false` |
-| `--imports`                 | Prepend file imports per result.                                                        | `false` |
-| `--name <regex>`            | Filter by symbol name.                                                                  | —       |
-| `--in <subpath>`            | Restrict to a sub-path of the project (repeatable).                                     | —       |
-| `--seed-file <path>`        | Bias results toward files in your working context (repeatable).                         | —       |
-| `--seed-symbol <name>`      | Bias results toward an identifier you're working with (repeatable).                     | —       |
-| `--skeleton`                | Show file skeletons for top matches.                                                    | `false` |
-| `--context-for-llm`         | Full function bodies + imports per result.                                              | `false` |
-| `--budget <tokens>`         | Cap output tokens (for `--context-for-llm`).                                            | `8000`  |
-| `--explain`                 | Show scoring breakdown per result.                                                      | `false` |
-| `--scores`                  | Show relevance scores.                                                                  | `false` |
-| `--compact`                 | Compact hits view (paths + line ranges + role/preview).                                 | `false` |
-| `--plain`                   | Disable ANSI colors and use simpler formatting.                                         | `false` |
-| `-c, --content`             | Show full chunk content instead of snippets.                                            | `false` |
-| `-C <n>`                    | Context lines before/after.                                                             | `0`     |
-| `-s, --sync`                | Sync local files to the store before searching.                                         | `false` |
-| `--root <dir>`              | Search a different project.                                                             | cwd     |
-| `--all-projects`            | Search every indexed project; results grouped by project.                               | `false` |
-| `--projects <list>`         | Search only these projects (comma-separated names).                                     | —       |
-| `--exclude-projects <list>` | With `--all-projects`, skip these projects.                                             | —       |
-| `--min-score <n>`           | Minimum score relative to this query’s top match, not an absolute confidence threshold. | `0`     |
+| Flag                        | What it does                                                                          | Default |
+| --------------------------- | ------------------------------------------------------------------------------------- | ------- |
+| `--agent`                   | 1 line per hit; the default when stdout is not a terminal and no other view is given. | off     |
+| `-m <n>`                    | Max results.                                                                          | `5`     |
+| `--per-file <n>`            | Max matches per file.                                                                 | `3`     |
+| `--role <role>`             | `ORCHESTRATION`, `DEFINITION` or `IMPLEMENTATION`.                                    |         |
+| `--lang <ext>`              | Filter by extension (`ts`, `py`).                                                     |         |
+| `--file <name>`             | Filter by file name.                                                                  |         |
+| `--exclude <prefix>`        | Skip a path prefix.                                                                   |         |
+| `--name <regex>`            | Filter by symbol name (JavaScript regex syntax).                                      |         |
+| `--in <subpath>`            | Limit to a sub-path (repeatable).                                                     |         |
+| `--seed-file <path>`        | Lift results in files you are working in (repeatable).                                |         |
+| `--seed-symbol <name>`      | Prefer a symbol you are working with (repeatable).                                    |         |
+| `--symbol`                  | Append the call graph.                                                                | off     |
+| `--imports`                 | Prepend each result's file imports.                                                   | off     |
+| `--skeleton`                | Show skeletons of the top files.                                                      | off     |
+| `--context-for-llm`         | Full function bodies and imports per result.                                          | off     |
+| `--budget <tokens>`         | Token cap for `--context-for-llm`.                                                    | `8000`  |
+| `--compact`                 | Paths, line ranges, role and a preview.                                               | off     |
+| `--plain`                   | Plain view, no colors.                                                                | off     |
+| `--explain`, `--scores`     | Scoring breakdown, or scores.                                                         | off     |
+| `-c, --content`, `-C <n>`   | Full chunk content, or N lines of context.                                            | off     |
+| `-s, --sync`                | Sync local files to the store first.                                                  | off     |
+| `--root <dir>`              | Search a different project.                                                           | cwd     |
+| `--all-projects`            | Search every indexed project, grouped by project.                                     | off     |
+| `--projects <list>`         | Only these projects (comma-separated).                                                |         |
+| `--exclude-projects <list>` | With `--all-projects`, skip these.                                                    |         |
+| `--min-score <n>`           | Minimum score relative to the top match, not an absolute confidence.                  | `0`     |
 
-v0.26.50 carries an explicit `--per-file` value into retrieval as well as formatting. Values must be positive safe integers. Omitted requests retain the searcher's configured `GMAX_MAX_PER_FILE` cap or three; larger explicit values still respect `-m` and the existing candidate/rerank bounds. Explicit overrides require a daemon advertising `capabilities.perFileSearch: 1`; older live daemons are refused with an update/restart hint, without opening a fallback reader. An incompatible optional local HTTP fast path is skipped. v0.26.49 and older releases do not support this retrieval override.
+Search warnings (no full-text index, a failed rerank or query embedding) go to stderr, `--agent` included. See [search degradation and recovery](docs/search-degradation.md) and [CLI error guidance](docs/cli-error-guidance.md).
 
-## Experimental Orientation
+`gmax skeleton --agent` and MCP `code_skeleton` show at most 120 lines or 6,000 characters per file and say what they left out. Project overviews say when their breakdowns cover only the first 200,000 chunks.
 
-`gmax surprises --experimental` finds file pairs that are semantically similar but not already connected by the indexed static graph. Use it for architecture orientation, duplicate-logic sweeps, and cross-package drift checks, not as proof that two files are unrelated.
+`gmax surprises --experimental` finds file pairs that are similar in meaning but have no edge in the static graph. Use it for orientation and duplicate-logic sweeps, never as proof that 2 files are unrelated. On large repos, narrow it with `--in` and `--exclude`; generated code and fixtures are left out unless `--include-generated` asks for them, and `--include-tests` controls test files.
 
-```bash
-gmax surprises --experimental --agent
-gmax surprises --experimental --in packages/app/src --dir-depth 4 --agent
-gmax surprises --experimental --exclude generated --top 10
-```
+## Background daemon
 
-The CLI and MCP output include score, max similarity, pair count, representative symbols, directory buckets, top similarities, applied penalties, and `gmax skeleton` follow-up hints. On large monorepos, prefer `--in`/`--exclude`; the default scan is capped at 50,000 rows and user-provided `--max-rows` is capped at 100,000. If a narrow `--in` scope returns no findings, increase `--dir-depth` so subdirectories are compared inside the scope.
-
-Surprises excludes generated code, bindings, fixtures and GraphQL schema/operation output by default. Use CLI `--include-generated` or MCP `include_generated: true` to include these families; `--include-tests` / `include_tests` controls test files separately.
-
-### Analysis coverage and compact output
-
-Project overviews disclose when their language, directory, role and symbol breakdowns cover the first 200,000 chunks. CLI and MCP output label sampled chunk/file counts and show the full project chunk inventory separately. Inventory counting streams only paths in small batches with an execution deadline.
-
-Architecture audits omit unresolved same-name definitions from rankings, cycles and dead-code claims, and report the number omitted. Compact CLI audit and MCP cycle rows retain total file/edge counts and show up to eight complete paths within 1,000 characters, with an explicit omitted-file count.
-
-CLI `gmax skeleton --agent` and MCP `code_skeleton` text show at most 120 lines / 6,000 characters per file and report omitted lines and characters. CLI human output and JSON structure remain complete.
-
-## Existing-index document search
-
-`gmax mcp --existing-index-only` exposes a separate read-only stdio MCP contract
-for Markdown document coverage and semantic pointers. It uses an existing daemon,
-index and already-warm compatible query worker. It cannot start a daemon, watch a
-project, initialize a model, fall back to another backend or mutate the index.
-Cold, busy or unavailable resources return an explicit unavailable state.
-
-Document query admission follows the configured host guard policy. On macOS,
-default `strict` requires fresh aggregate resource admission; explicit
-`critical-only` checks OS/kernel critical pressure without an aggregate scan or
-ledger access. Warning or unavailable measurements stay diagnostic in that mode.
-Both policies preserve containment checks. Up to four document queries can wait
-FIFO for an already-warm compatible worker for up to two seconds, taking a turn
-between indexing files. After four consecutive document queries, waiting ordinary
-work gets a turn. Saturation or wait expiry returns `busy`; cold workers still
-refuse. This wait cannot start, replace or scale workers, and it never interrupts
-an in-flight file. Admission/readiness are checked again before dispatch, and the
-overall ten-second deadline includes waiting. Readiness means a request can be
-admitted, including this bounded wait. Long indexing files can still return `busy`.
-
-Results contain canonical paths and one-based source ranges, without cached source
-bodies. The first slice uses dense retrieval with explicit path scope and bounded
-deadlines. Consumers must reread and authorize current source before using a
-pointer. See [the document-search contract](DOCUMENT-SEARCH.md) for tool schemas,
-limits, hash provenance and isolated qualification.
-
-## Background Daemon
-
-Startup never kills other daemons or workers by process name. Upgrades request
-shutdown through the current Gmax home's socket and wait up to 90 seconds for exit;
-failed shutdown or a still-running predecessor refuses replacement. A live or
-unverifiable PID in this home's daemon/drain markers also blocks direct startup.
-Registered standalone watchers are not killed automatically: stop their owned
-sessions before starting the daemon. Unknown ownership requires explicit recovery;
-startup does not guess from a stale heartbeat or PID. Read-only startup leaves
-standalone watchers running.
-
-A single daemon watches your projects via native OS file events (FSEvents/inotify). Changes are detected in sub-second and incrementally reindexed. All writes to LanceDB are routed through the daemon via IPC, eliminating lock contention.
-
-Repeated saves to the same file share one pending entry. Ordinary saves become eligible for indexing after two seconds without another save to that path, or ten seconds after its first pending save during continuous editing. These are eligibility delays; active work, retries and resource limits can delay completion. Other ready files and catch-up work continue. Saves during indexing queue one follow-up; unchanged content is skipped and unchanged chunk embeddings are reused where compatible. Work already in flight may still finish or be discarded if the file changes.
-
-Filesystem watching belongs to gmax, in both daemon and standalone watch modes. A desktop monitor may read gmax status and invoke gmax commands, but it is optional. Watching, indexing and search must work with any such app and its helper absent or stopped. Any future shared watcher extraction must be an independent component or package with an interface and lifecycle usable without that app; no app can become a gmax runtime dependency.
-
-The daemon watches only projects that are in use: each Claude Code session (its MCP server and session hooks) holds a lease on its project, and `gmax add` / `gmax index` take a short one. When the last lease ends the project is unwatched; its index stays searchable, and the next session's catch-up scan picks up whatever changed in between. Set `GMAX_WATCH_ALL=1` to watch every registered project instead. To keep one project watched with no session open, pin it: `gmax watch pin [dir]` takes a lease that never expires and survives daemon restarts, and `gmax status` marks the project `pinned`. `gmax watch unpin [dir]`, an `unwatch` for every holder or `gmax remove` drops the pin.
+1 daemon per gmax home watches your projects through native file events (FSEvents, inotify) and reindexes changed files. Every write to the store goes through it, so clients never fight over locks. Adding or indexing a project starts it; it stops after 4 hours idle (`GMAX_DAEMON_IDLE_TIMEOUT_MS`).
 
 ```bash
-gmax watch --daemon -b        # Start daemon manually
-gmax watch stop               # Stop daemon
-gmax watch restart            # Stop it, wait for it to exit, start a fresh one (--json)
-gmax watch pin [dir]          # Keep a project watched with no session open
-gmax watch unpin [dir]        # Drop the pin
-gmax status                   # See all projects + watcher status
+gmax watch --daemon -b        # start it
+gmax watch status             # failed files, watcher state, the last full scan
+gmax watch stop               # stop it
+gmax watch restart            # stop, wait for the exit, start a fresh one (--json)
+gmax watch pin [dir]          # keep a project watched with no session open
+gmax watch unpin [dir]        # drop the pin
 ```
 
-Human `gmax status` also explains the serving daemon's CPU and worker limits.
-For example, a daemon with eight CPUs in its affinity set, a two-CPU quota and
-an explicit four-worker setting shows:
+- **Only projects in use are watched.** Each agent session (its MCP server and hooks) holds a lease on its project, and `add` and `index` take a short one. When the last lease ends the project is unwatched, stays searchable, and the next session's catch-up scan picks up what changed. `GMAX_WATCH_ALL=1` watches every registered project; `gmax watch pin` keeps 1 watched across restarts, and `gmax status` marks it `pinned`.
+- **Edits settle before indexing.** Repeated saves to a file share 1 pending entry, eligible 2 seconds after the last save or 10 seconds after the first during continuous editing. Unchanged content is skipped and unchanged chunks keep their embeddings. Live edits go ahead of background catch-up and cleanup.
+- **Startup never kills by process name.** An upgrade asks the running daemon to exit over its socket and waits for it; a predecessor that will not exit blocks the new one.
+- **Watching belongs to gmax.** A desktop monitor may read gmax's status and run its commands, but watching, indexing and search work with no such app running.
+- **`gmax status`** explains the daemon's CPU capacity (affinity and the tightest Linux cgroup-v2 quota), worker counts and per-project queues; `--json` carries the same under `daemon.cpuConfiguration` and `projects[].health.queue`. For example:
 
 ```text
 Daemon CPU capacity: 2 effective CPUs (affinity: 8; cgroup quota: 2 CPUs)
@@ -448,90 +373,19 @@ Configured workers: 4 (explicit: config); automatic default: 2
 Background indexing allowance: 1 file across all projects
 ```
 
-These are the pool's initialization snapshot and configured allowances, not CPU
-utilization, running native threads or proof that indexing has stopped. Effective
-CPUs combine affinity-aware parallelism with the tightest readable Linux
-cgroup-v2 ancestor quota, rounded down with a one-CPU floor. The quota itself is
-shown before rounding. Incomplete quota visibility is labeled; unavailable quota
-data is not treated as unlimited. Worker counts describe processes: an explicit
-environment override is labeled `GMAX_WORKER_THREADS`, a stored override is
-labeled `config`, and the default is labeled `automatic`. Explicit overrides
-retain their existing behavior. The automatic default is what the existing
-resolver would choose from the reported capacity without an override; the
-background allowance applies globally across this pool's projects.
+**Under systemd.** On Linux the daemon can run as a user unit with `ExecStart="<path to gmax>" watch --daemon`, so the unit's CPU and memory limits cover it. A daemon that is its unit's main process leaves restarts to the unit: `gmax watch restart` refuses and prints the `systemctl` command. Startup recognizes `gmax.service` in `$XDG_CONFIG_HOME/systemd/user` for the default home and starts it with `systemctl --user start` instead of a detached daemon.
 
-`gmax status --json` adds `daemon.cpuConfiguration` with `capacity` (`affinityCpus`,
-`quotaCpus`, `quotaStatus`, `effectiveCpus`), `maxWorkers`, `automaticWorkerThreads`
-and `backgroundIndexingLimit`. `quotaStatus` is `limited`, `unlimited`, `partial`,
-`unavailable` or `not-applicable`; `partial` means some ancestor metadata could
-not be read or parsed, and `quotaCpus` retains the tightest readable finite quota,
-or null if none was available. `daemon.workerThreadsSetting` carries the serving
-daemon's `{value, source}` (`env`, `config`, `default`); the existing numeric
-`daemon.workerThreads` remains compatible. The existing `settings.workerThreads`
-describes the invoking client's configuration, which may differ from the daemon.
-Older daemons may omit the new IPC fields. JSON uses null and human output says
-`unavailable` for unreported diagnostics, an uninitialized pool, or no serving
-daemon; it never substitutes the client's CPU/configuration for daemon values.
-Status does not initialize a pool or refresh CPU limits. After changing service
-CPU limits, a deliberate daemon restart is needed to refresh this snapshot.
-
-The status header and configured embedding-model line describe the serving
-daemon pool's initialized tier, dimension, mode and model IDs, not the invoking
-client's saved configuration. This does not prove that a backend is currently
-ready or loaded. Older daemons and uninitialized pools report unavailable.
-JSON adds `daemon.embeddingConfiguration` (`generation` and `embedMode`);
-existing `settings` continues to describe the client. `settings.storedWorkerThreads`
-is the persisted count or null for auto, distinct from the resolved client count.
-Human status flags a saved worker setting that differs from the running
-generation. A daemon environment override remains authoritative across restart;
-the notice does not promise that restarting alone applies the saved value.
-
-Idle projects now explain whether a watch lease was reported, expired, absent,
-or unavailable. A reported lease includes its latest expiry; absence means only
-that no live lease was reported, not that all background work is stopped.
-Queued/active index health takes precedence over an unleased explanation.
-JSON adds per-project `watchLease` summaries and an `idleReason` for idle rows.
-The daemon's existing live-lease snapshot omits already swept/dead leases, so
-their earlier expiry cannot be reconstructed. These displays do not change
-leases, watchers, work admission, or start any additional status requests.
-
-Search warnings explain unavailable lexical retrieval and reranking inputs when
-those stages actually run. Missing FTS is identified from index availability,
-never from zero hits; `gmax repair --fts` only builds a missing index after an
-explicit request. Query-embedding or reranking failures identify the failed
-stage and point to `gmax config` / `gmax status --json` without starting models or
-changing fallback behavior. CLI warnings go to stderr, including agent mode;
-successful HTTP search responses may carry an optional `warnings` array.
-See [search degradation and recovery](docs/search-degradation.md).
-
-Common non-search daemon failures in `add`, `index`, `remove`, `project`, and
-`symbols` retain their reason and suggest a manual next step: status/wait/retry
-for busy or starting/closing daemons, and `gmax watch restart` for unsupported
-commands. Existing configuration errors already list valid choices or ranges.
-Guidance stays on stderr and does not retry or change exit codes or store-access
-rules. See [CLI error guidance](docs/cli-error-guidance.md).
-
-Adding or indexing a project can start the daemon automatically. MCP acquires primary-project watch leases lazily when an index-reading tool is used; discovery and catalog listing start no background work. It shuts down after 4 hours of inactivity, and hands off to a fresh daemon after 24 hours or once its memory footprint passes 2.5 GB. File-change batches are processed on up to four worker processes by default, added only when work backs up, with one kept free for searches; full-table compaction and new FTS/ANN index builds are disabled by containment. Existing indexes remain readable. Host safety stops persist across restart and block heavy operations.
-
-`gmax watch status` reports failed files, native watcher recovery or polling, dropped-event counts, and the last complete filesystem reconciliation. FSEvents dropped-event warnings keep the native stream attached and preserve the accompanying events. A reconciliation covers the gap; repeated warnings coalesce into one later scan, with a 30-second scan interval. Recovery stays visible until a complete scan covers the latest gap. Other backend errors still trigger subscription recovery; repeated terminal failures fall back to five-minute polling, where recent edits can lag. Search and MCP responses retain health warnings even after the file queue drains. On macOS, gmax also forwards up to eight existing policy-excluded directories to the native event stream, prioritizing dependency, build and development output. Discovery is bounded; remaining paths retain glob filtering and file-policy checks. Policy edits refresh exclusions, and a policy change during subscription setup is checked before keeping a directory exclusion. Live edit batches can run during reconciliation instead of waiting for the full filesystem walk. Whole-project reindex and removal still quiesce the watcher and drain its work before changing the project. A complete reconciliation means the filesystem scan completed; queued embedding work can still be pending.
-
-Live filesystem edits take priority over background catchup and cleanup. Background batches hold up to 50 paths and run as many files at once as the worker pool's background allowance (effective CPUs minus one, shared across projects). They commit settled files every 10 files or 30 seconds, and yield between files only when a live edit is ready; files already in flight finish first. Catchup and cleanup alternate, and one background file is admitted after three consecutive live batches so cleanup continues during sustained editing. Existing retry backoff and worker limits remain in effect.
-
-`gmax status --json` exposes `projects[].health.queue`; daemon IPC and MCP `index_status` expose the same `indexState.queue`. Counts `live`, `catchup` and `cleanup` cover waiting paths; `activeFiles` covers the selected current batch, including files not yet dispatched. `oldestLiveEditAgeMs` includes both waiting and current-batch live edits until commit, and is null when none remain. Human/agent status, `gmax watch status` and MCP health text show these measures separately. Initial full indexing uses its existing progress counters rather than these watcher queues. Older daemons may omit queue diagnostics.
-
-Temporary embedding backend outages preserve existing indexed rows and retry with backoff from five seconds up to one minute, without exhausting individual files' retry budgets. MLX failures report bounded transport/protocol details in the daemon log. `gmax status --json` includes the most recent resource snapshot when a recycle threshold has been reached; these counters help investigate memory growth, whose cause requires measurement over time.
+**Read-only start.** `gmax watch --daemon --read-only -b` serves bounded reads (metadata, symbol and file lookups, stored skeletons and keyword search, at most 20 results) under an existing safety stop, with no model loaded and no indexing. Full service needs a deliberate restart after the host recovers.
 
 ## Running under the Claude Code sandbox
 
 Claude Code's Bash sandbox (the default on macOS) allows writes only under the working directory,
-the added directories, and the session temp dir, and blocks every Unix socket unless it is listed.
-Child processes inherit the profile, so a gmax command run from an agent shell inherits it too —
-and gmax needs both kinds of access. A read command either asks the daemon over
-`~/.gmax/daemon.sock`, or, with no daemon running, opens the shared store itself; opening the store
-takes a lease, which means a `mkdir` under `~/.gmax`. A "read" is a writer as far as the filesystem
-is concerned.
+the added directories and the session temp folder, and blocks every Unix socket not listed. A gmax
+command run from a sandboxed shell inherits that, and gmax needs both kinds of access. A read
+either asks the daemon over `~/.gmax/daemon.sock` or, with no daemon running, opens the store
+itself, which takes a lease (a `mkdir` under `~/.gmax`).
 
-Two settings keys cover it (`~/.claude/settings.json`, or the project's `.claude/settings.json`):
+2 settings keys cover it (`~/.claude/settings.json`, or the project's `.claude/settings.json`):
 
 ```json
 "sandbox": {
@@ -542,8 +396,8 @@ Two settings keys cover it (`~/.claude/settings.json`, or the project's `.claude
 
 | Key                                | What it unlocks                                                                                                                     |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `sandbox.network.allowUnixSockets` | Every read command — search, `test`, `impact`, `trace`, `peek`, `status` — via the daemon. This is the one that matters day to day. |
-| `sandbox.filesystem.allowWrite`    | The in-process fallback, used only when no daemon is running (autostart disabled, CI). With a daemon up, nothing needs it.          |
+| `sandbox.network.allowUnixSockets` | Every read through the daemon (search, `test`, `impact`, `trace`, `peek`, `status`). This is the one that matters day to day. |
+| `sandbox.filesystem.allowWrite`    | The in-process path, used only when no daemon is running (autostart off, CI). With a daemon up, nothing needs it.            |
 
 Without them gmax refuses rather than failing with a bare `EPERM`, exits `2`, and prints the key to add:
 
@@ -553,110 +407,12 @@ gmax: cannot open the store from this sandbox. Add to Claude Code settings: "san
 ```
 
 `gmax doctor` reports the same thing ahead of time as `WARN  Claude Code sandbox` whenever your
-settings enable the sandbox without allowing the socket or the store directory. It never edits
-Claude Code settings, `--fix` included — they are not gmax's files to write.
+settings enable the sandbox without allowing the socket or the store folder. It never edits
+Claude Code's settings, `--fix` included: they are not gmax's files to write.
 
 On Linux the per-socket list does not exist; the only option is
 `"network": { "allowAllUnixSockets": true }`. See
 [`docs/known-limitations.md`](docs/known-limitations.md).
-
-## Local LLM (optional)
-
-gmax can use a local LLM (via llama-server) for agentic codebase investigation. This is entirely opt-in and disabled by default — gmax works fine without it.
-
-> **Memory footprint.** `gmax llm start`, `investigate`, and `review` can load a multi-GB
-> GGUF model (typical coding models run 16–21 GB). On a memory-constrained machine that can stall
-> or hang the host. Start it deliberately, not as a reflex — and if you run coding agents against
-> this repo, they should be told not to invoke these on their own initiative. The bundled skill
-> already carries that instruction.
->
-> Everything else in gmax — search, `trace`, `impact`, `context`, `--context-for-llm` — uses
-> local embeddings and the index without a generative LLM.
-
-```bash
-gmax llm on                   # Enable LLM features (persists to config)
-gmax llm start                # Start llama-server (auto-starts daemon too)
-gmax llm status               # Check server status
-gmax llm stop                 # Stop llama-server
-gmax llm off                  # Disable LLM + stop server
-```
-
-### Investigate
-
-Ask questions about your codebase — the LLM autonomously uses gmax tools (search, trace, peek, impact, related) to gather evidence and synthesize an answer.
-
-```bash
-gmax investigate "how does authentication work?"
-gmax investigate "what would break if I changed VectorDB?" -v
-gmax investigate "where are API routes defined?" --root ~/project
-```
-
-### Review
-
-Automatic code review on git commits. Extracts the diff, gathers codebase context (callers, dependents, related files), and prompts the LLM for structured findings.
-
-```bash
-gmax review                           # Review HEAD
-gmax review --commit abc1234          # Review specific commit
-gmax review --commit HEAD~3 -v        # Verbose — shows context gathering + LLM progress
-gmax review report                    # Show accumulated findings
-gmax review report --json             # Raw JSON output
-gmax review clear                     # Clear report
-```
-
-#### Post-commit hook
-
-Install a git hook that automatically reviews every commit in the background via the daemon:
-
-```bash
-gmax review install                   # Install in current repo
-gmax review install ~/other-repo      # Install in another repo
-```
-
-The hook sends an IPC message to the daemon and returns instantly — it never blocks `git commit`. Findings accumulate in the report.
-
-### LLM Configuration
-
-Set `GMAX_LLM_MODEL` to a GGUF file on your machine before starting; the built-in fallback path is machine-specific and may not exist. The server accepts loopback addresses only.
-
-To use a chat server that already runs on another machine you own (Ollama, llama-server, any OpenAI-style `/v1` API), set `GMAX_LLM_URL` to its base and `GMAX_LLM_MODEL` to the model name it lists, for example `GMAX_LLM_URL=http://studio.example.ts.net:11434/v1 GMAX_LLM_MODEL=gemma4:26b`. gmax then never starts, stops or adopts a local `llama-server`: `review` and `investigate` send their requests there, `gmax llm status` reports the server as remote with whether `/models` answers, `gmax llm start` checks it, and `gmax llm stop` has nothing local to stop. Set it where the command runs, and in the daemon's environment for background reviews; a bad value there turns chat off with its error and leaves search and indexing running. The URL is `http://` or `https://` (Tailscale Serve, for one) on a private network: loopback, 10/8, 172.16/12, 192.168/16, the tailnet's 100.64/10 or a `*.ts.net` name, IPv6 ULA (fc00::/7) or link-local (fe80::/10). Any other name is resolved, and every address it resolves to must be private. It takes no API key. Embedding is not affected.
-
-| Variable                | Description                                          | Default                   |
-| ----------------------- | ---------------------------------------------------- | ------------------------- |
-| `GMAX_LLM_URL`          | Base of a chat server on a private network           | Unset (local server)      |
-| `GMAX_LLM_MODEL`        | Path to GGUF model file, or the model name with `GMAX_LLM_URL` | Machine-specific fallback |
-| `GMAX_LLM_HOST`         | Loopback address (`localhost` maps to IPv4 loopback) | `127.0.0.1`               |
-| `GMAX_LLM_BINARY`       | llama-server binary                                  | `llama-server`            |
-| `GMAX_LLM_PORT`         | Server port                                          | `8079`                    |
-| `GMAX_LLM_IDLE_TIMEOUT` | Minutes before auto-stop                             | `30`                      |
-
-### Summary compatibility commands
-
-The summarizer is decommissioned. `gmax summarize` and MCP `summarize_directory` remain compatibility entries backed by a no-op; they do not generate summaries. `GMAX_SUMMARIZER` does not enable them. Investigation and review use the separate optional LLM described above.
-
-## Architecture
-
-Default shared data lives in `~/.gmax/`; configured secondary stores retain their own project indexes:
-
-- `lancedb/` — LanceDB vector store (centralized, all projects)
-- `cache/meta.lmdb` — file metadata cache (hashes, mtimes)
-- `cache/watchers.lmdb` — watcher/daemon registry (LMDB, crash-safe)
-- `daemon.sock` — Unix domain socket for daemon IPC
-- `daemon.pid` — PID file for daemon dedup
-- `logs/` — daemon and server logs (5MB rotation)
-- `config.json` — global config (model tier, embed mode)
-- `models/` — ONNX embedding models
-- `hf/` — pinned Hugging Face cache for MLX embedding models
-- `watch-leases.json` — active session/CLI watch leases
-- `grammars/` — Tree-sitter grammars
-- `projects.json` — registry of indexed directories
-
-**Pipeline:** Walk (gitignore-aware) → Chunk (Tree-sitter) → Embed (384-dim Granite via ONNX/MLX) → Store (LanceDB + LMDB) → Search (vector + FTS + RRF fusion + ColBERT rerank)
-
-**Supported Languages:**
-
-- _Structure-aware_ (Tree-sitter chunking + call graph): TypeScript, JavaScript/JSX, Python, Go, Rust, Java, C#, C++, C, Ruby, PHP, Swift, Kotlin, Scala, Lua, Bash, JSON.
-- _Text-indexed_ (semantic search only, no call graph): Markdown, YAML, CSS, HTML, SQL, TOML, XML, and other common formats.
 
 ## Configuration
 
@@ -669,60 +425,42 @@ Default shared data lives in `~/.gmax/`; configured secondary stores retain thei
 }
 ```
 
-### Model Tier
+```bash
+gmax config                        # view settings, configured against built
+gmax config --embed-mode gpu       # MLX on Apple silicon; cpu elsewhere
+gmax config --worker-threads 2     # cap indexing workers; auto is the default
+gmax config --house-rules on       # stricter agent wording
+```
 
-gmax embeds with IBM's Granite r2 code-embedding models. Two tiers are available:
+`GMAX_HOME` moves the whole home away from `~/.gmax`. Automatic workers follow the process's CPU affinity and the tightest Linux cgroup-v2 quota, up to 4; restart the daemon after changing the count.
+
+### Model tier
+
+gmax embeds with IBM's Granite r2 code-embedding models:
 
 | Tier              | Model                                | Dim | Params |
 | ----------------- | ------------------------------------ | --- | ------ |
 | `small` (default) | `granite-embedding-small-english-r2` | 384 | 47M    |
 | `standard`        | `granite-embedding-english-r2`       | 768 | 149M   |
 
-**384d remains the default.** In the recorded 97-case model-tier comparison
-on gmax's own repo, the larger 768d model scored **~10 points
-_worse_ on Recall@10** than 384d, consistently on both the MLX GPU and ONNX CPU
-embedding paths, with and without ColBERT rerank:
+**Stay on `small`.** In a 97-case comparison on gmax's own repo, the 768d model scored about 10 points lower on Recall@10 (0.62 against 0.72; MRR 0.44 against 0.51), on both the MLX and ONNX paths, with and without ColBERT rerank. That is a historical comparison, not a benchmark of this release.
 
-| Model             | Recall@10 | Reported MRR |
-| ----------------- | --------- | ------------ |
-| `small` / 384d    | **0.72**  | **0.51**     |
-| `standard` / 768d | 0.62      | 0.44         |
-
-<sub>Historical gmax-repo comparison: 97 cases, MLX GPU, rerank off. CPU/q4 and rerank-on comparisons showed a similar gap. These figures are not a current-release benchmark; see the evaluation caveats below.</sub>
-
-The larger tier performed worse on that fixture and doubles dense-vector width; compute and memory costs depend on the backend.
-Unless you have a measured reason to switch (e.g. a recall complaint on a very
-large repo — benchmark it first), stay on 384d.
-
-The model tier is part of the persisted embedding generation. You can change the desired
-configuration, but existing indexes remain on their built generation until you explicitly run the
-guarded whole-corpus rebuild:
+The tier is part of the index's embedding generation. Changing it changes the desired configuration only; the index stays on its built generation until a guarded whole-corpus rebuild:
 
 ```bash
-gmax config --model-tier standard   # changes desired configuration only
-gmax config                         # shows configured vs built identity
-gmax status                         # reports current / legacy / stale / unbuilt per project
-gmax repair --rebuild               # guarded whole-corpus rebuild through the daemon
-gmax repair --fts                   # build a missing full-text index once (after a rebuild)
+gmax config --model-tier standard   # desired configuration only
+gmax status                         # current, legacy, stale or unbuilt per project
+gmax repair --rebuild               # rebuild the whole corpus through the daemon
+gmax repair --fts                   # build a missing full-text index once
 ```
 
-`legacy` means the existing index is compatible but its exact model fingerprint was inferred from
-the previous registry shape. Run `gmax index` in that project to persist exact identity; no reset or
-re-embedding is required when the cached files are unchanged.
+`legacy` means the index is compatible but its exact model fingerprint was inferred; `gmax index` in that project records it without re-embedding unchanged files. A per-project `gmax index --reset` cannot apply a model change: 1 query embedding cannot search rows from another embedding space, so search and sync on a stale generation fail before writing anything.
 
-Cache metadata migrations are lazy and do not require a reset. Catchup stamps compatible legacy
-entries in place, hashes Markdown and MDX by exact bytes, and reprocesses only legacy Markdown or
-paths whose declared vector state disagrees with LanceDB. Files that intentionally produce no
-vectors remain valid cached entries.
+The experimental `gemma2` tier (EmbeddingGemma 2 through MLX on Apple silicon) has its own index and no CPU fallback; see [its setup and the way back to small](mlx-embed-server/gemma/README.md).
 
-A model change cannot be applied by a per-project `gmax index --reset`, even when vector widths
-match: one query embedding cannot safely search rows from another embedding space. Stale-generation
-search and sync fail before mutation, preserving the existing index. Run `gmax repair --rebuild` to
-replace the whole corpus, or restore the prior model tier as the non-destructive alternative.
+### Ignoring files
 
-### Ignoring Files
-
-gmax respects `.gitignore` and `.gmaxignore`:
+gmax respects `.gitignore` and `.gmaxignore`. Simple root `.gmaxignore` rules also filter native file events.
 
 ```gitignore
 # .gmaxignore
@@ -733,116 +471,136 @@ fixtures/
 
 ### House rules
 
-`gmax config --house-rules on` sets `"houseRules": true` in `~/.gmax/config.json`
-(or `$GMAX_HOME/config.json`). Agent session text then uses the stricter wording:
-indexing needs separate authorization, discovery never starts services or loads
-models, other registered projects never stand in for the current one, and hooks
-claim no MCP attachment. The default is off. `gmax config --house-rules off`
-turns it off.
+`gmax config --house-rules on` sets `"houseRules": true` in `config.json`. Session text then says that indexing needs separate permission, that discovery never starts services or loads models, and that other projects never stand in for the current one, and the hooks claim no MCP attachment. Off by default; `--house-rules off` turns it off.
 
 ### Declined projects
 
-When you tell the agent not to index a repo, it runs `gmax decline`, which adds
-the repo root to `declined.json` in the gmax home. Later sessions in that repo
-stop asking. `gmax add` in that repo indexes it and removes the entry.
+When you tell the agent not to index a repo, it runs `gmax decline`, which adds the repo root to `declined.json` in the gmax home. Later sessions in that repo stop asking. `gmax add` in that repo indexes it and removes the entry.
 
-A Claude Code session with no person at it is told not to index instead of being
-asked to put the question: the hooks read `CLAUDE_CODE_ENTRYPOINT`, and `sdk-cli`
-(the CLI run with `-p` or no terminal) means no person. Any other value, the
-Agent SDK's included, or none, keeps the question.
+A Claude Code session with no person at it is told not to index instead of being asked to put the question: the hooks read `CLAUDE_CODE_ENTRYPOINT`, and `sdk-cli` (the CLI run with `-p` or no terminal) means no person. Any other value, the Agent SDK's included, or none, keeps the question.
 
-### Environment Variables
+### Host guard policy
 
-| Variable                       | Description                                                                                                                               | Default                                 |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `GMAX_EMBED_MODE`              | Force `cpu` or `gpu`                                                                                                                      | Auto-detect                             |
-| `GMAX_WORKER_THREADS`          | Worker processes for embedding; overrides `gmax config --worker-threads`                                                                  | `min(cores, 4, max(2, floor(cores/2)))` |
-| `GMAX_RESOURCE_BUDGET_MB`      | macOS aggregate admission budget across clients, stores, workers and models; accepts 256–6144 MiB                                         | `6144`                                  |
-| `GMAX_WORKER_RSS_RECYCLE_MB`   | Recycle workers that remain above this RSS; `0` disables the check                                                                        | `1536`                                  |
-| `GMAX_DEBUG`                   | Debug logging                                                                                                                             | Off                                     |
-| `GMAX_RERANK`                  | Force ColBERT rerank (`1`); concentrated candidates can also enable it automatically ([why](docs/known-limitations.md))                   | Off                                     |
-| `GMAX_ARCHIVE_PENALTY`         | Score factor for docs under an `archive` or `archived` folder; `1` turns it off, `--history` waives it ([why](docs/known-limitations.md)) | `0.5`                                   |
-| `GMAX_CONCENTRATION_THRESHOLD` | Top-ten candidate share in one file that enables ColBERT; set above `1` for a true rerank-off baseline                                    | `0.7`                                   |
-| `GMAX_ANN`                     | Experimental IVF_FLAT vector index (`1`); leave off unless validating recall on your corpus                                               | Off                                     |
+On macOS, heavy work (stores, workers, model launches) first reserves room in a shared resource ledger, measured across every gmax process and its children. Under the default `strict` policy, a warning or unknown memory-pressure reading pauses heavy work while bounded reads keep answering; known critical pressure stops the daemon and persists a safety stop. `hostGuardPolicy: "critical-only"` in `config.json` (or `GMAX_HOST_GUARD_POLICY=critical-only`) keeps search and indexing running under warnings and stops only on critical pressure; restart the daemon after changing it. The 6 GiB budget is a scheduling threshold, not an OS memory cap; `GMAX_RESOURCE_BUDGET_MB` lowers it. A safety stop survives restarts and upgrades, and selecting a policy never clears it.
+
+### Environment variables
+
+| Variable                       | What it does                                                                                       | Default            |
+| ------------------------------ | -------------------------------------------------------------------------------------------------- | ------------------ |
+| `GMAX_HOME`                    | The gmax home.                                                                                     | `~/.gmax`          |
+| `GMAX_MCP_TOOL_PROFILE`        | `core` or `full` tool catalog for `gmax mcp`.                                                      | `full`             |
+| `GMAX_WORKER_THREADS`          | Indexing workers; overrides `gmax config --worker-threads`.                                        | automatic, up to 4 |
+| `GMAX_WATCH_ALL`               | `1` watches every registered project, not only those with a lease.                                 | off                |
+| `GMAX_DAEMON_IDLE_TIMEOUT_MS`  | Idle time before the daemon stops; `0` or less turns it off.                                       | 4 hours            |
+| `GMAX_HOST_GUARD_POLICY`       | `strict` or `critical-only` (macOS).                                                               | `strict`           |
+| `GMAX_RESOURCE_BUDGET_MB`      | macOS admission budget across clients, stores, workers and models; 256 to 6144 MiB.               | `6144`             |
+| `GMAX_RERANK`                  | `1` forces ColBERT rerank; concentrated candidates can also turn it on ([why](docs/known-limitations.md)). | off        |
+| `GMAX_CONCENTRATION_THRESHOLD` | Top-ten share in 1 file that turns ColBERT on; above `1` for a true rerank-off baseline.          | `0.7`              |
+| `GMAX_ARCHIVE_PENALTY`         | Score factor for docs under an `archive` or `archived` folder; `1` turns it off, `--history` waives it. | `0.5`         |
+| `GMAX_ANN`                     | `1` uses the experimental IVF_FLAT vector index; leave off unless you check recall on your corpus. | off                |
+| `GMAX_DEBUG`                   | Debug logging.                                                                                     | off                |
+
+The LLM variables are under [Local LLM](#local-llm-optional).
+
+## Local LLM (optional)
+
+gmax can use a local chat model for codebase questions (`investigate`) and commit review (`review`). It is off by default, and search never needs it.
+
+> **Memory.** `gmax llm start`, `investigate` and `review` can load a GGUF model of 16 to 21 GB.
+> On a machine short of memory that can stall the host. Start it on purpose, and tell coding
+> agents not to run these on their own; the bundled skill already says so. Search, `trace`,
+> `impact`, `context` and `--context-for-llm` use the index and local embeddings with no chat model.
+
+```bash
+gmax llm on | off                       # turn LLM features on or off (off also stops the server)
+gmax llm start | status | stop          # the local llama-server
+gmax investigate "how does authentication work?" [-v] [--root ~/project]
+gmax review [--commit abc1234] [-v]     # review HEAD or a commit
+gmax review report [--json] | clear     # accumulated findings
+gmax review install [repo]              # post-commit hook that reviews in the background
+```
+
+`investigate` lets the model call gmax's tools (search, trace, peek, impact, related) to gather evidence before it answers. `review` sends the diff with its callers, dependents and related files and records structured findings. The post-commit hook sends 1 message to the daemon and returns at once, so it never blocks `git commit`.
+
+**The local server.** Set `GMAX_LLM_MODEL` to a GGUF file on your machine before `gmax llm start`. The local server listens on loopback only.
+
+**A server on another machine you own.** Set `GMAX_LLM_URL` to the base of an OpenAI-style `/v1` API (Ollama, llama-server and the like) and `GMAX_LLM_MODEL` to a model it lists, for example `GMAX_LLM_URL=http://studio.example.ts.net:11434/v1 GMAX_LLM_MODEL=gemma4:26b`. gmax then never starts, stops or adopts a local `llama-server`: `review` and `investigate` send their requests there, `gmax llm status` reports the server as remote and whether `/models` answers, `gmax llm start` checks it, and `gmax llm stop` has nothing local to stop. Set it where the command runs, and in the daemon's environment for background reviews.
+
+**Private networks only.** The URL is `http://` or `https://` (Tailscale Serve, for one) on a private network: loopback, 10/8, 172.16/12, 192.168/16, the Tailscale range 100.64/10 or a `*.ts.net` name, IPv6 ULA (fc00::/7) or link-local (fe80::/10). Any other name is resolved, and every address it resolves to must be private; a public URL is refused. It takes no API key. A bad value turns chat off with its error and leaves search and indexing running. Embedding is not affected.
+
+| Variable                | What it does                                               | Default              |
+| ----------------------- | ---------------------------------------------------------- | -------------------- |
+| `GMAX_LLM_URL`          | Base of a chat server on a private network.                | unset (local server) |
+| `GMAX_LLM_MODEL`        | GGUF file path, or the model name with `GMAX_LLM_URL`.     | set it               |
+| `GMAX_LLM_HOST`         | Loopback address (`localhost` maps to IPv4 loopback).      | `127.0.0.1`          |
+| `GMAX_LLM_BINARY`       | The llama-server binary.                                   | `llama-server`       |
+| `GMAX_LLM_PORT`         | Local server port.                                         | `8079`               |
+| `GMAX_LLM_IDLE_TIMEOUT` | Minutes before the local server stops itself.              | `30`                 |
+
+The old summarizer is gone: `gmax summarize` and MCP `summarize_directory` remain only as entries that generate nothing.
 
 ## Troubleshooting
 
 ```bash
-gmax doctor                   # Check health
-gmax doctor --fix             # Repair checks; full-table maintenance is disabled
-gmax doctor --agent           # Machine-readable health output
-gmax index                    # Reindex (auto-detects and repairs cache/vector mismatches)
-gmax index --reset            # Full reindex from scratch
-gmax watch restart            # Restart daemon
+gmax doctor                   # health check (exits 2 when startup is blocked)
+gmax doctor --fix             # repairs; full-table maintenance stays off
+gmax doctor --agent           # health output for an agent
+gmax index                    # reindex; repairs cache and vector mismatches
+gmax index --reset            # reindex from scratch
+gmax watch restart            # restart the daemon
 ```
 
-`gmax doctor` reports ANN index state. `ANN: vector index not built` is normal with the default exact-search configuration.
+- **Paused heavy work** keeps metadata, symbol and file lookups, stored skeletons and keyword search answering (keyword-only scores, at most 20 results, no model loaded). Indexing, watchers, vector and graph scans and model launches wait. A missing full-text index returns an error; paused search never rebuilds one.
+- **Safety stops and startup quarantine** show in `gmax doctor` and in `gmax status --json` as `daemon.startupBlockedReason`, and survive upgrades. `gmax watch --daemon --read-only -b` serves bounded reads meanwhile; known critical pressure stops even that.
+- **Under systemd,** `gmax watch stop` stops the daemon; start it again through `systemctl`. A masked, failed or ambiguous `gmax.service` is reported instead of starting a detached daemon.
+- **Logs** are in `~/.gmax/logs/daemon.log`, rotated at 5 MB to `daemon.log.prev`.
 
-`gmax doctor` and `gmax status` report persistent safety stops and daemon startup quarantine. `doctor` exits with code 2 when startup is blocked; `status --json` includes `daemon.startupBlockedReason`. Installing an update preserves these stops. macOS kernel-zone probes use `zprint -L` to omit the wired-memory report and kernel symbolication while retaining the same zone counters and pressure thresholds.
+### Storage and recovery
 
-When heavy work is paused, the daemon keeps metadata, bounded symbol/file lookups, stored skeletons by exact file path, and keyword search available. Search uses the existing FTS index and excludes unindexed rows, loads no embedding model, returns at most 20 results, and reports keyword-only scores and retained-index freshness. CLI agent output preserves the keyword-only warning, and daemon reads skip client-side model setup. Native queries have a two-second deadline and run one at a time with 48 MiB of combined Lance cache capacity. Indexing, watchers, vector/graph scans, and model launches remain paused. Missing FTS indexes return an error; paused search never rebuilds an index or falls back to a corpus scan.
+- **Containment.** Full-table compaction and new full-text or ANN index builds are off, forced maintenance and `doctor --fix` included. Existing indexes stay readable. Do not force repair again and again, use future cutoffs or remove index fragments by hand.
+- **Version cleanup.** The daemon prunes old table versions on its own, at most 128 per pass, keeping the current, tagged and 2-minute-recent versions; `gmax status --json` reports it under `daemon.versionCleanup`. `gmax doctor --fix` asks the daemon for the same prune-only pass and refuses under quarantine.
+- **`gmax fts-refresh --table <lancedb>/chunks.lance`** (Linux) reads the full-text receipt; `--check --expected-version N` checks coverage, and `--run --expected-version N` appends 1 bounded batch after every store owner has closed. The daemon's own catch-up does the same on a schedule.
+- **`gmax recover --table <lancedb>/chunks.lance --json`** reads the recovery receipt without starting a daemon. `--check` samples admission; `--prune --version <current> --cutoff <ISO time>` runs 1 offline prune. Production recovery needs macOS host measurements, a persistent `autostart-disabled` file in the store's home and every store owner closed, and it never clears quarantine, stops other owners or retries on its own.
+- **An interrupted write** (`fts-refresh` or `recover`) is left `uncertain`. Inspect it, then pass `--acknowledge-uncertain <attempt-id>` before another attempt.
 
-To serve bounded reads under an existing startup quarantine, run `gmax watch --daemon --read-only -b`. This preserves the safety markers. When a daemon is running but too busy to answer, the command sends it the pause with up to 30 seconds to accept and never starts a second daemon; it exits 1 if the pause is not accepted. `status --json` reports `daemon.service.mode` and its reason; `doctor` reports paused availability and skips native corpus diagnostics. Pausing is sticky for that daemon process. Full service requires a deliberate restart after host recovery and quarantine review. Known critical OS or kernel pressure still stops even the read-only service.
-
-On Linux the daemon can run as a systemd service, so the unit's CPU and memory limits cover it and its workers: `ExecStart` runs `node …/dist/bin.js watch --daemon` directly, with `Restart=on-failure` and `Environment=GMAX_DAEMON_IDLE_TIMEOUT_MS=0`. A daemon that is its unit's main process leaves restarts to the unit. Its 24-hour or memory recycle exits with status 75 instead of spawning a successor, and `gmax watch restart` and a version-mismatch `gmax watch --daemon -b` refuse and print the `systemctl` restart command, since a daemon started from the CLI would run outside the unit's limits. `gmax watch stop` still stops it; start it again through `systemctl`.
-
-**Service-aware startup (0.26.99+):** startup recognizes `gmax.service`
-in `$XDG_CONFIG_HOME/systemd/user` (default
-`~/.config/systemd/user`) for the default `~/.gmax` home. Hooks already delegate
-to the background CLI launcher; that path and implicit CLI/MCP startup use
-`systemctl --user start` and return the unit's MainPID. A masked, ambiguous,
-unreadable or failed service is reported without starting a detached daemon or
-per-project watcher. Existing quarantine and Gemma-profile gates run first.
-Secondary stores keep their own routing. A read-only launch with no live daemon
-refuses to start a normal unit; the host operator must configure the service for
-read-only operation first. Upgrade the installed package to use this routing;
-publication alone does not change a running daemon.
-
-Full-table compaction and new FTS/ANN index builds are disabled in the containment release, including forced maintenance and doctor repair. Existing indexes remain readable; missing lexical indexes fall back to available retrieval. Do not repeatedly force repair, use future cutoffs or manually remove index fragments.
-
-`gmax fts-refresh --table /path/to/lancedb/chunks.lance` reads the durable FTS receipt. `--check --expected-version N` checks native coverage and input admission; `--run --expected-version N` appends one fragment-bounded FTS delta after all store owners close. The result reports total `unindexedRows`, selected `batchRows`/`selectedFragments` and `remainingRows`; a completed batch may leave a backlog. Inspect the fresh head before explicitly selecting another run. Stored tokenizer settings and existing index segments are preserved; a single oversized fragment is refused. Missing, incomplete, unsupported or inconsistent physical tokenizer metadata is refused before writes; legacy token-file layouts are not supported. Physical metadata files are capped at 1 MiB each and parameter JSON at 64 KiB per segment. This Linux-only command admits at most 100,000 physical input rows and 64 MiB of live content, with a 120-second deadline, 90-second CPU limit, two-CPU affinity, 2 GiB address-space cap and sampled 1 GiB helper RSS guard. It requires 8 GiB available host memory and disk headroom for 512 MiB sampled growth plus 1 GiB margin. Sampled guards can overshoot and are not a native cumulative-write cap. The command preserves quarantine, refuses configured native automatic cleanup and never stops services, compacts data or prunes versions. Interrupted writes require inspection and the exact `--acknowledge-uncertain` attempt ID before retry; no automatic retry runs. Corpus-statistic updates can change BM25 scores. See `--help` for the command contract.
-
-The package includes a separate Python prune-only helper pinned to Lance 13, plus an exclusively leased Node wrapper. Runtime preparation uses `uv >=0.12.18`, an existing Python interpreter and locked wheels; it does not download Python, build from source, load an embedding model or run during installation. The helper currently supports macOS and Linux. The daemon runs independent prune-only retention: at most 128 old versions per pass, keeping current, tagged and two-minute recent versions. It retries backlog every minute and checks settled history every five minutes; status polling and watched edits do not prevent cleanup. Runtime setup happens before writer suspension. Bulk project indexing defers retention without stopping watchers or closing reads, with a one-minute retry. Reads also remain available while watcher work quiesces; admission closes briefly to drain old native readers before pruning starts. Older readers and external store owners are drained under an exclusive lease; new read-only queries may use the protected current version while history is deleted. Writers resume and watchers reconcile edits after the pass. Full-table compaction admission never gates this reclamation. Normal configured host policy applies; explicit offline recovery retains its separate admission.
-
-`gmax recover --table /path/to/lancedb/chunks.lance --json` reads the durable recovery receipt without starting a daemon or preparing Python. `--check` samples admission without pruning. `--prune --version <current-version> --cutoff <absolute-ISO-timestamp>` explicitly requests one offline prune. A prior uncertain attempt requires `--acknowledge-uncertain <attempt-id>` after inspection. Recovery never creates/clears quarantine, stops other owners, retries automatically or enables rewriting.
-
-Production recovery currently requires macOS, a persistent `autostart-disabled` file in the selected store home, and closed store owners. Recovery uses the shared aggregate resource budget and requires measured OS pressure and healthy kernel pressure. The configured `critical-only` policy permits a known OS memory warning while retaining aggregate accounting; the default `strict` policy pauses on warnings. Immediately free RAM is measured for diagnostics but has no fixed minimum: macOS can reclaim cached memory, so a low free-page count alone must not prevent cleanup. The helper reserves 512 MiB of admission capacity; this is not an OS-enforced footprint cap. Recovery samples have an eight-second total ceiling, including a five-second kernel probe allowance, three-second command allowance and three-second footprint allowance, with fresh sampling at deletion admission and five-second heartbeat scheduling. Unknown, stale, critical, kernel-warning or over-budget measurements refuse/interrupt recovery. A prune has a ten-minute wall-time ceiling so rate-limited deletion of thousands of manifests can finish; the 90-second CPU limit and guarded heartbeat remain. Pruning needs at least 1 MiB of measured metadata disk headroom, not full-table rewrite space. Initial wheel setup requires 512 MiB; an existing environment is checked against the lock offline without that download-space requirement.
-
-The child waits for launch and deletion admission tokens, with verified helper PID/start identity recorded as the primary exclusive owner. Existing readers retain exclusion if the parent dies while the helper is alive. Current/tagged/post-cutoff metadata is verified after pruning; recovery refuses more than 256 protected versions before deletion to bound verification. Explicit recovery requires verification and acknowledgement of interrupted attempts. Automatic retention may make a fresh exclusively owned prune-only pass after interruption; it re-verifies retained state and links the prior uncertain attempt without claiming that attempt succeeded. Linux/APFS fixtures exercise native retention and interruption; supported production host admission is tested separately and still runs freshly for each operation.
-
-If a short-lived client child exits during memory sampling, confirmed dead processes can leave the sample while all surviving processes retain measured footprints. An uncertain exit, new process or changed identity requires a complete fresh measurement; a recovery sample may do that once within the original deadline while retaining any observed OS warning for the final policy check. Normal service requires normal pressure for this retry. It never accepts an unmeasured live process. Continued changes, unavailable measurements and critical pressure still refuse admission; warning admission follows the recovery policy above.
-
-For an operator-coordinated recovery window:
-
-1. Check live host pressure and service availability first. Keep development online when recovery admission is already known to refuse. Preserve the configured normal-service policy and any pre-existing safety markers.
-2. Once admission is plausible, create a private, durable task-owned autostart marker and gracefully close the identified daemon and its managed children. Verify shared store owners have drained. `--check` samples resource admission; it does not drain owners or acquire the exclusive prune lease.
-3. Take a fresh bounded version/tag inventory after draining, with a shared lease and small native Session caches. Close that reader before pruning. Choose an explicit real-clock cutoff and verify the union of current, tagged and post-cutoff versions fits the 256-version verification bound. A snapshot from before resumed indexing is unsuitable; never silently move the cutoff to fit the bound.
-4. Run one `recover --prune` with that current version and cutoff. Both `--store <value> recover` and `--store=<value> recover` preserve recovery's table-version option; the explicit `--table` selects the recovery store. Require a verified result and completed receipt before claiming recovery. Record signed table allocated-byte recovery separately from global filesystem free-space change.
-5. Wait for the recovery child and helper to close before lifting exclusion. Clear only the unchanged marker created by this operation, then restore normal service and verify search/watcher health and unchanged configuration. If ownership or the marker changed, preserve containment and inspect it. An uncertain receipt requires retained-state inspection and explicit acknowledgement before another attempt; never automatically retry.
-
-Explicit helper calls persist a private `.gmax-prune-state.json` receipt outside the table before deletion. Cancellation, invalid results, lost ownership and abandoned running receipts remain uncertain; a verified explicit retry records the prior uncertain attempt. Successful receipts include before/after file lengths, allocated bytes and filesystem free space. These measurements do not imply zero retained copies or a macOS physical-footprint cap. Current, tagged and post-cutoff versions are protected; unverified files are retained. Full-table rewriting remains disabled regardless of receipt state.
-
-`~/.gmax/logs/daemon.log` records containment skips and retained historical compaction outcomes, including duration, logical size, disk size before/after, free space, and bytes reclaimed. `gmax status --json` exposes historical compaction under `daemon.compaction` and independent retention under `daemon.versionCleanup`; their `at` timestamps identify when each was recorded. Retention reports versions removed, eligible backlog, allocated bytes before/after and signed net reclamation, with `rewritten: false`. Five-minute resource snapshots track footprint, RSS, heap, external/ArrayBuffer memory, Lance cache, workers and pending work for memory investigations. Reading status uses retained snapshots and does not scan the index directory. Logs rotate to `daemon.log.prev`.
-
-`gmax doctor --fix` refuses work under quarantine. With a current daemon it requests prune-only version cleanup; it does not enable full-table rewriting. Without a daemon, the historical full-table optimizer remains disabled. It exits nonzero when a requested optimization did not complete or an older daemon could not verify its outcome. A busy or failed daemon is never retried as a second writer in the CLI process.
+For a recovery window: check host pressure first; create the autostart marker and close the daemon gracefully; take a fresh version and tag inventory and choose a real-clock cutoff whose protected versions fit the 256-version bound; run 1 `recover --prune` and require a verified result; then clear only the marker you created, restart normal service and check search and watcher health. See `--help` for each command's limits.
 
 ### Known issues
 
-For detection and recovery guidance, check
-[`docs/known-limitations.md`](docs/known-limitations.md) — it covers what each case means and
-whether you need to act.
+[Known limitations](docs/known-limitations.md) covers what each case means and whether you need to act.
 
-| You see                                                     | What it means                                                                                                                                                                                                                                                           |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Optimize panicked ... inverted/builder.rs`                 | The historical FTS merge defect is fixed in the shipped LanceDB 0.39.0 runtime. If it recurs on a current release, preserve the version and logs and report a regression; the rebuild guard remains a recovery tripwire.                                                |
-| `disabling auto-rebuild until an optimize succeeds`         | Recovery remains paused under containment. Preserve diagnostics; use existing indexes or vector retrieval rather than forcing optimize.                                                                                                                                 |
-| `ANN: vector index not built`                               | Normal — exact search is the default.                                                                                                                                                                                                                                   |
-| `cannot reach the daemon socket from this sandbox` (exit 2) | The shell is sandboxed. Add the two keys in [Running under the Claude Code sandbox](#running-under-the-claude-code-sandbox); `gmax doctor` warns about the same gap.                                                                                                    |
-| `npm audit` reports advisories on install                   | Record the installed version and dependency path and report new findings. JavaScript consumer audits do not cover the Python embedding environment; maintainers also audit its locked registry dependencies with `pnpm run audit:python` (Python 3.11+; no model load). |
+| You see                                                     | What it means                                                                                                                                                 |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANN: vector index not built`                               | Normal: exact search is the default.                                                                                                                          |
+| `cannot reach the daemon socket from this sandbox` (exit 2) | The shell is sandboxed. Add the 2 keys in [Running under the Claude Code sandbox](#running-under-the-claude-code-sandbox); `gmax doctor` warns about the same gap. |
+| A line naming `apk add onnxruntime`                         | The musl binary found no system ONNX Runtime; install it from Alpine edge.                                                                                    |
+| `disabling auto-rebuild until an optimize succeeds`         | Recovery stays paused under containment. Keep the diagnostics and use the existing index rather than forcing an optimize.                                     |
+| `Optimize panicked ... inverted/builder.rs`                 | A historical full-text merge defect, fixed in the shipped LanceDB runtime. If it recurs, keep the version and logs and report it.                             |
+| `npm audit` reports advisories on install                   | Report the installed version and dependency path. Maintainers audit the Python embedding environment separately with `pnpm run audit:python`.                 |
+
+## Architecture
+
+The shared data lives in `~/.gmax/`; a configured secondary store keeps its own project indexes.
+
+- `lancedb/`: the LanceDB vector store for every project
+- `cache/meta.lmdb`: file metadata (hashes, mtimes)
+- `cache/watchers.lmdb`: the watcher and daemon registry
+- `daemon.sock`, `daemon.pid`: the daemon's socket and PID file
+- `projects.json`, `watch-leases.json`, `declined.json`: registered projects, live leases, declined repos
+- `config.json`: model tier, embedding mode and other settings
+- `models/`, `hf/`, `grammars/`: ONNX models, the MLX model cache and Tree-sitter grammars
+- `logs/`: daemon and server logs
+
+**Pipeline:** walk (gitignore-aware), chunk (Tree-sitter), embed (384-dim Granite through ONNX or MLX), store (LanceDB and LMDB), search (vector and full-text with RRF fusion, ColBERT rerank when candidates concentrate in 1 file).
+
+**Languages:**
+
+- _Structure-aware_ (Tree-sitter chunks and call graph): TypeScript, JavaScript/JSX, Python, Go, Rust, Java, C#, C++, C, Ruby, PHP, Swift, Kotlin, Scala, Lua, Bash, JSON.
+- _Text-indexed_ (search only, no call graph): Markdown, YAML, CSS, HTML, SQL, TOML, XML and other common formats.
 
 ## Contributing
 
-See [CLAUDE.md](CLAUDE.md) for development setup, commands, and architecture details.
+See [CLAUDE.md](CLAUDE.md) for development setup, the Rust crate (`crates/gmaxd`), the harnesses that compare it with the TypeScript reference, and the release route. [AGENTS.md](AGENTS.md) holds the release rules. The sections below are for maintainers working in a source checkout.
 
 ### Local worker commands
 
@@ -882,7 +640,7 @@ no test, model, maintenance or deployment permission; see
 
 Process sampling pins the proc directory and checks start time and owned-cgroup
 membership. Under verified hard-cap/no-swap containment, an absent memory field
-allows one immediate same-sample re-read within50ms. Only fresh complete metrics
+allows one immediate same-sample re-read within 50 ms. Only fresh complete metrics
 or confirmed departure are accepted. Persistent absence, malformed values and
 unreadable in-scope processes still stop the job; missing RSS is never zeroed.
 The immutable first failure includes process/field details for metric errors,
@@ -904,7 +662,7 @@ The OSS harness expects indexed express, lodash and platform fixtures at the pat
 
 Both retrieval harnesses request 20 results for diagnostics, but `mrrAt10` and Recall@10 credit only ranks 1–10. Later matches retain their actual ranks and count as found/hits, with zero reciprocal-rank credit. This cutoff correction shipped in v0.26.49; historical MRR figures recorded before the correction may include ranks 11–20 and require a new run or rescoring before comparison. Also set `GMAX_CONCENTRATION_THRESHOLD=2` for a true rerank-off comparison: `GMAX_EVAL_RERANK=0` alone does not disable automatic concentration gating. Freeze fixtures and record source, embedding/index identity and ranking configuration before drawing conclusions.
 
-`pnpm bench:recall` also drives the model-tier comparison behind the 384d default — see [Model Tier](#model-tier) for why the larger 768d model is _not_ the default.
+`pnpm bench:recall` also drives the model-tier comparison behind the 384d default; see [Model tier](#model-tier) for why the larger 768d model is _not_ the default.
 
 #### Frozen multi-repository baseline
 
@@ -933,14 +691,14 @@ Each traced candidate also has an `outcome`: returned, stage-one/pooled cut, ded
 
 #### Existing-index document retrieval evaluation
 
-In a source checkout, [scripts/eval-documents.cjs](scripts/eval-documents.cjs) measures the released [document MCP contract](DOCUMENT-SEARCH.md) through an explicit installed entry point. It uses only Node built-ins and sequential `document_search_status` / `semantic_search` calls. It performs no model warmup, daemon startup, indexing, refusal retries or fallback to normal hybrid search.
+In a source checkout, [scripts/eval-documents.cjs](scripts/eval-documents.cjs) measures the released [document MCP contract](DOCUMENT-SEARCH.md) through an explicit installed entry point. The entry is the installed `dist/launcher.js`, which is the launcher script or, after postinstall linked it in, the native binary; the script runs either. It uses only Node built-ins and sequential `document_search_status` / `semantic_search` calls. It performs no model warmup, daemon startup, indexing, refusal retries or fallback to normal hybrid search.
 
 ```bash
 node scripts/eval-documents.cjs \
   --fixture docs/measurements/documents/fixture-v1.json \
   --sha256 <reviewed-fixture-digest> \
   --root /absolute/already-indexed/project \
-  --entry /absolute/installed/grepmax/dist/bin.js \
+  --entry /absolute/installed/grepmax/dist/launcher.js \
   --output docs/measurements/documents/baseline-v1.json
 ```
 
@@ -956,7 +714,7 @@ To investigate scope competition, [scripts/eval-document-scopes.cjs](scripts/eva
 node scripts/eval-document-scopes.cjs \
   --fixture docs/measurements/documents/fixture-v1.json --sha256 <digest> \
   --root /absolute/already-indexed/project \
-  --entry /absolute/installed/grepmax/dist/bin.js \
+  --entry /absolute/installed/grepmax/dist/launcher.js \
   --output docs/measurements/documents/paired-scope-v1.json \
   --narrow-prefix docs/services --narrow-prefix docs/modules
 ```
@@ -990,7 +748,7 @@ Lexical metrics cover cases whose frozen targets match the snapshot. Archive rep
 NODE_OPTIONS=--max-old-space-size=384 node scripts/eval-document-fusion.cjs \
   --mode live --design <frozen-design.json> --design-sha256 <digest> \
   --fixture <frozen-fixture.json> --fixture-sha256 <digest> \
-  --entry /absolute/path/to/installed/grepmax/dist/bin.js --entry-sha256 <digest> \
+  --entry /absolute/path/to/installed/grepmax/dist/launcher.js --entry-sha256 <digest> \
   --snapshot <new-private-snapshot-directory> --output <new-private-report.json>
 ```
 
@@ -1007,58 +765,3 @@ grepmax is built upon the foundation of [mgrep](https://github.com/mixedbread-ai
 ## License
 
 Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
-
-On macOS, heavy work uses a shared resource ledger and a bounded batch footprint probe covering every gmax process and its children. Native stores, workers and model launches reserve headroom before allocating it. Under the default `strict` policy, warning or unknown measurements pause heavy work; known critical pressure persists a stop under either policy. The 6 GiB admission budget is a conservative scheduling threshold, not an OS-enforced memory cap. It may be lowered with `GMAX_RESOURCE_BUDGET_MB`. Existing safety markers remain in place after upgrades.
-
-MCP sessions started before this resource policy must reconnect after upgrading before heavy work can resume. Keyword search through the bounded read service stays available while those sessions are running. Cached resource snapshots in `gmax status --json` distinguish aggregate physical footprint from daemon RSS.
-
-### Host guard policy
-
-`hostGuardPolicy: "critical-only"` in `~/.gmax/config.json` (or
-`GMAX_HOST_GUARD_POLICY=critical-only`) selects an explicit availability policy.
-Warning and unavailable pressure probes remain diagnostic and do not pause
-semantic search or indexing. Confirmed critical OS or kernel pressure still
-persists a safety stop and shuts down. This mode disables aggregate memory
-admission and the requirement to reconnect older MCP clients; native cache and
-worker limits remain. The default `strict` policy keeps aggregate admission.
-Restart the daemon after changing policy. An existing safety-stop marker requires
-explicit operator review and clearing; selecting a policy never clears it.
-Full-table compaction remains disabled in either policy.
-
-Root `.gmaxignore` exclusions also filter native filesystem events. Simple
-positive rules update both daemon and standalone subscriptions when the policy
-changes. Rules with negations, escapes or advanced pattern syntax remain in the
-indexing policy only, preserving re-included files. Source JSON outside an
-excluded path stays indexable.
-
-### Remote background embedding (local source; not activated)
-
-Latest real worker result and cleanup (private record): one Windows request produced
-validated dense and ColBERT output with the matching prepared models. The normal
-client reported a task-wait timeout; the artifact was recovered and owned cleanup
-confirmed. Terminal/deadline corrections are source-only after that run.
-Production remote offload remains inactive.
-
-Local remains the default, including foreground query encoding. The optional
-background route sends changed chunks to a named trusted worker while P3 keeps
-parsing, reuse, file validation and all Lance/FTS writes. Remote outages defer
-background work; there is no silent local-inference fallback. Uncertain cleanup
-retains job custody and prevents duplicate submission.
-
-The source connects the prepared offline ONNX runtime, fixed worker task,
-Windows/Mac resource adapters and terminal custody. Historical fake validation
-passed 18 cases and the corrected-source typecheck passed; later source repairs
-have no new Gmax unit/typecheck coverage. See the current selected outcome above.
-The Mac roster was not changed; existing MLX remains dense-only.
-
-Gmax worker operations use nonmultiplexed, operation-owned SSH; ordinary Platform
-connection sharing is unchanged. Private preparation/asset helpers require an
-expressly authorized owned guard. Fixed senders request a kernel 2 GiB memory cap,
-no job swap and verified cleanup. Prepared models, Windows-native dependencies,
-read-only cache permissions and admitted routes must match the selected identity.
-A failed guard stops retries; an unused inference budget is not retry permission.
-See the source, setup and current evidence (private record).
-Use the [stopping point and saved continuation](docs/plans/gmax-remote-background-embedding.md#remote-embedding-stopping-point)
-and [private worker boundary](docs/remote-embedding-worker.md) for the connected
-contracts, evidence and remaining handover proof. No live work or automatic next
-batch is queued. No numerical parity, fan/noise or performance improvement is claimed.

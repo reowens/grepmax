@@ -61,18 +61,18 @@ print(json.dumps({"version": ds.version, "tagged": tagged, "rows": ds.count_rows
       env: {LANCE_IO_THREADS: "2"},
     }));
     const cliStatus = () => {
-      const run = spawnSync(process.execPath,[path.join(packageRoot,"dist/bin.js"),"recover","--table",table,"--json"],{encoding:"utf8",timeout:10000});
+      const run = spawnSync(path.join(packageRoot,"dist/launcher.js"),["recover","--table",table,"--json"],{encoding:"utf8",timeout:10000});
       assert.equal(run.status,0,run.stderr);
       return JSON.parse(run.stdout);
     };
     assert.equal(cliStatus().state,null);
     const packageVersion = JSON.parse(fs.readFileSync(path.join(packageRoot,"package.json"))).version;
-    const versionRun = spawnSync(process.execPath,[path.join(packageRoot,"dist/bin.js"),"--version"],{encoding:"utf8",timeout:10000});
+    const versionRun = spawnSync(path.join(packageRoot,"dist/launcher.js"),["--version"],{encoding:"utf8",timeout:10000});
     assert.equal(versionRun.status,0,versionRun.stderr);
     assert.equal(versionRun.stdout.trim(),packageVersion);
     for (const prefix of [[],["--store",store],[`--store=${store}`],["--store","recover"]]) {
     for (const versionArgs of [["--version",String(prepared.version)],[`--version=${prepared.version}`]]) {
-      const run = spawnSync(process.execPath,[path.join(packageRoot,"dist/bin.js"),...prefix,"recover","--table",table,"--prune",...versionArgs,"--cutoff",new Date(prepared.cutoffMs).toISOString(),"--json"],{encoding:"utf8",timeout:10000});
+      const run = spawnSync(path.join(packageRoot,"dist/launcher.js"),[...prefix,"recover","--table",table,"--prune",...versionArgs,"--cutoff",new Date(prepared.cutoffMs).toISOString(),"--json"],{encoding:"utf8",timeout:10000});
       assert.equal(run.status,1,`Recovery must reach admission, not print the package version: ${run.stdout}`);
       const refusal = JSON.parse(run.stderr);
       assert.equal(refusal.outcome,"refused");

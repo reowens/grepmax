@@ -81,6 +81,7 @@ const env = {
   GMAX_LLM_PORT: "9",
   GMAX_BOUNDED_FIRST_DELAY_MS: "3600000",
   GMAX_NODE_ENTRY: NODE_ENTRY,
+  GMAX_PACKAGE_ROOT: GMAX,
 };
 
 // `log` reads git history, and the fixture repo has none. A scratch history
@@ -783,7 +784,7 @@ if (args.live && liveCases.length) {
     console.error(`live daemon not ready at ${liveSocket}; live cases skipped`);
     process.exitCode = 1;
   } else {
-    const liveEnv = { ...baseEnv, HOME: REAL_HOME, GMAX_NODE_ENTRY: NODE_ENTRY };
+    const liveEnv = { ...baseEnv, HOME: REAL_HOME, GMAX_NODE_ENTRY: NODE_ENTRY, GMAX_PACKAGE_ROOT: GMAX };
     for (const argv of liveCases) compare("live", { cwd: neutral, argv }, liveEnv, { twice: true });
   }
 }

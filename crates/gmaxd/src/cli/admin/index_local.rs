@@ -1,16 +1,15 @@
 //! What `add` and `index` share: the ora spinner and `createIndexingSpinner`
 //! (`lib/index/sync-helpers.ts`), the `ensureSetup` and `ensureGrammars`
-//! checks, the full argv for a hand-off to Node, and Node's in-process
-//! `initialSync` for when no daemon could be started, run by gmaxd's sync.
+//! checks, and Node's in-process `initialSync` for when no daemon could be
+//! started, run by gmaxd's sync.
 
-pub(crate) use crate::cli::hand_off;
 use crate::cli::home::global_root;
 use crate::cli::out::{is_tty, js_number, stderr};
 use crate::generation::registry::{FullSyncStamp, get_project_raw, stamp_project_full_sync};
 use crate::index::sync::{SyncOptions, SyncProgress, SyncResult, initial_sync, timer_line};
 use crate::index::worker::{FileResult, Worker, WorkerError};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -113,16 +112,14 @@ impl Progress {
 }
 
 /// `onnxRuntimeLibrary()`: `onnxruntime-node` as `require.resolve` finds it
-/// from Node's CLI entry (`GMAX_NODE_ENTRY`, else the installed
-/// `dist/bin.js`), then its bundled library for this platform. Only the
-/// entry's folder is read, so the entry file itself need not exist. A musl
-/// build loads the system's library instead ([`system_onnx_runtime`]).
+/// from the grepmax package's folder (`cli::package_root`), then its bundled
+/// library for this platform. A musl build loads the system's library
+/// instead ([`system_onnx_runtime`]).
 pub fn onnx_runtime_library() -> String {
     if cfg!(target_env = "musl") {
         return system_onnx_runtime(|p| p.is_file());
     }
-    let entry = crate::cli::node_entry();
-    let start = Path::new(&entry).parent().map(Path::to_path_buf).unwrap_or_default();
+    let start = PathBuf::from(crate::cli::package_root());
     let pkg = start
         .ancestors()
         .filter(|d| d.file_name().is_none_or(|n| n != "node_modules"))
