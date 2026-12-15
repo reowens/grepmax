@@ -25,7 +25,7 @@ use tokenizers::Tokenizer;
 
 pub const COLBERT_MODEL: &str = "ryandono/mxbai-edge-colbert-v0-17m-onnx-int8";
 pub const DENSE_MODEL: &str = "onnx-community/granite-embedding-small-english-r2-ONNX";
-const DENSE_FILE: &str = "onnx/model_quantized.onnx";
+pub const DENSE_FILE: &str = "onnx/model_quantized.onnx";
 const COLBERT_FILE: &str = "onnx/model_int8.onnx";
 pub const VECTOR_DIM: usize = 384;
 /// `DENSE_MAX_TOKENS` in `granite.ts`.

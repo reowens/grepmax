@@ -190,6 +190,8 @@ struct PoolWorker {
     worker: Option<crate::index::worker::EmbedWorker>,
     backend: Option<crate::embed::mlx::Backend>,
     start_error: Option<&'static str>,
+    /// The tier's ONNX weights are missing ([`crate::cli::embed_local::dense_model_missing`]).
+    missing_model: Option<String>,
     /// `WORKER_THREADS` above 1: the syncer has more files waiting in the
     /// pool when a worker exits.
     queued: bool,
@@ -205,6 +207,12 @@ impl Worker for PoolWorker {
         reusable_keys: Option<&HashSet<String>>,
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
+        if let (None, Some(missing)) = (self.start_error, &self.missing_model) {
+            if !MLX_WARNED.swap(true, Ordering::SeqCst) {
+                stderr("[embed] MLX unavailable, falling back to CPU (ONNX)\n");
+            }
+            return Err(WorkerError::Failed(missing.clone()));
+        }
         let worker = match (&self.worker, self.start_error) {
             (Some(worker), None) => worker,
             (_, error) => {
@@ -288,6 +296,8 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
         timers: true,
         ..Default::default()
     };
+    // `initialSync` refuses a stale generation before it takes any lease.
+    crate::generation::project::ProjectGeneration { home: crate::generation::default_home(), generation: generation.clone() }.sync_target(root)?;
     std::fs::create_dir_all(&paths.lancedb_dir)?;
     // A dry run writes nothing, and Node's takes no lease.
     let mut lease = if dry_run { None } else { Some(StoreLease::acquire_shared(Options::new(&paths.lancedb_dir).role("gmax"))?) };
@@ -310,11 +320,13 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
         let threads = crate::embed::onnx_threads(std::env::var("GMAX_ONNX_THREADS").ok().as_deref());
         // A worker that throws at start loads nothing in Node's process.
         let start_error = crate::cli::embed_local::worker_start_error(&config);
+        let missing_model = crate::cli::embed_local::dense_model_missing(&config);
         let worker = PoolWorker {
-            worker: match start_error {
-                Some(_) => None,
-                None => Some(EmbedWorker { embedder: crate::cli::embed_local::shared_embedder(threads)? }),
+            worker: match (start_error, &missing_model) {
+                (None, None) => Some(EmbedWorker { embedder: crate::cli::embed_local::shared_embedder(threads)? }),
+                _ => None,
             },
+            missing_model,
             backend: crate::cli::embed_local::global_dense_backend(),
             start_error,
             queued: crate::daemon::commands::projects::host::workers(&home).setting["value"].as_f64().is_some_and(|w| w >= 2.0),

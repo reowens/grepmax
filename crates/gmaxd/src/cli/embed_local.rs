@@ -407,6 +407,19 @@ fn tier_embedder(config: &Map<String, Value>, threads: usize) -> anyhow::Result<
     Ok(e)
 }
 
+/// `GraniteModel.resolvePaths`'s refusal when `config`'s tier runs its dense
+/// model on ONNX and the weights file is not there: the worker starts, and
+/// each file it is handed fails with this.
+pub fn dense_model_missing(config: &Map<String, Value>) -> Option<String> {
+    let tier = configured_tier(config);
+    if tier.is_some_and(|t| t.id == "gemma2") || custom_generation(config) {
+        return None;
+    }
+    let model = tier.map_or(crate::embed::DENSE_MODEL, |t| t.onnx_model);
+    let path = models_home().join("models").join(model).join(crate::embed::DENSE_FILE);
+    (!path.is_file()).then(|| format!("Granite ONNX model not found: {}. Run gmax setup to download it.", path.display()))
+}
+
 /// `new WorkerPool(resolveEmbeddingGeneration(config), config.embedMode)
 /// .encodeQuery(query)` for a store whose tier is not the global config's:
 /// a fresh worker that loads that tier's models (or refuses at start as
