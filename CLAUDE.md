@@ -504,7 +504,8 @@ command, option or help text changes) and prints Node's help and errors.
   (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
 - **First-run downloads** (`cli/admin/download.rs`): `setup`, `add`, `index` and `skeleton`
   download missing models, ColBERT's `skiplist.json` and grammars as Node's `ensureSetup` and
-  `ensureGrammars` do (the Swift grammar from the package's `grammars/`). `GMAX_DOWNLOAD_ORIGIN`
+  `ensureGrammars` do (the Swift grammar from the package's `grammars/`; a musl build with no
+  package beside it uses the copy compiled into the binary). `GMAX_DOWNLOAD_ORIGIN`
   sends the requests to `<origin>/<host>/<path>` (`check/cli/download-stub.mjs`; Node's side
   through `download-preload.mjs`); messages keep the https URLs. `setup` on a terminal reads
   keys in raw mode and draws no colors or spinner frames, and ignores `FORCE_COLOR`.
@@ -513,10 +514,12 @@ command, option or help text changes) and prints Node's help and errors.
   (the CPU tier `crate::embed` runs, ONNX Runtime from the installed package's
   `onnxruntime-node`; a musl build loads the system's `libonnxruntime.so.1` from `/usr/lib`,
   Alpine's `onnxruntime` package, and must link musl dynamically to load it
-  (`crates/gmaxd/.cargo/config.toml`; `cargo zigbuild` with zig 0.14 still links it statically)
-  and stops `add`, `index` and `search` with a line naming `apk add onnxruntime` when it is
-  missing), printing Node's `[pool]` lines; another tier or missing models hand
-  off. An `embedMode` other than `cpu` asks the MLX sidecar for the dense vector first, as
+  (`crates/gmaxd/.cargo/config.toml`; `cargo zigbuild` with zig 0.14 still links it statically,
+  so `scripts/build-musl.sh` builds both musl targets in an Alpine edge container, with
+  libgcc linked statically) and stops `add`, `index` and `search` with a line naming `apk add onnxruntime` when it is
+  missing), printing Node's `[pool]` lines; another tier hands off, and so do missing
+  models except in `search` and `skeleton`, which download them first as Node's
+  `ensureSetup` does. An `embedMode` other than `cpu` asks the MLX sidecar for the dense vector first, as
   Node's worker does (`embed/mlx.rs`, `MLX_EMBED_PORT`, default 8100), and falls back to ONNX
   where Node's does; `check/cli/mlx-stub.mjs` stands in for the sidecar in `read.mjs`'s
   `mlx:` cases and `replay.mjs`'s `mlx=` sessions. The daemon (`gmaxd serve`) reads `embedMode`

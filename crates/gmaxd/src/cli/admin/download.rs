@@ -328,6 +328,18 @@ fn bundled_dir() -> PathBuf {
     dist.parent().map(Path::to_path_buf).unwrap_or(dist).join("grammars")
 }
 
+/// A musl build can run with no Node package beside it, so it carries the
+/// Swift grammar itself for when the package's copy is missing.
+#[cfg(target_env = "musl")]
+fn built_in(file: &str) -> Option<Vec<u8>> {
+    (file == "tree-sitter-swift.wasm").then(|| include_bytes!("../../../../../grammars/tree-sitter-swift.wasm").to_vec())
+}
+
+#[cfg(not(target_env = "musl"))]
+fn built_in(_file: &str) -> Option<Vec<u8>> {
+    None
+}
+
 /// `downloadFile(url)`: 3 tries, 500 ms then 1 s apart, 30 s each.
 fn download_file(url: &str) -> Result<Vec<u8>, JsError> {
     let mut attempt = 1;
@@ -376,7 +388,9 @@ pub fn ensure_grammars_with(first_fetch: &mut dyn FnMut()) -> Result<bool, Strin
         let bytes = match grammar.source {
             Source::Bundled(file) => {
                 let path = bundled_dir().join(file);
-                std::fs::read(&path).map_err(|e| JsError::new("Error", node_fs_error(&e, "open", &path.to_string_lossy(), None)))
+                std::fs::read(&path)
+                    .or_else(|e| built_in(file).ok_or(e))
+                    .map_err(|e| JsError::new("Error", node_fs_error(&e, "open", &path.to_string_lossy(), None)))
             }
             Source::Url(url) => {
                 if !fetched {
