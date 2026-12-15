@@ -91,12 +91,19 @@ fn affinity_count() -> i64 {
 }
 
 /// `sched_getaffinity`'s count, or `sysconf(_SC_NPROCESSORS_ONLN)`.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn affinity_count() -> i64 {
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     if unsafe { libc::sched_getaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &mut set) } == 0 {
         return unsafe { libc::CPU_COUNT(&set) } as i64;
     }
+    unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) as i64 }
+}
+
+/// libuv's count on macOS, which has no affinity call:
+/// `sysconf(_SC_NPROCESSORS_ONLN)`.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn affinity_count() -> i64 {
     unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) as i64 }
 }
 

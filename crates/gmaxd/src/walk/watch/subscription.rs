@@ -478,6 +478,7 @@ mod tests {
         let root = temp_root("errors");
         let (tx, _rx) = channel();
         let mut sub = WatcherSubscription::new(&root, tx);
+        sub.platform = Platform::Linux; // the overflow guess is Linux's
         let now = Instant::now();
         let mut signals = Vec::new();
         sub.update(now, &mut signals).unwrap();
@@ -509,10 +510,37 @@ mod tests {
     }
 
     #[test]
+    fn on_macos_a_big_delivery_is_no_gap_and_a_new_folder_is_not_walked() {
+        let root = temp_root("darwin");
+        let (tx, _rx) = channel();
+        let mut sub = WatcherSubscription::new(&root, tx);
+        sub.platform = Platform::Darwin;
+        let now = Instant::now();
+        let mut signals = Vec::new();
+        sub.update(now, &mut signals).unwrap();
+        signals.clear();
+        let policy = ProjectFilePolicy::new(&root);
+        let generation = sub.generation;
+        let many: Vec<ParcelEvent> =
+            (0..4_096).map(|i| ParcelEvent { path: format!("{root}/gone{i}.ts"), kind: ParcelKind::Delete }).collect();
+        sub.on_delivery(Delivery { generation, error: None, events: many }, &policy, now, &mut signals);
+        assert!(matches!(signals.as_slice(), [Signal::Events(e)] if e.len() == 4_096), "FSEvents reports its own gaps");
+        signals.clear();
+        std::fs::create_dir_all(format!("{root}/nest/inner")).unwrap();
+        std::fs::write(format!("{root}/nest/inner/c.ts"), "export const c = 3;\n").unwrap();
+        let created = ParcelEvent { path: format!("{root}/nest"), kind: ParcelKind::Create };
+        sub.on_delivery(Delivery { generation, error: None, events: vec![created.clone()] }, &policy, now, &mut signals);
+        assert!(matches!(signals.as_slice(), [Signal::Events(e)] if e == &vec![created]), "the recursive stream sees its files");
+        assert_eq!(sub.next_deadline(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_new_folder_is_walked_and_one_with_a_subfolder_resubscribes_after_5_minutes() {
         let root = temp_root("newfolder");
         let (tx, _rx) = channel();
         let mut sub = WatcherSubscription::new(&root, tx);
+        sub.platform = Platform::Linux; // FSEvents watches new folders on its own
         let t0 = Instant::now();
         let mut signals = Vec::new();
         sub.update(t0, &mut signals).unwrap();

@@ -280,6 +280,26 @@ fn fails_closed_on_lock_contention() {
 }
 
 #[test]
+fn admissions_on_threads_of_1_process_take_turns() {
+    let root = std::env::temp_dir().join(format!("gmaxd-ledger-{}", uuid::Uuid::new_v4()));
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                // Not dropped, so no thread removes the shared ledger early.
+                let mut f = std::mem::ManuallyDrop::new(Fixture::new());
+                f.root = root;
+                (0..20).map(|_| f.make(10).check().map(|_| ()).map_err(|e| e.message)).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for t in threads {
+        assert!(t.join().unwrap().iter().all(Result::is_ok));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn transfers_child_reservations_and_preserves_them_after_parent_exit() {
     let f = Fixture::new();
     let mut reservation = f.make(10).reserve(1536.0, "worker").unwrap();

@@ -820,8 +820,10 @@ mod tests {
         }
     }
 
+    /// fseventsd takes 0.4 to 5 s to deliver a change on a quiet Mac, and
+    /// longer under a full test run, so macOS waits 3 times as long.
     fn until(what: &str, limit_ms: u64, mut done: impl FnMut() -> bool) {
-        let end = Instant::now() + Duration::from_millis(limit_ms);
+        let end = Instant::now() + Duration::from_millis(if cfg!(target_os = "macos") { limit_ms * 3 } else { limit_ms });
         while !done() {
             assert!(Instant::now() < end, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));

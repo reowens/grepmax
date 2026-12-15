@@ -320,16 +320,19 @@ fn free_memory_bytes() -> Option<f64> {
     crate::sys::host::free_memory_bytes()
 }
 
-/// `os.freemem()`.
-#[cfg(unix)]
+/// `os.freemem()` on macOS: `vm_stat`'s free pages.
+#[cfg(target_os = "macos")]
 fn free_memory_bytes() -> Option<f64> {
-    if cfg!(target_os = "macos") {
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        let out = run_bounded_with("vm_stat", &[], 3000, 64 * 1024).ok()?;
-        let free = out.lines().find(|l| l.starts_with("Pages free:"))?;
-        let pages: f64 = free.trim_start_matches("Pages free:").trim().trim_end_matches('.').parse().ok()?;
-        return Some(pages * page as f64);
-    }
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let out = run_bounded_with("vm_stat", &[], 3000, 64 * 1024).ok()?;
+    let free = out.lines().find(|l| l.starts_with("Pages free:"))?;
+    let pages: f64 = free.trim_start_matches("Pages free:").trim().trim_end_matches('.').parse().ok()?;
+    Some(pages * page as f64)
+}
+
+/// `os.freemem()`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn free_memory_bytes() -> Option<f64> {
     let pages = unsafe { libc::sysconf(libc::_SC_AVPHYS_PAGES) };
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     (pages > 0 && page > 0).then_some(pages as f64 * page as f64)
@@ -734,8 +737,12 @@ impl Budget {
 
     /// `withLock`: the ledger folder checked, then `proper-lockfile` on its
     /// `admission` file, refusing at once when another session holds it.
+    /// Node's `lockSync` never meets its own process; here threads take
+    /// turns first, so 2 admissions in 1 daemon do not refuse each other.
     fn with_lock<T>(&self, f: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
         use crate::sys::fs::{DirBuilderExt, OpenOptionsExt};
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
         let root = &self.root;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| Self::fs_err(e, "mkdir", root))?;
         let stat = std::fs::symlink_metadata(root).map_err(|e| Self::fs_err(e, "lstat", root))?;

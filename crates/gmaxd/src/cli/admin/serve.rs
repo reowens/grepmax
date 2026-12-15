@@ -371,10 +371,15 @@ extern "C" fn on_signal(_: libc::c_int) {
 #[cfg(unix)]
 fn install_signals() {
     let mut fds = [0; 2];
-    // SAFETY: pipe2 fills `fds`; sigaction installs a handler that only
-    // writes to the pipe.
+    // SAFETY: pipe2 (pipe and fcntl on macOS, which has no pipe2) fills
+    // `fds`; sigaction installs a handler that only writes to the pipe.
     unsafe {
-        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+        #[cfg(target_os = "linux")]
+        let opened = libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) == 0;
+        #[cfg(not(target_os = "linux"))]
+        let opened = libc::pipe(fds.as_mut_ptr()) == 0
+            && fds.iter().all(|&fd| libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == 0);
+        if !opened {
             return;
         }
         SIGNAL_FD.store(fds[1], Ordering::SeqCst);

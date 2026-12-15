@@ -236,7 +236,8 @@ impl Host for Live {
     }
 
     fn aggregate(&self) -> Result<(), (String, bool)> {
-        if cfg!(target_os = "macos") {
+        // Tests never read or write the user's own ledger.
+        if cfg!(target_os = "macos") && !cfg!(test) {
             return crate::cli::admin::budget::Budget::daemon().check().map(|_| ()).map_err(|e| (e.message, e.critical));
         }
         Ok(())

@@ -8,3 +8,9 @@ rustflags = ["-C", "target-feature=-crt-static"]
 
 [target.aarch64-unknown-linux-musl]
 rustflags = ["-C", "target-feature=-crt-static"]
+
+# lmdb puts its environment functions in `__TEXT,text_env`. gmaxd's text is
+# over arm64's 128 MB branch range, and the linker adds no branch islands
+# between sections, so the link fails; merge the section into `__text`.
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-rename_section,__TEXT,text_env,__TEXT,__text"]

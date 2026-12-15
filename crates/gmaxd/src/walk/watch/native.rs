@@ -7,6 +7,11 @@
 //! otherwise 50 ms after the last change, the first change after a quiet
 //! spell at once). Parcel drops an inotify queue overflow without a word;
 //! so does this.
+//!
+//! On macOS it is Parcel's FSEvents backend (`macos/FSEventsBackend.cc`):
+//! 1 recursive stream on the root, the flags `notify` splits into separate
+//! events folded back per path, and a create, update or delete chosen from
+//! them as Parcel chooses, with `stat` settling mixed flags.
 
 use super::errors::WatchError;
 use super::ignore::{NativeIgnore, NativeMatcher};
@@ -219,7 +224,9 @@ impl NativeWatch {
         let dirs = crawl(root, &matcher, stop)?;
         let (tx, rx) = channel();
         let handler_tx = tx.clone();
-        let config = notify::Config::default().with_event_kinds(EventKindMask::CORE);
+        // Parcel's FSEvents stream latency is 1 ms; inotify ignores it.
+        let config =
+            notify::Config::default().with_event_kinds(EventKindMask::CORE).with_fsevent_latency(Duration::from_millis(1));
         let mut watcher = notify::RecommendedWatcher::new(
             move |event| {
                 let _ = handler_tx.send(Msg::Raw(event));
@@ -228,6 +235,16 @@ impl NativeWatch {
         )
         .map_err(|e| WatchError::message(notify_strerror(&e)))?;
         let mut watched = BTreeSet::new();
+        let dirs = if FSEVENTS {
+            // Every `watch` call rebuilds the FSEvents stream and loses what
+            // happened meanwhile, so the root gets 1 recursive watch.
+            stopped(stop)?;
+            watcher.watch(Path::new(root), RecursiveMode::Recursive).map_err(|e| WatchError::message(notify_strerror(&e)))?;
+            watched.extend(dirs);
+            Vec::new()
+        } else {
+            dirs
+        };
         for dir in dirs {
             stopped(stop)?;
             watcher
@@ -237,6 +254,9 @@ impl NativeWatch {
         }
         let watched = Arc::new(Mutex::new(watched));
         let mut stream = Stream {
+            real_root: if FSEVENTS { std::fs::canonicalize(root).map(|p| p.to_string_lossy().into_owned()).ok() } else { None },
+            tree: Default::default(),
+            dead: false,
             root: root.to_string(),
             matcher,
             watcher,
@@ -276,7 +296,39 @@ impl Drop for NativeWatch {
     }
 }
 
+/// macOS: FSEvents, 1 recursive stream per subscription.
+const FSEVENTS: bool = cfg!(target_os = "macos");
+
+/// The FSEvents flags Parcel reads, gathered from `notify`'s split events.
+#[derive(Default, Clone, Copy)]
+struct Flags {
+    created: bool,
+    removed: bool,
+    modified: bool,
+    renamed: bool,
+}
+
+impl Flags {
+    fn add(&mut self, kind: &EventKind) -> bool {
+        match kind {
+            EventKind::Create(_) => self.created = true,
+            EventKind::Remove(_) => self.removed = true,
+            EventKind::Modify(ModifyKind::Name(_)) => self.renamed = true,
+            EventKind::Modify(_) => self.modified = true,
+            _ => return false,
+        }
+        true
+    }
+}
+
 struct Stream {
+    /// macOS: the root's real path, which `F_GETPATH` answers in.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    real_root: Option<String>,
+    /// macOS: Parcel's `DirTree`, the paths seen so far and their mtimes.
+    tree: BTreeMap<String, u64>,
+    /// macOS: the root was deleted and the stream stopped.
+    dead: bool,
     root: String,
     matcher: NativeMatcher,
     watcher: notify::RecommendedWatcher,
@@ -306,8 +358,10 @@ impl Stream {
                     let mut touched = false;
                     let mut stop = false;
                     let mut next = Some(first);
+                    let mut fsevents: Vec<notify::Event> = Vec::new();
                     while let Some(raw) = next.take() {
                         match raw {
+                            Ok(event) if FSEVENTS => fsevents.push(event),
                             Ok(event) => touched |= self.handle(event),
                             Err(e) => {
                                 // A backend failure ends the stream, as
@@ -329,7 +383,8 @@ impl Stream {
                     if stop {
                         return;
                     }
-                    if touched && self.list.len() > 0 && self.debounce.trigger(Instant::now()) {
+                    touched |= self.handle_fsevents(fsevents);
+                    if touched && !self.list.is_empty() && self.debounce.trigger(Instant::now()) {
                         self.deliver();
                     }
                 }
@@ -343,6 +398,135 @@ impl Stream {
         }
         let (error, events) = self.list.take();
         let _ = self.out.send(Delivery { generation: self.generation, error: error.map(WatchError::message), events });
+    }
+
+    /// `FSEventsCallback` over 1 read of events: consecutive events on 1
+    /// path are 1 FSEvents record whose flags `notify` split apart.
+    fn handle_fsevents(&mut self, events: Vec<notify::Event>) -> bool {
+        let mut touched = false;
+        let mut current: Option<(String, Flags)> = None;
+        for event in events {
+            if self.dead {
+                return touched;
+            }
+            if event.need_rescan() {
+                touched = true;
+                self.list.error(
+                    match event.info() {
+                        Some("rescan: user dropped") => "Events were dropped by the FSEvents client. File system must be re-scanned.",
+                        Some("rescan: kernel dropped") => "Events were dropped by the kernel. File system must be re-scanned.",
+                        _ => "Too many events. File system must be re-scanned.",
+                    }
+                    .to_string(),
+                );
+                continue;
+            }
+            let Some(path) = event.paths.first().map(|p| p.to_string_lossy().into_owned()) else { continue };
+            if current.as_ref().is_some_and(|(p, _)| *p != path)
+                && let Some((p, flags)) = current.take()
+            {
+                touched |= self.fsevent(&p, flags);
+            }
+            let (_, flags) = current.get_or_insert_with(|| (path, Flags::default()));
+            flags.add(&event.kind);
+        }
+        if let Some((p, flags)) = current.filter(|_| !self.dead) {
+            touched |= self.fsevent(&p, flags);
+        }
+        touched
+    }
+
+    /// 1 FSEvents record as Parcel reads it.
+    fn fsevent(&mut self, path: &str, f: Flags) -> bool {
+        use crate::sys::fs::MetadataExt;
+        if !(f.created || f.removed || f.modified || f.renamed) || self.matcher.is_ignored(path) {
+            return false;
+        }
+        let mtime = |m: &std::fs::Metadata| m.mtime() as u64 * 1_000_000_000 + m.mtime_nsec() as u64;
+        if f.created && !(f.removed || f.modified || f.renamed) {
+            self.tree.insert(path.to_string(), 0);
+            self.fs_create(path);
+        } else if f.removed && !(f.created || f.modified || f.renamed) {
+            self.fs_remove(path);
+        } else if f.modified && !(f.created || f.removed || f.renamed) {
+            let Ok(meta) = std::fs::metadata(path) else { return false };
+            let m = mtime(&meta);
+            if self.tree.get(path).is_some_and(|&t| t == m && meta.mtime_nsec() != 0) {
+                return false;
+            }
+            self.tree.insert(path.to_string(), m);
+            self.list.update(path);
+        } else {
+            let meta = match std::fs::metadata(path) {
+                Ok(meta) if self.path_exists(path) => meta,
+                _ => {
+                    self.fs_remove(path);
+                    return true;
+                }
+            };
+            let m = mtime(&meta);
+            let entry = self.tree.get(path).copied();
+            if entry.is_some_and(|t| t == m && meta.mtime_nsec() != 0) {
+                return false;
+            }
+            self.tree.insert(path.to_string(), m);
+            if f.modified && entry.is_some() {
+                self.list.update(path);
+            } else {
+                self.fs_create(path);
+            }
+        }
+        true
+    }
+
+    fn fs_create(&mut self, path: &str) {
+        self.list.create(path);
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+            && let Ok(mut w) = self.watched.lock()
+        {
+            w.insert(path.to_string());
+        }
+    }
+
+    fn fs_remove(&mut self, path: &str) {
+        let below = format!("{path}/");
+        self.tree.retain(|p, _| p != path && !p.starts_with(&below));
+        if let Ok(mut w) = self.watched.lock() {
+            w.retain(|p| p != path && !p.starts_with(&below));
+        }
+        self.list.remove(path);
+        if path == self.root {
+            self.dead = true;
+        }
+    }
+
+    /// `pathExists`: `F_GETPATH` gives the path's real spelling, so a
+    /// rename that changed only case reads as gone.
+    #[cfg(target_os = "macos")]
+    fn path_exists(&self, path: &str) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let real = match (&self.real_root, path.strip_prefix(&self.root)) {
+            (Some(real), Some(rest)) => format!("{real}{rest}"),
+            _ => path.to_string(),
+        };
+        let Ok(c) = std::ffi::CString::new(std::ffi::OsStr::new(path).as_bytes()) else { return false };
+        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_SYMLINK) };
+        if fd == -1 {
+            return false;
+        }
+        let mut buf = vec![0u8; libc::PATH_MAX as usize];
+        let got = unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) };
+        unsafe { libc::close(fd) };
+        if got == -1 {
+            return false;
+        }
+        let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        buf[..len] == *real.as_bytes()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn path_exists(&self, _path: &str) -> bool {
+        true
     }
 
     /// `handleSubscription`: true when the event touched this watcher.
@@ -504,7 +688,8 @@ mod tests {
         std::fs::write(dir.join("new/a.ts"), "x").unwrap();
         std::fs::write(dir.join("node_modules/x/b.ts"), "x").unwrap();
         let mut seen = Vec::new();
-        let until = Instant::now() + Duration::from_secs(3);
+        // fseventsd takes 0.4 to 5 s to deliver on a quiet Mac.
+        let until = Instant::now() + Duration::from_secs(if FSEVENTS { 20 } else { 3 });
         while Instant::now() < until && !seen.iter().any(|e: &ParcelEvent| e.path.ends_with("new/a.ts")) {
             if let Ok(d) = rx.recv_timeout(Duration::from_millis(100)) {
                 assert_eq!(d.generation, 7);
