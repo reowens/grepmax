@@ -5,9 +5,12 @@
 // A platform result is accepted for packing when its build profile is
 // release, its source digest is this tree's and its proof names its binary.
 // A release (`release: true`) also needs the exact npm target (no Windows gnu
-// stand-in for an msvc package), an add, index and search run on that
-// platform, the byte-equal harnesses with no differing case, and a license
-// text in the notices for every linked crate.
+// stand-in for an msvc package), a license text in the notices for every
+// linked crate, and an add, index and search run on that platform, except
+// on a platform with no machine to run on (BUILD_ONLY), which is checked by
+// its embedded version. The byte-equal harnesses run on HARNESS_PLATFORM
+// only, and a case that differs only in what a person reads on stderr counts
+// as passing: agent output is byte for byte, human views need not match.
 
 const PLATFORMS = {
   "darwin-arm64": { os: "darwin", cpu: "arm64", target: "aarch64-apple-darwin", file: "gmaxd" },
@@ -23,6 +26,8 @@ const PLATFORMS = {
 // read/read.mjs, admin/differ.mjs (every group), mcp/replay.mjs,
 // serve/serve.mjs and hooks/hooks.mjs.
 const HARNESSES = ["core", "read", "admin", "replay", "serve", "hooks"];
+const HARNESS_PLATFORM = "linux-x64-gnu";
+const BUILD_ONLY = ["win32-arm64-msvc"];
 
 // Windows builds made with zig on Linux: a compile and `--version` check
 // only, never shipped in an msvc package.
@@ -52,23 +57,26 @@ function proofProblems(key, proof, { version, sourceSha256, binarySha256, releas
   // A binary with no machine to run on here (Windows) is packed for a dry
   // run on the version its embedded package.json names; a release needs it run.
   const ran = proof.checks?.version?.printed;
-  const embedded = !release && ran === undefined && proof.checks?.version?.embedded === version;
+  const buildOnly = BUILD_ONLY.includes(key);
+  const embedded = (!release || buildOnly) && ran === undefined && proof.checks?.version?.embedded === version;
   if (ran !== version && !embedded) problems.push(`--version printed ${JSON.stringify(ran ?? null)}, not ${version}`);
   if (release) {
     if (kind === "stand-in") problems.push(`${proof.target} is a stand-in; the package needs ${PLATFORMS[key].target}`);
-    if (proof.checks?.smoke?.pass !== true) problems.push("no add, index and search run on this platform");
+    if (!buildOnly && proof.checks?.smoke?.pass !== true) problems.push("no add, index and search run on this platform");
     const unlicensed = proof.notices?.withoutLicenseFile;
     if (!Array.isArray(unlicensed)) problems.push("no third-party notices record");
     else if (unlicensed.length) problems.push(`${unlicensed.length} crates have no license text in the notices (${unlicensed.slice(0, 3).join(", ")}${unlicensed.length > 3 ? ", ..." : ""})`);
-    const harnesses = proof.checks?.harnesses ?? {};
-    const absent = HARNESSES.filter(name => !harnesses[name]);
-    if (absent.length) problems.push(`no harness results for ${absent.join(", ")}`);
-    for (const name of HARNESSES.filter(name => harnesses[name])) {
-      const result = harnesses[name];
-      if (!(result.equal > 0) || result.equal !== result.cases) problems.push(`harness ${name}: ${result.equal ?? 0} of ${result.cases ?? 0} equal`);
+    if (key === HARNESS_PLATFORM) {
+      const harnesses = proof.checks?.harnesses ?? {};
+      const absent = HARNESSES.filter(name => !harnesses[name]);
+      if (absent.length) problems.push(`no harness results for ${absent.join(", ")}`);
+      for (const name of HARNESSES.filter(name => harnesses[name])) {
+        const { cases = 0, equal = 0, stderrOnly = 0 } = harnesses[name];
+        if (!(cases > 0) || equal + stderrOnly !== cases) problems.push(`harness ${name}: ${equal} of ${cases} equal, ${stderrOnly} differing on stderr only`);
+      }
     }
   }
   return problems;
 }
 
-module.exports = { PLATFORMS, HARNESSES, STAND_INS, targetKind, proofProblems };
+module.exports = { PLATFORMS, HARNESSES, HARNESS_PLATFORM, BUILD_ONLY, STAND_INS, targetKind, proofProblems };

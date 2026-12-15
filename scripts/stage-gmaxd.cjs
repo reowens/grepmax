@@ -13,7 +13,9 @@
 // The checks come from --checks, a JSON file the platform's run wrote:
 //   {"version": {"printed": "<gmax --version>"},
 //    "smoke": {"pass": true, "host": "...", "steps": [...]},
-//    "harnesses": {"<name>": {"cases": n, "equal": n}}}
+//    "harnesses": {"<name>": {"cases": n, "equal": n, "stderrOnly": n}}}
+// (harnesses on linux-x64-gnu only; stderrOnly counts cases whose stdout, exit
+// and files are equal and only stderr differs)
 // Paths in the outputs are relative; nothing names the build host's folders.
 //
 //   node scripts/stage-gmaxd.cjs --platform <key> --binary <file> --target <triple>
