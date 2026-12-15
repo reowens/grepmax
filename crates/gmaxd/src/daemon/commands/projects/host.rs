@@ -344,12 +344,29 @@ pub fn background_embedding(home: &Path) -> Value {
     }
 }
 
-/// `sampleHostResources()` off macOS: nothing is probed.
+/// `sampleHostResources()` with its default deps, as `logResourceSnapshot`
+/// takes it at a paused reason: probed on macOS, nothing probed elsewhere.
+/// The macOS sample runs commands for up to 3 s.
 pub fn host_snapshot(now_ms: i64) -> Value {
+    if cfg!(target_os = "macos") {
+        let sampler = crate::cli::admin::budget::Sampler {
+            sample_timeout_ms: 3000.0,
+            kernel_probe_timeout_ms: 500.0,
+            command_probe_timeout_ms: 500.0,
+            footprint_probe_timeout_ms: 1500.0,
+            retry_warning_pressure: false,
+            ..crate::cli::admin::budget::Sampler::live()
+        };
+        return sampler.sample(&[], &[]).to_json();
+    }
+    let platform = match std::env::consts::OS {
+        "windows" => "win32",
+        other => other,
+    };
     json!({
         "at": now_ms,
         "completedAt": now_ms,
-        "platform": "linux",
+        "platform": platform,
         "processes": [],
         "aggregateFootprintMb": null,
         "physicalFreeMb": null,

@@ -189,6 +189,7 @@ pub fn pause(server: &crate::Server, cmd: &Map<String, Value>) -> Value {
             crate::daemon::mlx::stop().await;
             crate::daemon::commands::llm::shutdown().await;
             let now = crate::maint::host::now_ms();
+            let sampled = tokio::task::spawn_blocking(move || host::host_snapshot(now)).await.ok();
             let snapshot = host::resource_snapshot(
                 host::Counters {
                     reason: "paused-transition".into(),
@@ -196,7 +197,7 @@ pub fn pause(server: &crate::Server, cmd: &Map<String, Value>) -> Value {
                     workers: 0,
                     pending_files: 0,
                     operations: ops::active_count(),
-                    host: Some(host::host_snapshot(now)),
+                    host: sampled,
                 },
                 now,
             );

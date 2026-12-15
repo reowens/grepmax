@@ -170,6 +170,17 @@ pub fn crawl(root: &str, matcher: &NativeMatcher, stop: Option<&AtomicBool>) -> 
     Ok(dirs)
 }
 
+/// `checkWatcher` (`macos/FSEventsBackend.cc`): FSEvents walks nothing, it
+/// only needs the root to be a folder, failing with `strerror` of `stat`'s
+/// error or of `ENOTDIR`.
+fn check_root(root: &str) -> Result<Vec<String>, WatchError> {
+    match std::fs::metadata(root) {
+        Err(e) => Err(WatchError::message(strerror(&e))),
+        Ok(m) if !m.is_dir() => Err(WatchError::message(strerror(&std::io::Error::from_raw_os_error(libc::ENOTDIR)))),
+        Ok(_) => Ok(vec![root.to_string()]),
+    }
+}
+
 /// The error a subscribe ends with when its watcher is stopped mid-way.
 pub const SUBSCRIBE_STOPPED: &str = "subscribe stopped";
 
@@ -221,7 +232,7 @@ impl NativeWatch {
         stop: Option<&AtomicBool>,
     ) -> Result<Self, WatchError> {
         let matcher = NativeMatcher::new(root, ignores);
-        let dirs = crawl(root, &matcher, stop)?;
+        let dirs = if FSEVENTS { check_root(root)? } else { crawl(root, &matcher, stop)? };
         let (tx, rx) = channel();
         let handler_tx = tx.clone();
         // Parcel's FSEvents stream latency is 1 ms; inotify ignores it.
@@ -237,7 +248,8 @@ impl NativeWatch {
         let mut watched = BTreeSet::new();
         let dirs = if FSEVENTS {
             // Every `watch` call rebuilds the FSEvents stream and loses what
-            // happened meanwhile, so the root gets 1 recursive watch.
+            // happened meanwhile, so the root gets 1 recursive watch; the
+            // folders it covers join `watched` as their creates arrive.
             stopped(stop)?;
             watcher.watch(Path::new(root), RecursiveMode::Recursive).map_err(|e| WatchError::message(notify_strerror(&e)))?;
             watched.extend(dirs);
@@ -655,6 +667,19 @@ mod tests {
     }
 
     #[test]
+    fn the_fsevents_root_check_fails_as_parcel_does() {
+        let dir = std::env::temp_dir().join(format!("gmaxd-native-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), "x").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        assert_eq!(check_root(&root).unwrap(), vec![root.clone()]);
+        assert_eq!(check_root(&format!("{root}/missing")).unwrap_err().message, "No such file or directory");
+        assert_eq!(check_root(&format!("{root}/file")).unwrap_err().message, "Not a directory");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_stopped_watcher_ends_its_subscribe() {
         let dir = std::env::temp_dir().join(format!("gmaxd-native-stop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -666,7 +691,7 @@ mod tests {
         assert_eq!(err.message, SUBSCRIBE_STOPPED);
         stop.store(false, Ordering::SeqCst);
         let (tx, _rx) = channel();
-        assert_eq!(NativeWatch::subscribe(&root, &[], 1, tx, Some(&stop)).unwrap().watched_count(), 3);
+        assert_eq!(NativeWatch::subscribe(&root, &[], 1, tx, Some(&stop)).unwrap().watched_count(), if FSEVENTS { 1 } else { 3 });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -682,7 +707,11 @@ mod tests {
         let watch = NativeWatch::subscribe(&root, &ignores, 7, tx, None).unwrap();
         let mut watched: Vec<String> = watch.watched.lock().unwrap().iter().cloned().collect();
         watched.sort();
-        assert_eq!(watched, vec![root.clone(), format!("{root}/src"), format!("{root}/src/deep")]);
+        if FSEVENTS {
+            assert_eq!(watched, vec![root.clone()], "FSEvents walks nothing at subscribe");
+        } else {
+            assert_eq!(watched, vec![root.clone(), format!("{root}/src"), format!("{root}/src/deep")]);
+        }
         std::fs::create_dir(dir.join("new")).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         std::fs::write(dir.join("new/a.ts"), "x").unwrap();
@@ -699,7 +728,12 @@ mod tests {
         assert!(seen.contains(&ParcelEvent { path: format!("{root}/new"), kind: ParcelKind::Create }), "{seen:?}");
         assert!(seen.iter().any(|e| e.path == format!("{root}/new/a.ts")), "the new folder got its watch: {seen:?}");
         assert!(!seen.iter().any(|e| e.path.contains("node_modules")), "ignored: {seen:?}");
-        assert_eq!(watch.watched_count(), 4);
+        if FSEVENTS {
+            let watched = watch.watched.lock().unwrap().clone();
+            assert!(watched.contains(&root) && watched.contains(&format!("{root}/new")), "{watched:?}");
+        } else {
+            assert_eq!(watch.watched_count(), 4);
+        }
         watch.unsubscribe();
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -414,7 +414,7 @@ mod tests {
         let mut signals = Vec::new();
         assert_eq!(sub.update(now, &mut signals).unwrap(), UpdateState::Done);
         assert_eq!(sub.subscribes, 1);
-        assert_eq!(sub.watched_count(), 2, "the root and src");
+        assert_eq!(sub.watched_count(), if cfg!(target_os = "macos") { 1 } else { 2 }, "the root and src; FSEvents walks nothing");
         sub.update(now, &mut signals).unwrap();
         assert_eq!(sub.subscribes, 1, "the same ignore set keeps the subscription");
         std::fs::write(format!("{root}/.gitignore"), "dist\n").unwrap();
@@ -469,7 +469,7 @@ mod tests {
         assert_eq!(sub.update(now, &mut signals).unwrap(), UpdateState::Waiting, "a second update queues");
         let at = sub.next_deadline().unwrap();
         assert_eq!(sub.poll_timers(at, &mut signals).unwrap(), Some(UpdateState::Done));
-        assert!(!sub.busy() && sub.watched_count() == 2);
+        assert!(!sub.busy() && sub.watched_count() == if cfg!(target_os = "macos") { 1 } else { 2 });
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -567,7 +567,7 @@ mod tests {
         sub.update(due, &mut signals).unwrap();
         assert_eq!(sub.subscribes, before + 1, "the due re-subscribe is forced though the ignore set is unchanged");
         assert_eq!(sub.coverage_gap(), None);
-        assert_eq!(sub.watched_count(), 5, "root, src, flat, nest and nest/inner");
+        assert_eq!(sub.watched_count(), if cfg!(target_os = "macos") { 1 } else { 5 }, "root, src, flat, nest and nest/inner");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

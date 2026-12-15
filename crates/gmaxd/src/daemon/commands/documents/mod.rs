@@ -133,9 +133,16 @@ impl handler::Deps for ServerDeps<'_> {
         if ready { "ready" } else { "embedding_unavailable" }.into()
     }
 
-    /// `encodeQuery(query, existingOnly)`: in `gpu` mode the sidecar alone,
-    /// else the ONNX model.
+    /// `encodeQuery(query, existingOnly)`: first the existing-only
+    /// admission, `checkExisting` between 2 containment checks, refused as
+    /// `host_pressure` (Node runs it in the pool's dispatch and again in the
+    /// worker; gmaxd has no pool, so once); then in `gpu` mode the sidecar
+    /// alone, else the ONNX model.
     fn encode(&self, query: &str) -> Result<Vec<f32>, Fail> {
+        let denied = crate::daemon::pressure::start_denied_reason;
+        if denied().is_some() || crate::cli::admin::budget::Budget::daemon().check_existing().is_err() || denied().is_some() {
+            return Err(contract::fail("host_pressure"));
+        }
         if crate::index::pool::embed_mode() == "cpu" {
             return self.server.encoder.embedder().dense(query).map_err(fail_of);
         }

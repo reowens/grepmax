@@ -132,7 +132,7 @@ impl Fixture {
                 s.errno.map_or(Ok(()), Err)
             }),
             quarantine: Box::new(move || host.borrow().stopped.then(|| "concurrent stop".to_string())),
-            latch: Box::new(move |reason| {
+            latch: Box::new(move |reason, _| {
                 latched.borrow_mut().push(reason.to_string());
                 if fails { Err(anyhow::anyhow!("unwritable")) } else { Ok(()) }
             }),

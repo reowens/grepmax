@@ -7,9 +7,10 @@
 //! through [`Sampler`] and [`Budget`]'s fields, so the macOS path runs on
 //! any host in tests. `registerClient` ([`Budget::register_client`]) is
 //! the MCP's `client` record; `checkExisting` ([`Budget::check_existing`])
-//! is ported with no caller yet. A held reservation is released when its
-//! [`Held`] guard drops. A critical latch carries no `diagnostics`
-//! (`pressure-diagnostics.ts`).
+//! admits a `documents.search` query embedding. A held reservation is released when its
+//! [`Held`] guard drops. A critical latch carries Node's sanitized
+//! `resourceStopDiagnostics` (`pressure-diagnostics.ts`), with no `probes`:
+//! gmaxd's critical-only sample keeps none.
 
 use crate::cli::out::node_fs_error;
 use crate::daemon::pressure::probe::{
@@ -99,7 +100,7 @@ impl Snapshot {
 }
 
 type Run = dyn Fn(&str, &[String], u64) -> Result<String, ()>;
-type Latch = dyn Fn(&str) -> anyhow::Result<()>;
+type Latch = dyn Fn(&str, Option<&Value>) -> anyhow::Result<()>;
 
 /// `ResourceSamplerDeps`, with `createRecoveryBudget`'s overrides as
 /// [`Sampler::live`]'s timeouts.
@@ -720,7 +721,7 @@ impl Budget {
             sampler,
             signal: Box::new(kill0),
             quarantine: Box::new(crate::daemon::pressure::start_denied_reason),
-            latch: Box::new(move |reason| crate::daemon::pressure::latch_safety_stop(&shared, reason)),
+            latch: Box::new(move |reason, diagnostics| crate::daemon::pressure::latch_safety_stop_with(&shared, reason, diagnostics)),
             allow_memory_warning: Box::new(|| false),
             budget_mb: std::env::var("GMAX_RESOURCE_BUDGET_MB").ok(),
             sample_max_age_ms: 5000.0,
@@ -868,11 +869,32 @@ impl Budget {
         Ok(kept)
     }
 
+    /// `charge`: a process group's reservation sits on its leader while
+    /// every process in the group grows into it, so a reserved group is
+    /// charged once, the larger of its members' reservations and their total
+    /// footprint. Buckets add up in the order Node's `Map` keeps.
     fn charge(snapshot: &Snapshot, records: &[Record]) -> f64 {
-        snapshot.processes.iter().fold(0.0, |sum, p| {
+        let groups: Vec<i64> = records.iter().filter_map(|r| r.group_pid).collect();
+        let mut buckets: Vec<((bool, i64), f64, f64)> = vec![];
+        for p in &snapshot.processes {
+            let key = if groups.contains(&p.group_pid) {
+                (true, p.group_pid)
+            } else if groups.contains(&p.pid) {
+                (true, p.pid)
+            } else {
+                (false, p.pid)
+            };
             let reserved: f64 = records.iter().filter(|r| r.pid == p.pid).map(|r| r.mb).sum();
-            sum + js_max(p.footprint_mb.unwrap_or(f64::NAN), reserved)
-        })
+            let footprint = p.footprint_mb.unwrap_or(f64::NAN);
+            match buckets.iter_mut().find(|b| b.0 == key) {
+                Some(b) => {
+                    b.1 += footprint;
+                    b.2 += reserved;
+                }
+                None => buckets.push((key, 0.0 + footprint, 0.0 + reserved)),
+            }
+        }
+        buckets.iter().fold(0.0, |sum, b| sum + js_max(b.1, b.2))
     }
 
     fn persist(&self, r: &Record) -> Result<(), Refusal> {
@@ -897,9 +919,44 @@ impl Budget {
         std::fs::File::open(&self.root).and_then(|d| d.sync_all()).map_err(|e| Self::fs_err(e, "fsync", &self.root))
     }
 
+    /// `sanitizeStopDiagnostics(resourceStopDiagnostics(snapshot, policy,
+    /// action, pid, kind, mb))`: the action is `reserve` with a reservation,
+    /// else `check`; keys Node leaves undefined are left out.
+    fn diagnostics(&self, snapshot: &Snapshot, policy: &str, reservation: Option<(&str, f64)>) -> Option<Value> {
+        const KINDS: [&str; 7] = ["worker", "embedding", "native-store", "llm", "prune-helper", "prune-runtime-setup", "other"];
+        if self.pid < 1 {
+            return None;
+        }
+        let number = |n: f64| (n.is_finite() && n >= 0.0).then_some(n);
+        let nullable = |n: Option<f64>| n.and_then(number);
+        let mut d = serde_json::Map::new();
+        d.insert("source".into(), json!("resource-admission"));
+        d.insert("action".into(), json!(if reservation.is_some() { "reserve" } else { "check" }));
+        d.insert("policy".into(), json!(policy));
+        d.insert("pid".into(), json!(self.pid));
+        if let Some((kind, mb)) = reservation {
+            if !kind.is_empty() {
+                d.insert("reservationKind".into(), json!(if KINDS.contains(&kind) { kind } else { "other" }));
+            }
+            if let Some(mb) = number(mb) {
+                d.insert("reservationMb".into(), json!(mb));
+            }
+        }
+        d.insert(
+            "snapshot".into(),
+            json!({
+                "at": number(snapshot.at), "completedAt": number(snapshot.completed_at),
+                "memoryPressure": snapshot.memory_pressure, "kernelPressure": snapshot.kernel_pressure,
+                "kernelBytes": nullable(snapshot.kernel_bytes), "aggregateFootprintMb": nullable(snapshot.aggregate_footprint_mb),
+                "physicalFreeMb": nullable(snapshot.physical_free_mb), "swapUsedMb": nullable(snapshot.swap_used_mb),
+            }),
+        );
+        Some(Value::Object(d))
+    }
+
     /// `checked`: the snapshot against the budget; a critical refusal is
-    /// latched as a safety stop; then the quarantine.
-    fn checked(&self, snapshot: &Snapshot, records: &[Record]) -> Result<(), Refusal> {
+    /// latched as a safety stop with its diagnostics; then the quarantine.
+    fn checked(&self, snapshot: &Snapshot, records: &[Record], reservation: Option<(&str, f64)>) -> Result<(), Refusal> {
         let budget = resolve_budget_mb(self.budget_mb.as_deref());
         let result = budget.and_then(|b| {
             assert_resource_snapshot(
@@ -919,7 +976,7 @@ impl Budget {
             Ok(())
         });
         if let Err(mut e) = result {
-            if e.critical && (self.latch)(&e.message).is_err() {
+            if e.critical && (self.latch)(&e.message, self.diagnostics(snapshot, "strict", reservation).as_ref()).is_err() {
                 e.message.push_str("; safety stop persistence failed");
             }
             return Err(e);
@@ -948,7 +1005,7 @@ impl Budget {
             Some(_) => return Err(refuse("adopted model process identity unavailable; heavy work paused")),
         };
         if (self.policy)() == "critical-only" {
-            return self.check_critical_only(required).map(Some);
+            return self.check_critical_only(required, None).map(Some);
         }
         self.with_lock(|| {
             let snapshot = self.sample(required.as_slice())?;
@@ -958,7 +1015,7 @@ impl Budget {
                 return Err(refuse("adopted model process missing; heavy work paused"));
             }
             let records = self.records(&snapshot)?;
-            self.checked(&snapshot, &records)?;
+            self.checked(&snapshot, &records, None)?;
             Ok(Some(snapshot))
         })
     }
@@ -966,7 +1023,7 @@ impl Budget {
     /// The critical-only branch of `check`: the quarantine, the adopted
     /// process alive, 1 critical-pressure reading (a critical one latched),
     /// then the quarantine again. No ledger.
-    fn check_critical_only(&self, required: Option<i64>) -> Result<Snapshot, Refusal> {
+    fn check_critical_only(&self, required: Option<i64>, reservation: Option<(&str, f64)>) -> Result<Snapshot, Refusal> {
         if let Some(denied) = (self.quarantine)() {
             return Err(refuse(format!("heavy work refused: {denied}")));
         }
@@ -976,7 +1033,7 @@ impl Budget {
         let snapshot = (self.critical_sample)();
         if snapshot.memory_pressure == "critical" || snapshot.kernel_pressure == "critical" {
             let mut e = Refusal { critical: true, ..refuse("critical host pressure; heavy work refused") };
-            if (self.latch)(&e.message).is_err() {
+            if (self.latch)(&e.message, self.diagnostics(&snapshot, "critical-only", reservation).as_ref()).is_err() {
                 e.message.push_str("; safety stop persistence failed");
             }
             return Err(e);
@@ -1020,7 +1077,6 @@ impl Budget {
     /// `checkExisting()`: read-only admission for inference already
     /// running, under the host policy. It never makes, locks or prunes the
     /// ledger and never latches. The quarantine is checked on every host.
-    #[allow(dead_code)]
     pub fn check_existing(&self) -> Result<Option<Snapshot>, Refusal> {
         let containment = || (self.quarantine)().map_or(Ok(()), |_| Err(refuse("host containment")));
         containment()?;
@@ -1062,7 +1118,7 @@ impl Budget {
             return Ok(Reservation::none());
         }
         if (self.policy)() == "critical-only" {
-            self.check_critical_only(None)?;
+            self.check_critical_only(None, Some((kind, mb)))?;
             return Ok(Reservation::none());
         }
         let record = self.with_lock(|| {
@@ -1083,7 +1139,7 @@ impl Budget {
                 group_pid: None,
             };
             records.push(next.clone());
-            self.checked(&snapshot, &records)?;
+            self.checked(&snapshot, &records, Some((kind, mb)))?;
             self.persist(&next)?;
             Ok(next)
         })?;

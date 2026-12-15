@@ -7,6 +7,7 @@ import * as path from "node:path";
 const SRC = path.resolve(import.meta.dirname, "../../../../../src");
 const { sampleHostResources } = await import(SRC + "/lib/utils/host-resource.ts");
 const { ResourceBudget } = await import(SRC + "/lib/utils/resource-budget.ts");
+const { sanitizeStopDiagnostics } = await import(SRC + "/lib/utils/pressure-diagnostics.ts");
 const zprint = "zone name size\ndata.kalloc.1024            1024          0K          0K          0           0        1000     0K      0   \n";
 const ps = [
   "  501   100     1   100 Mon Dec  7 10:00:00 2026     /usr/local/bin/gmax",
@@ -35,7 +36,7 @@ out.badPs = sampleHostResources([999], base({ ps: "garbage" }));
 // Budget: check and reserve on a scratch ledger.
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "gold-budget-"));
 const sampleFor = (o) => (extra = []) => sampleHostResources(extra, { ...base({}), ...o });
-const budget = (o = {}) => new ResourceBudget({ root, platform: "darwin", pid: 100, now: () => 5000, policy: () => "strict", requireClientRegistration: false, allowMemoryWarning: () => false, quarantine: () => null, latch: (r) => { out.latched = r; }, signal: () => { const e = new Error("x"); e.code = "ESRCH"; throw e; }, sampleMaxAgeMs: 10000, sample: sampleFor({}), ...o });
+const budget = (o = {}) => new ResourceBudget({ root, platform: "darwin", pid: 100, now: () => 5000, policy: () => "strict", requireClientRegistration: false, allowMemoryWarning: () => false, quarantine: () => null, latch: (r, d) => { out.latched = r; out.latchedDiagnostics = d ? sanitizeStopDiagnostics(d) : null; }, signal: () => { const e = new Error("x"); e.code = "ESRCH"; throw e; }, sampleMaxAgeMs: 10000, sample: sampleFor({}), ...o });
 const msg = (f) => { try { return f(); } catch (e) { return "ERR " + e.message; } };
 out.check = msg(() => budget().check());
 const res = budget().reserve(512, "prune-helper");
@@ -53,5 +54,11 @@ out.badRecord = msg(() => budget().check());
 fs.rmSync(path.join(root, "bad.json"));
 fs.writeFileSync(path.join(root, "x.json.tmp"), "");
 out.tmp = msg(() => budget().check());
+fs.rmSync(path.join(root, "x.json.tmp"));
+// A process group: the reservation on its leader and the child's footprint count once.
+const groupPs = ps + "  501   210   200   200 Mon Dec  7 10:00:06 2026     /usr/bin/python3\n";
+const groupFootprint = footprint + "python3 [210]: 64-bit Footprint: 900 MB\n";
+fs.writeFileSync(path.join(root, "group.json"), JSON.stringify({ version: 1, pid: 200, start: "Mon Dec 7 10:00:01 2026", nonce: "group", mb: 1024, kind: "embedding", groupPid: 200 }));
+out.group = msg(() => budget({ sample: sampleFor({ run: canned({ ps: groupPs, footprint: groupFootprint }) }) }).reserve(6000, "prune-helper"));
 fs.rmSync(root, { recursive: true, force: true });
 console.log(JSON.stringify(out, null, 1));

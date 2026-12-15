@@ -376,6 +376,12 @@ fn latched(root: &Path) -> bool {
 /// `latchSafetyStop(reason, root)`: an atomic, durable stop that never
 /// replaces one already there.
 pub fn latch_safety_stop(root: &Path, reason: &str) -> anyhow::Result<()> {
+    latch_safety_stop_with(root, reason, None)
+}
+
+/// `latchSafetyStop(reason, root, diagnostics)`, the diagnostics already
+/// sanitized.
+pub fn latch_safety_stop_with(root: &Path, reason: &str, diagnostics: Option<&Value>) -> anyhow::Result<()> {
     use std::io::Write;
     use crate::sys::fs::{DirBuilderExt, OpenOptionsExt};
     if latched(root) {
@@ -386,14 +392,17 @@ pub fn latch_safety_stop(root: &Path, reason: &str) -> anyhow::Result<()> {
     let file = root.join("safety-stop.json");
     let temporary = root.join(format!(".safety-stop-{}.tmp", uuid::Uuid::new_v4()));
     let cleaned = clean_reason(reason);
-    let record = json!({
+    let mut record = json!({
         "schemaVersion": 1,
         "at": crate::maint::host::now_ms(),
         "reason": if cleaned.is_empty() { "host safety stop".to_string() } else { cleaned },
     });
+    if let Some(d) = diagnostics {
+        record["diagnostics"] = d.clone();
+    }
     let result = (|| -> anyhow::Result<()> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-        f.write_all(format!("{record}\n").as_bytes())?;
+        f.write_all(format!("{}\n", crate::cli::out::json_stringify(&record)).as_bytes())?;
         f.sync_all()?;
         drop(f);
         match std::fs::hard_link(&temporary, &file) {

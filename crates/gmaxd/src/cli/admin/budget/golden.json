@@ -196,10 +196,27 @@
  "overBudget": "ERR aggregate resource budget exceeded (8169/6144 MiB); heavy work paused",
  "afterRelease": 0,
  "latched": "critical host pressure; heavy work refused",
+ "latchedDiagnostics": {
+  "source": "resource-admission",
+  "action": "check",
+  "policy": "strict",
+  "pid": 100,
+  "snapshot": {
+   "at": 5000,
+   "completedAt": 5000,
+   "memoryPressure": "critical",
+   "kernelPressure": "ok",
+   "kernelBytes": 1024000,
+   "aggregateFootprintMb": 1656.5,
+   "physicalFreeMb": 3,
+   "swapUsedMb": 1280
+  }
+ },
  "critical": "ERR critical host pressure; heavy work refused",
  "quarantined": "ERR heavy work refused: host safety stop: x",
  "stale": "ERR resource sample stale or clock changed; heavy work paused",
  "reaped": false,
  "badRecord": "ERR unverified resource reservation; heavy work paused",
- "tmp": "ERR interrupted resource reservation; heavy work paused"
+ "tmp": "ERR interrupted resource reservation; heavy work paused",
+ "group": "ERR aggregate resource budget exceeded (8680/6144 MiB); heavy work paused"
 }

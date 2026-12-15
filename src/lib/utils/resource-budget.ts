@@ -318,19 +318,33 @@ export class ResourceBudget {
     return records;
   }
 
+  /** A process group's reservation sits on its leader while every process in
+   * the group grows into it, so a reserved group is charged once: the larger
+   * of its members' reservations and their total footprint. */
   private charge(
     snapshot: HostResourceSnapshot,
     records: ReservationRecord[],
   ): number {
-    return snapshot.processes.reduce(
-      (sum, p) =>
-        sum +
-        Math.max(
-          p.footprintMb ?? Number.NaN,
-          records.filter((r) => r.pid === p.pid).reduce((n, r) => n + r.mb, 0),
-        ),
-      0,
+    const groups = new Set(
+      records.flatMap((r) => (r.groupPid ? [r.groupPid] : [])),
     );
+    const buckets = new Map<string, { footprint: number; reserved: number }>();
+    for (const p of snapshot.processes) {
+      const key = groups.has(p.groupPid)
+        ? `g${p.groupPid}`
+        : groups.has(p.pid)
+          ? `g${p.pid}`
+          : `p${p.pid}`;
+      const bucket = buckets.get(key) ?? { footprint: 0, reserved: 0 };
+      bucket.footprint += p.footprintMb ?? Number.NaN;
+      bucket.reserved += records
+        .filter((r) => r.pid === p.pid)
+        .reduce((n, r) => n + r.mb, 0);
+      buckets.set(key, bucket);
+    }
+    let sum = 0;
+    for (const b of buckets.values()) sum += Math.max(b.footprint, b.reserved);
+    return sum;
   }
 
   private persist(record: ReservationRecord): void {

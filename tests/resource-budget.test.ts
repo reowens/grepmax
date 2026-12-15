@@ -249,6 +249,34 @@ describe("one persistent budget for all clients/stores", () => {
     reservation.release();
     expect(records()).toHaveLength(0);
   });
+  it("charges a process group's reservation once against the group's total footprint", () => {
+    vi.stubEnv("GMAX_RESOURCE_BUDGET_MB", "2048");
+    const reservation = make().reserve(1024, "embedding");
+    s.processes.push(
+      {
+        pid: 30,
+        parentPid: 10,
+        groupPid: 30,
+        start: "launcher",
+        role: "helper",
+        footprintMb: 10,
+      },
+      {
+        pid: 31,
+        parentPid: 30,
+        groupPid: 30,
+        start: "python",
+        role: "helper",
+        footprintMb: 900,
+      },
+    );
+    reservation.attach(30, true);
+    // 612 + 100 + max(10 + 900, 1124): the child grows into its leader's charge.
+    expect(() => make().reserve(512, "worker")).not.toThrow();
+    s.processes[3].footprintMb = 1400;
+    // 613 + 100 + max(10 + 1400, 1124) > 2048 once the group outgrows it.
+    expect(() => make().reserve(1, "worker")).toThrow("budget exceeded");
+  });
   it("retains a dead launcher's charge while its process group remains alive", () => {
     const reservation = make().reserve(1024, "embedding");
     s.processes.push({

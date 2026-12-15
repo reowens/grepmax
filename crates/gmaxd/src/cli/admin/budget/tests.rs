@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::cli::out::json_stringify;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -52,7 +52,8 @@ fn sampler(extra: &[(&str, &str)], free: Option<f64>) -> Sampler {
     }
 }
 
-fn budget(root: &std::path::Path, sampler: Sampler, latched: Rc<Cell<bool>>) -> Budget {
+/// `latched` keeps the diagnostics of the last latch, `Null` for none.
+fn budget(root: &std::path::Path, sampler: Sampler, latched: Rc<RefCell<Option<Value>>>) -> Budget {
     Budget {
         root: root.to_path_buf(),
         platform: "darwin".into(),
@@ -61,8 +62,8 @@ fn budget(root: &std::path::Path, sampler: Sampler, latched: Rc<Cell<bool>>) -> 
         sampler,
         signal: Box::new(|_| Err(libc::ESRCH)),
         quarantine: Box::new(|| None),
-        latch: Box::new(move |_| {
-            latched.set(true);
+        latch: Box::new(move |_, diagnostics| {
+            *latched.borrow_mut() = Some(diagnostics.cloned().unwrap_or(Value::Null));
             Ok(())
         }),
         allow_memory_warning: Box::new(|| false),
@@ -94,7 +95,7 @@ fn sampler_and_budget_answer_as_node() {
     out.insert("badPs".into(), sampler(&[("ps", "garbage")], Some(3.0 * 1_048_576.0)).sample(&[999], &[]).to_json());
 
     let root = std::env::temp_dir().join(format!("gmaxd-budget-{}", uuid::Uuid::new_v4()));
-    let latched = Rc::new(Cell::new(false));
+    let latched = Rc::new(RefCell::new(None));
     let plain = || budget(&root, base(), latched.clone());
     out.insert("check".into(), answer(plain().check()));
     let mut held = plain().reserve(512.0, "prune-helper").unwrap();
@@ -114,8 +115,9 @@ fn sampler_and_budget_answer_as_node() {
     let left = std::fs::read_dir(&root).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".json")).count();
     out.insert("afterRelease".into(), json!(left));
     let critical = budget(&root, sampler(&[("kern.memorystatus_vm_pressure_level", "4")], Some(3.0 * 1_048_576.0)), latched.clone()).check();
-    if latched.get() {
+    if let Some(diagnostics) = latched.borrow().clone() {
         out.insert("latched".into(), json!("critical host pressure; heavy work refused"));
+        out.insert("latchedDiagnostics".into(), diagnostics);
     }
     out.insert("critical".into(), answer(critical));
     let quarantined = Budget { quarantine: Box::new(|| Some("host safety stop: x".into())), ..plain() };
@@ -129,6 +131,16 @@ fn sampler_and_budget_answer_as_node() {
     std::fs::remove_file(root.join("bad.json")).unwrap();
     std::fs::write(root.join("x.json.tmp"), "").unwrap();
     out.insert("tmp".into(), answer(plain().check()));
+    std::fs::remove_file(root.join("x.json.tmp")).unwrap();
+    let group_ps = format!("{PS}  501   210   200   200 Mon Dec  7 10:00:06 2026     /usr/bin/python3\n");
+    let group_footprint = format!("{FOOTPRINT}python3 [210]: 64-bit Footprint: 900 MB\n");
+    std::fs::write(
+        root.join("group.json"),
+        r#"{"version":1,"pid":200,"start":"Mon Dec 7 10:00:01 2026","nonce":"group","mb":1024,"kind":"embedding","groupPid":200}"#,
+    )
+    .unwrap();
+    let grouped = budget(&root, sampler(&[("ps", &group_ps), ("footprint", &group_footprint)], Some(3.0 * 1_048_576.0)), latched.clone());
+    out.insert("group".into(), answer(grouped.reserve(6000.0, "prune-helper").map(|_| None)));
     let _ = std::fs::remove_dir_all(&root);
 
     let ours = Value::Object(out);
@@ -141,7 +153,7 @@ fn sampler_and_budget_answer_as_node() {
 #[test]
 fn off_macos_the_budget_admits_nothing_and_reserves_nothing() {
     let root = std::env::temp_dir().join(format!("gmaxd-budget-{}", uuid::Uuid::new_v4()));
-    let b = Budget { platform: "linux".into(), ..budget(&root, sampler(&[], None), Rc::new(Cell::new(false))) };
+    let b = Budget { platform: "linux".into(), ..budget(&root, sampler(&[], None), Rc::new(RefCell::new(None))) };
     assert_eq!(b.check(), Ok(None));
     assert!(b.reserve(512.0, "x").is_ok());
     assert!(!root.exists());

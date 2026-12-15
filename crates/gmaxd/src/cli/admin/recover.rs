@@ -7,8 +7,12 @@
 //! recovery admission as its deletion admission. Node prepares a pinned
 //! Python runtime first (`prepareCleanupRuntime`); there is none to prepare
 //! here, so its setup reservation is taken and released at once, and the
-//! prune's reservation stays with this process instead of a helper's. Ctrl-C
-//! ends the process; a receipt left running reads as uncertain.
+//! prune's reservation stays with this process instead of a helper's. A
+//! failed prune reports what Node reports for its failed helper
+//! ([`helper_failure`]). The first SIGINT or SIGTERM aborts as Node's
+//! `AbortController` does: setup and launch refuse, a running prune stops
+//! at its deletion boundary, and the receipt reads uncertain; a second one
+//! ends the process.
 
 use super::compact::lstat_quiet;
 use super::opt;
@@ -21,11 +25,21 @@ use crate::maint::{cleanup, host};
 use crate::walk::node_path;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const PRUNE_METADATA_HEADROOM_BYTES: u64 = 1024 * 1024;
 
 pub fn run(inv: &Invocation) -> i32 {
-    match recover(inv) {
+    // `process.once("SIGINT" | "SIGTERM", abort)`: the signal that fired
+    // gets its default action back, so a second one ends the process.
+    let abort = Arc::new(AtomicBool::new(false));
+    let aborted = abort.clone();
+    crate::sys::process::on_stop(move |fired| {
+        aborted.store(true, Ordering::SeqCst);
+        unsafe { libc::signal(fired, libc::SIG_DFL) };
+    });
+    match recover(inv, &abort) {
         Ok(report) => {
             let text = if flag(inv, "json") { json_stringify(&report) } else { super::jsobj::js_pretty(&report) };
             log(&text);
@@ -124,7 +138,7 @@ fn read_prune_state(store: &str) -> Result<Option<Value>, String> {
 }
 
 /// `recoverStore`.
-fn recover(inv: &Invocation) -> Result<Value, String> {
+fn recover(inv: &Invocation, abort: &AtomicBool) -> Result<Value, String> {
     let cutoff = match opt(inv, "cutoff").filter(|c| !c.is_empty()) {
         Some(c) => Some(parse_cutoff(c)?),
         None => None,
@@ -172,6 +186,9 @@ fn recover(inv: &Invocation) -> Result<Value, String> {
     let ack = opt(inv, "acknowledgeUncertain");
     // No runtime to prepare: the setup charge is admitted and released.
     budget.reserve(HELPER_RESOURCE_RESERVE_MB, "prune-runtime-setup").map_err(|e| e.message)?.release()?;
+    if abort.load(Ordering::SeqCst) {
+        return Err("Cleanup setup cancelled".into());
+    }
     assert_recovery_admission(&store, &budget)?;
     let mut options = crate::lease::Options::new(&store).timeout_ms(1000);
     options.role = Some("explicit-prune-recovery".into());
@@ -194,7 +211,7 @@ fn recover(inv: &Invocation) -> Result<Value, String> {
             ));
         }
         assert_recovery_admission(&store, &budget)?;
-        let result = prune_versions(&table, version, cutoff, &lease, ack)?;
+        let result = prune_versions(&table, version, cutoff, &lease, ack, abort)?;
         let n = |k: &str| result[k].as_i64().unwrap_or(0);
         Ok(json!({
             "outcome": "verified", "table": table, "state": read_prune_state(&store)?, "result": result,
@@ -246,13 +263,23 @@ fn admit_prune(store: &str, budget: &Budget) -> Result<(Value, super::budget::Re
 /// acknowledgeUncertain})` with no version cap: the attempt receipt, the
 /// prune under a fresh recovery admission, the result checks, then the
 /// completed or uncertain receipt.
-fn prune_versions(table: &str, version: u64, cutoff: i64, lease: &crate::lease::StoreLease, ack: Option<&str>) -> Result<Value, String> {
+fn prune_versions(
+    table: &str,
+    version: u64,
+    cutoff: i64,
+    lease: &crate::lease::StoreLease,
+    ack: Option<&str>,
+    abort: &AtomicBool,
+) -> Result<Value, String> {
     if !(1..=9_007_199_254_740_991).contains(&version) || cutoff > host::now_ms() {
         return Err("Invalid prune version or future cutoff".into());
     }
     let table = std::fs::canonicalize(table).map_err(|e| node_fs_error(&e, "realpath", table, None))?;
     if table.extension().is_none_or(|e| e != "lance") || !table.is_dir() {
         return Err("Pruning requires a local Lance table".into());
+    }
+    if abort.load(Ordering::SeqCst) {
+        return Err("Cleanup cancelled before launch".into());
     }
     let store = node_path::dirname(&table.to_string_lossy());
     let store_dir = Path::new(&store);
@@ -285,15 +312,19 @@ fn prune_versions(table: &str, version: u64, cutoff: i64, lease: &crate::lease::
     }
     let outcome = (|| {
         cleanup::write_prune_state(&attempt).map_err(|e| (true, e.to_string()))?;
+        let approved = std::cell::Cell::new(false);
         let admit = || {
             assert_recovery_admission(&store, &budget)
-                .map(|_| ())
+                .map(|_| approved.set(true))
                 .map_err(|_| anyhow::anyhow!("Prune deletion admission refused; cleanup completion is uncertain"))
         };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| (true, e.to_string()))?;
-        let r = rt
-            .block_on(cleanup::prune(store_dir, &table, version, cutoff, None, &owner, None, &admit))
-            .map_err(|e| (true, e.to_string()))?;
+        let r = rt.block_on(cleanup::prune(store_dir, &table, version, cutoff, None, &owner, Some(abort), &admit));
+        // Node's `stop` decides the outcome whatever the helper does next.
+        if abort.load(Ordering::SeqCst) {
+            return Err((true, "Cleanup cancelled; cleanup completion is uncertain".into()));
+        }
+        let r = r.map_err(|e| (true, helper_failure(&e.to_string(), approved.get())))?;
         let counts = ["fragments", "bytesRemoved", "versionsRemoved", "fileBytesBefore", "fileBytesAfter",
             "allocatedBytesBefore", "allocatedBytesAfter", "freeBytesBefore", "freeBytesAfter"];
         if r["engine"] != "15.0.0" || r["version"] != version || r["rewritten"] != false || !counts.iter().all(|k| r[*k].as_u64().is_some()) {
@@ -324,9 +355,61 @@ fn prune_versions(table: &str, version: u64, cutoff: i64, lease: &crate::lease::
     }
 }
 
+/// `runCleanupProcess`'s rejection for a helper that failed: a reason it
+/// stopped the helper for keeps its text (each ends "completion is
+/// uncertain"); a failure before the deletion admission was `approved` is
+/// "not admitted"; any other is the helper exiting 1 (Python's uncaught
+/// `ValueError`) with 1 whitelisted category read from its text, never the
+/// text itself, which can carry paths.
+fn helper_failure(message: &str, approved: bool) -> String {
+    if message.ends_with("completion is uncertain") {
+        return message.to_string();
+    }
+    if !approved {
+        return "Prune deletion was not admitted; completion is uncertain".into();
+    }
+    let any = |pattern: &str| regex::Regex::new(&format!("(?i){pattern}")).is_ok_and(|r| r.is_match(message));
+    let detail = if any(r"lockfile.*(?:needs|updated|out.of.date)|locked.*(?:changed|update)") {
+        "locked project/runtime mismatch"
+    } else if any(r"no space left|ENOSPC") {
+        "disk full"
+    } else if any(r"no (?:python|interpreter)|python.*(?:not found|unavailable)") {
+        "compatible Python unavailable"
+    } else if any(r"failed to (?:download|fetch)|connection refused|network|cache missing") {
+        "download, network or cache unavailable"
+    } else if any(r"exclusive (?:lease|ownership)|shared store owners") {
+        "exclusive ownership verification failed"
+    } else if any(r"protected state|table changed|state.*changed") {
+        "current/protected state verification failed"
+    } else {
+        "unclassified child failure"
+    };
+    format!("Cleanup process exited (1): {detail}; cleanup completion is uncertain")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_cutoff;
+    use super::{helper_failure, parse_cutoff};
+
+    #[test]
+    fn a_failed_prune_reads_as_nodes_failed_helper() {
+        let cancelled = "Cleanup cancelled; cleanup completion is uncertain";
+        assert_eq!(helper_failure(cancelled, false), cancelled);
+        assert_eq!(helper_failure("Table changed before cleanup", false), "Prune deletion was not admitted; completion is uncertain");
+        assert_eq!(
+            helper_failure("Table or exclusive ownership changed at deletion boundary", true),
+            "Cleanup process exited (1): exclusive ownership verification failed; cleanup completion is uncertain"
+        );
+        assert_eq!(
+            helper_failure("Protected state changed; no retry", true),
+            "Cleanup process exited (1): current/protected state verification failed; cleanup completion is uncertain"
+        );
+        assert_eq!(
+            helper_failure("IO error: No space left on device (os error 28) at /x/y.lance", true),
+            "Cleanup process exited (1): disk full; cleanup completion is uncertain"
+        );
+        assert_eq!(helper_failure("lance: /x/y missing", true), "Cleanup process exited (1): unclassified child failure; cleanup completion is uncertain");
+    }
 
     #[test]
     fn cutoffs_parse_as_javascript_dates_do() {
