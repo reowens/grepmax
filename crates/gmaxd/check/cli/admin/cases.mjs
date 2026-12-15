@@ -933,6 +933,9 @@ function firstRunCases(ctx) {
     { name: "index unregistered downloads models only", argv: ["index"], cwd: "repo", setup: repo, env: noAutostart, downloads: none },
     { name: "skeleton downloads models", argv: ["skeleton", "src/a.ts"], cwd: "repo", setup: repo, downloads: none },
     { name: "skeleton model missing upstream", argv: ["skeleton", "src/a.ts"], cwd: "repo", setup: repo, downloads: noDenseConfig, uncaught: true },
+    { name: "search downloads models, no daemon", argv: ["search", "add", "--agent"], cwd: "repo", setup: registeredRepo, env: noAutostart, downloads: none },
+    { name: "search first run with models, no daemon", argv: ["search", "add", "--agent"], cwd: "repo", setup: both(registeredRepo, models(), grammars()), env: noAutostart, downloads: none },
+    { name: "search model missing upstream", argv: ["search", "add", "--agent"], cwd: "repo", setup: registeredRepo, env: noAutostart, downloads: noDenseConfig, uncaught: true },
   ];
 }
 

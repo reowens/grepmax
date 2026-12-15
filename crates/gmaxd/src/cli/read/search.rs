@@ -5,9 +5,9 @@
 //! rows (first-run indexing, `index_local::local_sync`). Node's CLI runs
 //! with the original arguments, decided before anything is printed, for a
 //! `--name` pattern fancy-regex cannot say as JavaScript reads it
-//! (`cli::js_regex`), and, with no daemon: a model tier, mode or setup
-//! `embed_local` cannot embed for, a sync on the gemma2 profile, and a
-//! fractional `-m` whose candidates pass 500. On a terminal the human view is the plain one, as `--plain`
+//! (`cli::js_regex`), and, with no daemon: a model tier `embed_local`
+//! cannot embed for and a sync on the gemma2 profile. Missing models are
+//! downloaded first, as Node's `ensureSetup` does. On a terminal the human view is the plain one, as `--plain`
 //! prints it. A skeleton neither the daemon nor the store holds is drawn
 //! here (`search_render::output_skeletons`). With autostart on, the
 //! in-process path starts the watcher as Node's does
@@ -451,8 +451,8 @@ const NAN_LIMIT_ERROR: &str = "Failed to execute query stream: GenericFailure, I
 /// indexing), `launchWatcher`, then `Searcher.search`, with the graph
 /// `renderSearchOutput` builds from the store. The response has the
 /// daemon's shape. Node runs it, decided before anything prints, where
-/// `embed_local` cannot embed as its worker would, a sync on the gemma2
-/// profile, and a limit `Searcher.search` would not carry other than NaN.
+/// `embed_local` could not embed as its worker would and for a sync on the
+/// gemma2 profile; missing models are downloaded after the preamble.
 /// `--skeleton` gets the store's skeletons (`getStoredSkeleton`). Before
 /// searching it calls `launchWatcher(projectRoot)`, which may start a
 /// daemon, unless the daemon is bypassed or a test runner is set.
@@ -460,7 +460,11 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     use crate::cli::embed_local;
     use crate::cli::project::with_local_store;
     let config = crate::generation::config::read_global_config(&global_root());
-    let Ok(seeds) = crate::seed::build_seed_context(l.cmd.get("seeds")) else { return Step::HandOff };
+    // The CLI's seeds are lists of strings, which `buildSeedContext` reads whole.
+    let seeds = match crate::seed::build_seed_context(l.cmd.get("seeds")) {
+        Ok(seeds) => seeds,
+        Err(e) => return Step::Failed(Failure::Error(e)),
+    };
     let agent = flag(l.inv, "agent");
     let launches = !daemon_bypassed()
         && std::env::var_os("VITEST").is_none()
@@ -469,7 +473,7 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     if let Some(missing) = crate::cli::admin::index_local::onnx_runtime_missing() {
         return Step::Failed(Failure::Error(missing));
     }
-    if !embed_local::can_embed(&config) {
+    if !embed_local::could_embed(&config) {
         return Step::HandOff;
     }
     let has_table = embed_local::table_exists(&lancedb_dir);
@@ -493,18 +497,16 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     if needs_sync && crate::cli::ipc::gemma2_profile() {
         return Step::HandOff;
     }
-    // `parseInt(options.m, 10)`: `None` is NaN, which the search refuses.
-    let top_k = match l.cmd.get("limit").and_then(Value::as_f64) {
-        None => None,
-        Some(n) => match crate::search::carried_limit(n) {
-            Some(k) => Some(k),
-            None if !(needs_sync && l.dry_run) => return Step::HandOff,
-            None => None,
-        },
-    };
+    // `parseInt(options.m, 10)`, a whole number `Searcher.search` carries;
+    // `None` is NaN, which the search refuses.
+    let top_k = l.cmd.get("limit").and_then(Value::as_f64);
 
     if let Err(f) = pre.emit() {
         return Step::Failed(f);
+    }
+    // `ensureSetup()`: the in-process path downloads missing models first.
+    if let Err(message) = crate::cli::admin::download::ensure_setup() {
+        return Step::Failed(Failure::Error(message));
     }
     let locked = crate::cli::commands::status::is_locked();
     if !agent && locked {
