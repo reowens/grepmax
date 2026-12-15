@@ -226,3 +226,18 @@ fn gemma2_query_routes_documentation_without_tests_to_question_answering() {
         assert_eq!(gemma2_query(text), format!("{prefix}{text}"), "{text}");
     }
 }
+
+/// `gemma2Document` answers, from Node's function: the title is the
+/// project's folder name and the file's path inside it.
+#[test]
+fn gemma2_document_titles_a_chunk_with_its_project_path() {
+    let doc = |root: &str, file: &str| gemma2_document("fn a() {}", root, file).map_err(|e| e.to_string());
+    assert_eq!(doc("/w/repo", "/w/repo/src/a.ts").unwrap(), "title: repo/src/a.ts | text: fn a() {}");
+    assert_eq!(doc("/w/repo/", "src/deep/b.py").unwrap(), "title: repo/src/deep/b.py | text: fn a() {}");
+    assert_eq!(doc("/w/repo", "/w/repo/./x/../README.md").unwrap(), "title: repo/README.md | text: fn a() {}");
+    let outside = "Gemma document must belong to its project";
+    assert_eq!(doc("/w/repo", "/w/other/a.ts").unwrap_err(), outside);
+    assert_eq!(doc("/w/repo", "/w/repo").unwrap_err(), outside);
+    assert_eq!(doc("/w/repo", "/w").unwrap_err(), outside);
+    assert_eq!(doc("/w/repo", "/w/repo-two/a.ts").unwrap_err(), outside);
+}

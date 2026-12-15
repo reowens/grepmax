@@ -1,7 +1,7 @@
 //! `src/commands/index.ts`: a registered project reindexed through the
 //! daemon's `index`, or in-process when no daemon may be started or none
 //! came up (any watcher covering it stopped first and started again after).
-//! A run with no daemon on the gemma2 tier or a custom embedding model is
+//! A run with no daemon on an embedding generation that does not resolve is
 //! refused before anything is written (`no_daemon::refusal`); missing models
 //! and grammars are downloaded first (`download.rs`).
 

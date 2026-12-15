@@ -7,9 +7,11 @@ use crate::cli::home::global_root;
 use crate::cli::ipc;
 use crate::cli::store_access::daemon_bypassed;
 
-/// Whether this process indexes as Node's direct mode would: not the gemma2
-/// profile (its own embedding service), and the global config's tier is one
-/// gmaxd's embedder loads (`small` or `standard`). Otherwise [`refusal`].
+/// Whether this process indexes as Node's direct mode would: the global
+/// config's embedding generation resolves (`embed_local::could_sync`). On
+/// the gemma2 tier, or the gemma2 profile, the pool's worker refuses at
+/// start off the profile and each file fails, as in Node. Otherwise
+/// [`refusal`].
 pub fn indexes_in_process() -> bool {
     crate::cli::embed_local::could_sync(&crate::generation::config::read_global_config(&global_root()))
 }

@@ -5,9 +5,14 @@
 //! pool's worker and is loaded once per process.
 //!
 //! Callers decide before printing anything: [`could_embed_tier`] is false
-//! for a custom embedding model or no ONNX Runtime, and [`could_sync`] for
-//! indexing on the gemma2 tier; each is refused with the reason
-//! [`cannot_embed`] or [`cannot_sync`] gives. An embed mode other than
+//! for an embedding generation that does not resolve, and [`could_sync`]
+//! also for no ONNX Runtime; each is refused with the reason
+//! [`cannot_embed`] or [`cannot_sync`] gives. A worker that throws at start
+//! (the gemma2 tier off its profile) fails each task it is given, with the
+//! pool's respawn lines ([`crashed_task`]). A custom
+//! embedding model (a stock tier with another `mlxModel`) embeds on the MLX
+//! sidecar alone, with no ONNX fallback, as Node's worker does; a missing
+//! ONNX Runtime fails the query in the worker ([`worker_start_error`]). An embed mode other than
 //! `cpu` asks the MLX sidecar for the dense vector first, as the worker does
 //! ([`dense_backend`], `crate::embed::mlx`), on the shared pool's worker
 //! state ([`WORKER`]) or, for a pool of its own, a fresh one. [`spawn_denied`] is the
@@ -66,19 +71,44 @@ pub fn configured_tier(config: &Map<String, Value>) -> Option<&'static crate::ge
     (stock.fingerprint == g.fingerprint).then_some(tier)
 }
 
+/// The model tier of the generation `config` resolves to, a custom one
+/// included (a stock `small` or `standard` tier with another `mlxModel`,
+/// which the pool's worker runs on the sidecar alone with no ONNX
+/// fallback); `None` when it does not resolve ([`generation_error`]).
+pub fn generation_tier(config: &Map<String, Value>) -> Option<&'static crate::generation::ModelTier> {
+    let g = crate::generation::resolve_generation(config).ok()?;
+    crate::generation::model_tier(&g.identity.tier)
+}
+
+/// Whether `config` resolves to a custom embedding generation: one whose
+/// MLX model is not its tier's own (`isOnnxFallbackCompatible` false off
+/// the gemma2 tier).
+pub fn custom_generation(config: &Map<String, Value>) -> bool {
+    generation_tier(config).is_some() && configured_tier(config).is_none()
+}
+
+/// What `resolveEmbeddingGeneration(readGlobalConfig())` throws for
+/// `config`, which `getWorkerPool()` throws before any worker starts.
+pub fn generation_error(config: &Map<String, Value>) -> Option<String> {
+    crate::generation::resolve_generation(config).err().map(|e| format!("{e:#}"))
+}
+
 /// The generation an in-process sync embeds for `config`: the configured
-/// tier's own when it is one [`shared_embedder`] loads on ONNX (`small` or
-/// `standard`), else `None`.
+/// one on any tier, a custom MLX model included, else `None`. On the gemma2
+/// tier the pool's worker refuses at start off its profile
+/// ([`worker_refusal`], [`crashed_task`]) and embeds through the sidecar on
+/// it (`index::worker::embed_rows_gemma2`).
 pub fn sync_generation(config: &Map<String, Value>) -> Option<crate::generation::Generation> {
-    configured_tier(config).filter(|t| t.id != "gemma2")?;
+    generation_tier(config)?;
     crate::generation::resolve_generation(config).ok()
 }
 
 /// Whether this process indexes in-process as Node's direct mode would for
-/// `config` once setup has run: not the gemma2 profile, a tier the embedder
-/// loads ([`sync_generation`]) and ONNX Runtime in place.
+/// `config` once setup has run: a generation that resolves
+/// ([`sync_generation`]) and ONNX Runtime in place. A worker that throws at
+/// start ([`worker_start_error`]) fails each file in the sync.
 pub fn could_sync(config: &Map<String, Value>) -> bool {
-    !crate::cli::ipc::gemma2_profile() && sync_generation(config).is_some() && Path::new(&onnx_runtime_library()).is_file()
+    sync_generation(config).is_some() && Path::new(&onnx_runtime_library()).is_file()
 }
 
 /// [`could_sync`] with first-run setup done.
@@ -95,35 +125,69 @@ pub fn table_dim(config: &Map<String, Value>) -> i32 {
 }
 
 /// Whether this process embeds a query as the pool's worker would for
-/// `config`, for every model tier that worker runs: `small` and
-/// `standard` on ONNX (MLX first for a mode other than `cpu`), and `gemma2`,
-/// whose worker refuses at start off its profile ([`worker_refusal`]) and on
-/// it asks the MLX sidecar with `gemma2Query`'s prefix, never falling back
-/// to ONNX (`Encoder::encode_query_mlx`). Missing models fail in the
-/// encoder, as in Node's worker.
+/// `config`: every generation that resolves. `small` and `standard` run
+/// on ONNX (MLX first for a mode other than `cpu`); a custom MLX model and
+/// `gemma2` on the sidecar alone, never falling back to ONNX
+/// (`Encoder::encode_query_mlx`), and gemma2's worker refuses at start off
+/// its profile ([`worker_refusal`]). Missing models, and a missing ONNX
+/// Runtime ([`ort_load_error`]), fail in the worker as the query's
+/// embedding, as in Node's.
 pub fn could_embed_tier(config: &Map<String, Value>) -> bool {
-    configured_tier(config).is_some() && Path::new(&onnx_runtime_library()).is_file()
+    generation_tier(config).is_some()
 }
 
-/// Why [`could_embed_tier`] is false for `config`, for a refusal: no ONNX
-/// Runtime, or a custom embedding model.
+/// Why [`could_embed_tier`] is false, for a refusal: the global config's
+/// embedding generation does not resolve.
 pub fn cannot_embed() -> String {
-    let lib = onnx_runtime_library();
-    if !Path::new(&lib).is_file() {
-        return crate::cli::admin::index_local::onnx_runtime_missing()
-            .unwrap_or_else(|| format!("ONNX Runtime is missing at {lib}; reinstall grepmax so its onnxruntime-node dependency is in place"));
-    }
-    "the configured embedding model is a custom one, not the small, standard or gemma2 tier; set a tier with gmax config --model-tier small".into()
+    let config = crate::generation::config::read_global_config(&global_root());
+    let why = generation_error(&config).unwrap_or_default();
+    format!("the configured embedding generation is invalid ({why}); set a tier with gmax config --model-tier small")
 }
 
-/// Why [`could_sync`] is false for `config` once ONNX Runtime and the model
-/// are in place: the gemma2 tier or profile, which only Node's in-process
-/// indexing ran (its daemon and watcher refuse the profile).
+/// What `require("onnxruntime-node")` throws in the pool's worker when
+/// ONNX Runtime is missing, the worker's uncaught error at start: the
+/// package not found from the grepmax package, or its library not there to
+/// load. `None` when the library is in place, and on musl, whose missing
+/// system library is named before anything runs (`onnx_runtime_missing`).
+pub fn ort_load_error() -> Option<&'static str> {
+    static ERROR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ERROR
+        .get_or_init(|| {
+            if cfg!(target_env = "musl") {
+                return None;
+            }
+            let lib = onnx_runtime_library();
+            let lib = Path::new(&lib);
+            if lib.is_file() {
+                return None;
+            }
+            let package = lib.ancestors().nth(5).is_some_and(|p| p.join("package.json").is_file());
+            let file = lib.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            Some(if package {
+                format!("{file}: cannot open shared object file: No such file or directory")
+            } else {
+                "Cannot find module 'onnxruntime-node'".into()
+            })
+        })
+        .as_deref()
+}
+
+/// What the pool's worker throws at start for `config`: ONNX Runtime
+/// failing to load ([`ort_load_error`]), which comes first as the module
+/// loads, else [`worker_refusal`].
+pub fn worker_start_error(config: &Map<String, Value>) -> Option<&'static str> {
+    ort_load_error().or_else(|| worker_refusal(config))
+}
+
+/// Why [`could_sync`] is false for `config`: an invalid generation, or no
+/// ONNX Runtime.
 pub fn cannot_sync(config: &Map<String, Value>) -> String {
     if !could_embed_tier(config) {
         return cannot_embed();
     }
-    "indexing on the gemma2 tier (or with GMAX_GEMMA_PROFILE=1) is not supported; use the small or standard tier (gmax config --model-tier small)".into()
+    let lib = onnx_runtime_library();
+    crate::cli::admin::index_local::onnx_runtime_missing()
+        .unwrap_or_else(|| format!("ONNX Runtime is missing at {lib}; reinstall grepmax so its onnxruntime-node dependency is in place"))
 }
 
 /// `assertGemma2Profile` as the pool's worker runs it at start: the error
@@ -150,24 +214,68 @@ pub fn worker_refusal(config: &Map<String, Value>) -> Option<&'static str> {
     )
 }
 
-/// What the pool writes when its worker throws `refusal` at start: the
-/// worker's uncaught `Error:` line, its exit, the respawn, and the new
-/// worker's spawn line; the task it held fails, so the query's embedding.
+/// What a fresh pool writes when its first worker throws `refusal` at start
+/// ([`worker_crash_at`] for respawn 1).
 fn worker_crash(refusal: &str) -> Vec<String> {
+    worker_crash_at(refusal, 1, false)
+}
+
+/// `WorkerPool.MAX_RESPAWNS`.
+const MAX_RESPAWNS: usize = 10;
+/// What the pool logs, and fails its unassigned tasks with, once a respawn
+/// passes [`MAX_RESPAWNS`].
+pub const RESPAWN_LIMIT: &str = "Worker respawn limit reached (10). Not spawning more workers.";
+/// The error a task held by a worker that exits with code 1 fails with
+/// (`handleWorkerExit`).
+pub const WORKER_EXITED: &str = "Worker exited unexpectedly (code 1)";
+
+/// What the pool writes when the worker holding a task throws `refusal` at
+/// start, `respawn` being its `consecutiveRespawns` after the exit: the
+/// worker's uncaught `Error:` line, its exit with the task pending, the
+/// respawn line (`pending` is whether unassigned tasks wait), then the new
+/// worker's spawn line, or past [`MAX_RESPAWNS`] the limit line instead.
+fn worker_crash_at(refusal: &str, respawn: usize, pending: bool) -> Vec<String> {
     vec![
         format!("Error: {refusal}"),
         format!("[pool] Worker PID:{} exit (code:1 signal:null pending=1)", std::process::id()),
-        "[pool] respawn #1 after exit (workers=0 pending=false)".into(),
-        spawn_line(),
+        format!("[pool] respawn #{respawn} after exit (workers=0 pending={pending})"),
+        if respawn > MAX_RESPAWNS { format!("[pool] {RESPAWN_LIMIT}") } else { spawn_line() },
     ]
+}
+
+/// `consecutiveRespawns` of the process's shared pool (`getWorkerPool()`),
+/// whose workers all throw at start: a task never completes, so it is
+/// never reset, and the sync and the search after it count on together.
+static RESPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A task on the shared pool whose every worker throws `refusal` at start:
+/// the lines the pool writes and the error the task fails with. Each task
+/// takes the 1 worker there is and it exits (`handleWorkerExit`); the 11th
+/// exit reaches the respawn limit, and from then on `dispatch` fails each
+/// task with [`RESPAWN_LIMIT`] and writes nothing. `pending` is modeled for
+/// 1 worker thread, where the syncer hands the pool 1 file at a time.
+pub fn crashed_task(refusal: &str, pending: bool) -> (Vec<String>, &'static str) {
+    crashed_task_on(&RESPAWNS, refusal, pending)
+}
+
+/// [`crashed_task`] on a pool whose `consecutiveRespawns` is `respawns`.
+fn crashed_task_on(respawns: &std::sync::atomic::AtomicUsize, refusal: &str, pending: bool) -> (Vec<String>, &'static str) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let n = respawns.fetch_update(SeqCst, SeqCst, |n| (n <= MAX_RESPAWNS).then_some(n + 1));
+    match n {
+        Ok(before) => (worker_crash_at(refusal, before + 1, pending), WORKER_EXITED),
+        Err(_) => (Vec::new(), RESPAWN_LIMIT),
+    }
 }
 
 /// The pool's worker's dense backend for `config`: its embed mode and the
 /// configured generation's MLX model (`mlxEmbed`'s options); `None` for
-/// `cpu`, which never calls the sidecar.
+/// `cpu` on a stock tier, which never calls the sidecar. A custom
+/// generation keeps its backend in `cpu` mode too, where `mlxEmbed`
+/// answers nothing and the worker refuses the ONNX fallback.
 pub fn dense_backend(config: &Map<String, Value>) -> Option<crate::embed::mlx::Backend> {
     let mode = embed_mode(config);
-    if mode == "cpu" {
+    if mode == "cpu" && !custom_generation(config) {
         return None;
     }
     let g = crate::generation::resolve_generation(config).ok()?;
@@ -235,10 +343,12 @@ struct Loaded {
 /// The encoder, or the query embedding's failure with what the pool wrote
 /// added to `log`: a worker that refuses at start ([`worker_refusal`]), or
 /// models it cannot load.
-fn encoder(log: &mut Vec<String>) -> anyhow::Result<Loaded> {
+/// A pool of its own (`own_pool`) has its first respawn; the shared pool
+/// counts on from the ones before ([`crashed_task`]).
+fn encoder(log: &mut Vec<String>, own_pool: bool) -> anyhow::Result<Loaded> {
     let config = crate::generation::config::read_global_config(&global_root());
-    if let Some(refusal) = worker_refusal(&config) {
-        log.extend(worker_crash(refusal));
+    if let Some(refusal) = worker_start_error(&config) {
+        log.extend(if own_pool { worker_crash(refusal) } else { crashed_task(refusal, false).0 });
         anyhow::bail!(crate::search::QUERY_EMBEDDING_FAILED);
     }
     loaded_encoder().map_err(|_| anyhow::anyhow!(crate::search::QUERY_EMBEDDING_FAILED))
@@ -265,25 +375,59 @@ static FIRST_EMBEDDER: Mutex<Option<Arc<crate::embed::Embedder>>> = Mutex::new(N
 /// Models at `threads` intra-op threads in this process's one environment,
 /// so an in-process sync and the search after it can both embed.
 pub fn shared_embedder(threads: usize) -> anyhow::Result<Arc<crate::embed::Embedder>> {
+    // The global config's tier, as `getWorkerPool()` reads it for its worker.
+    tier_embedder(&crate::generation::config::read_global_config(&global_root()), threads)
+}
+
+/// The models a pool built for `config`'s generation loads (`new
+/// WorkerPool(resolveEmbeddingGeneration(config))`), in this process's one
+/// environment.
+fn tier_embedder(config: &Map<String, Value>, threads: usize) -> anyhow::Result<Arc<crate::embed::Embedder>> {
     let models = models_home().join("models");
+    let tier = configured_tier(config);
+    // The gemma2 worker and a custom generation's run the dense model only
+    // on the sidecar: Node's `GraniteModel` is never loaded for them.
+    let mlx_only = tier.is_some_and(|t| t.id == "gemma2") || custom_generation(config);
+    let (dense, dim) = match tier {
+        Some(t) if !mlx_only => (t.onnx_model, t.vector_dim as usize),
+        _ => (crate::embed::DENSE_MODEL, crate::embed::VECTOR_DIM),
+    };
     let mut first = FIRST_EMBEDDER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(e) = first.as_ref() {
-        return Ok(Arc::new(e.sibling(&models, threads)?));
+        return Ok(Arc::new(e.sibling_for(&models, threads, dense, dim)?));
     }
-    // The global config's tier, as `getWorkerPool()` reads it for its worker.
-    let config = crate::generation::config::read_global_config(&global_root());
     let ort = Path::new(&onnx_runtime_library()).to_path_buf();
-    let tier = configured_tier(&config);
-    let e = Arc::new(if tier.is_some_and(|t| t.id == "gemma2") {
-        // The gemma2 worker loads ColBERT only, on its first query; its dense
-        // vector comes from the sidecar alone.
+    let e = Arc::new(if mlx_only {
+        // ColBERT only, on the first query; the dense vector comes from the
+        // sidecar alone.
         crate::embed::Embedder::deferred(&models, &ort, threads)
     } else {
-        let (dense, dim) = tier.map_or((crate::embed::DENSE_MODEL, crate::embed::VECTOR_DIM), |t| (t.onnx_model, t.vector_dim as usize));
         crate::embed::Embedder::for_tier(&models, &ort, threads, dense, dim)?
     });
     *first = Some(e.clone());
     Ok(e)
+}
+
+/// `new WorkerPool(resolveEmbeddingGeneration(config), config.embedMode)
+/// .encodeQuery(query)` for a store whose tier is not the global config's:
+/// a fresh worker that loads that tier's models (or refuses at start as
+/// [`worker_refusal`] says), then the encode, its lines written as the pool
+/// writes them.
+pub fn embed_query_for(config: &Map<String, Value>, query: &str, backend: Option<&crate::embed::mlx::Backend>) -> anyhow::Result<crate::search::Embedded> {
+    crate::cli::out::stderr(&format!("{}\n", spawn_line()));
+    if let Some(refusal) = worker_refusal(config) {
+        for line in worker_crash(refusal) {
+            crate::cli::out::stderr(&format!("{line}\n"));
+        }
+        anyhow::bail!(crate::search::QUERY_EMBEDDING_FAILED);
+    }
+    let started = Instant::now();
+    let threads = crate::daemon::commands::projects::host::pool_onnx_threads(&global_root());
+    let encoder = tier_embedder(config, threads).map(Encoder::on).map_err(|_| anyhow::anyhow!(crate::search::QUERY_EMBEDDING_FAILED))?;
+    let load_ms = started.elapsed().as_millis();
+    let embedded = embed_on(&encoder, query, &crate::embed::mlx::Client::new(), backend)?;
+    crate::cli::out::stderr(&format!("[pool] encodeQuery waited 0ms, encoded {}ms\n", load_ms + embedded.encode_ms));
+    Ok(embedded)
 }
 
 /// `Searcher.search`'s options as the CLI and MCP pass them: `projectRoot`
@@ -351,7 +495,7 @@ pub fn encode_only(query: &str) -> Searched<()> {
     if !SPAWNED.swap(true, Ordering::SeqCst) {
         log.push(spawn_line());
     }
-    let Loaded { encoder, waited, load_ms } = match encoder(&mut log) {
+    let Loaded { encoder, waited, load_ms } = match encoder(&mut log, false) {
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
@@ -374,7 +518,7 @@ pub fn embed_query(query: &str, own_pool: bool, backend: Option<&crate::embed::m
         crate::cli::out::stderr(&format!("{}\n", spawn_line()));
     }
     let mut log = vec![];
-    let loaded = encoder(&mut log);
+    let loaded = encoder(&mut log, own_pool);
     for line in log {
         crate::cli::out::stderr(&format!("{line}\n"));
     }
@@ -399,7 +543,7 @@ pub async fn search_at(store: &crate::store::Store, req: Request<'_>, top_k: f64
     if req.own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
         log.push(spawn_line());
     }
-    let Loaded { encoder, waited, load_ms } = match encoder(&mut log) {
+    let Loaded { encoder, waited, load_ms } = match encoder(&mut log, req.own_pool) {
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
@@ -426,40 +570,53 @@ pub async fn search_at(store: &crate::store::Store, req: Request<'_>, top_k: f64
 /// query, limit, {rerank, projectRoot}, {}, `${projectRoot}/`))`, as
 /// `context` and `skeleton` run it with no daemon. A store with no table
 /// gets one at the search's first lookup, after the query is embedded, as
-/// MCP's local search makes it (`mcp::exec::local_search`). `None` when
-/// this process cannot embed as the pool's worker would ([`could_embed_tier`]), or
-/// for a fraction whose candidates `Searcher.search` would count past 500;
-/// nothing is printed then.
-pub fn search_project(project_root: &str, query: &str, limit: f64, rerank: bool) -> Result<Option<Vec<Value>>, Failure> {
+/// MCP's local search makes it (`mcp::exec::local_search`). Node's
+/// `context` and `skeleton` call no `ensureSetup()`, so missing models, and
+/// whatever else stops the pool's worker, fail as the query's embedding; a
+/// generation that does not resolve fails as building the pool throws; a
+/// musl build with no ONNX Runtime gets the line naming `apk add
+/// onnxruntime`. A limit [`crate::search::carried_limit`] does not carry
+/// (`--max-results` too long to be finite) is embedded for, then refused by
+/// the store as LanceDB refuses `limit(Infinity)`.
+pub fn search_project(project_root: &str, query: &str, limit: f64, rerank: bool) -> Result<Vec<Value>, Failure> {
     let lancedb_dir = crate::cli::project::ensure_project_paths(project_root).lancedb_dir;
-    let config = crate::generation::config::read_global_config(&global_root());
-    let Some(limit) = crate::search::carried_limit(limit) else { return Ok(None) };
-    // Node's `context` and `skeleton` call no `ensureSetup()`: missing
-    // models fail in the worker, as the query's embedding.
-    if !could_embed_tier(&config) {
-        return Ok(None);
+    if let Some(missing) = crate::cli::admin::index_local::onnx_runtime_missing() {
+        return Err(Failure::Error(missing));
     }
+    let config = crate::generation::config::read_global_config(&global_root());
+    let carried = crate::search::carried_limit(limit);
     let prefix = format!("{project_root}/");
     let filters = json!({});
     let opts = options(project_root, rerank);
     if !table_exists(&lancedb_dir) {
+        // `new Searcher` builds the pool, which throws on a generation that
+        // does not resolve, before the first lookup creates the table.
+        crate::generation::resolve_generation(&config).map_err(|e| Failure::Error(format!("{e:#}")))?;
         if let Some(denied) = spawn_denied() {
             return Err(Failure::Error(denied));
         }
         let embedded = embed_query(query, false, global_dense_backend().as_ref())?;
         return with_new_table(&lancedb_dir, async |store| {
+            let Some(limit) = carried else { anyhow::bail!(crate::cli::read::search::NAN_LIMIT_ERROR) };
             let response = crate::search::search_embedded(store, embedded, query, Some(limit), &opts, Some(&filters), Some(&prefix)).await?;
-            Ok(Some(response.data))
+            Ok(response.data)
         });
     }
     crate::cli::project::with_local_store(&lancedb_dir, async |store| {
+        crate::generation::resolve_generation(&config)?;
         if let Some(denied) = spawn_denied() {
             anyhow::bail!(denied);
         }
+        let Some(limit) = carried else {
+            let encoded = encode_only(query);
+            encoded.print_log();
+            encoded.response?;
+            anyhow::bail!(crate::cli::read::search::NAN_LIMIT_ERROR);
+        };
         let request = Request { query, top_k: 0, opts, filters: Some(&filters), path_prefix: Some(&prefix), own_pool: false };
         let searched = search_at(store, request, limit).await;
         searched.print_log();
-        Ok(Some(searched.response?.data))
+        Ok(searched.response?.data)
     })
 }
 
@@ -506,6 +663,69 @@ mod tests {
             assert_eq!(worker_refusal(&cfg(json!({"modelTier": "small"}))), None);
             assert!(worker_refusal(&cfg(json!({"modelTier": "gemma2"}))).is_some_and(|r| r.starts_with("Gemma requires Apple Silicon GPU")));
         }
+    }
+
+    /// A stock tier with another `mlxModel` resolves to a custom generation
+    /// that embeds and syncs on its own tier, with its MLX backend kept in
+    /// `cpu` mode, where the sidecar answers nothing and no fallback runs.
+    #[test]
+    fn a_custom_mlx_model_runs_on_the_sidecar_alone() {
+        let cfg = |v: Value| v.as_object().unwrap().clone();
+        let custom = cfg(json!({"modelTier": "standard", "mlxModel": "me/my-mlx", "embedMode": "cpu"}));
+        assert!(custom_generation(&custom));
+        assert!(configured_tier(&custom).is_none());
+        assert_eq!(generation_tier(&custom).map(|t| t.id), Some("standard"));
+        assert!(could_embed_tier(&custom));
+        let g = sync_generation(&custom).expect("a custom generation syncs");
+        assert_eq!(g.identity.mlx_model, "me/my-mlx");
+        let backend = dense_backend(&custom).expect("a custom generation keeps its backend in cpu mode");
+        assert_eq!((backend.mode.as_str(), backend.model.as_str(), backend.dim), ("cpu", "me/my-mlx", 768));
+        assert!(!backend.onnx_fallback());
+
+        let stock = cfg(json!({"modelTier": "small", "embedMode": "cpu"}));
+        assert!(!custom_generation(&stock));
+        assert!(dense_backend(&stock).is_none());
+        let gpu = cfg(json!({"modelTier": "small", "embedMode": "gpu"}));
+        assert!(dense_backend(&gpu).is_some_and(|b| b.onnx_fallback()));
+
+        let invalid = cfg(json!({"modelTier": "huge"}));
+        assert!(!could_embed_tier(&invalid));
+        assert!(!custom_generation(&invalid));
+        assert_eq!(generation_error(&invalid).as_deref(), Some("Unknown model tier: huge"));
+    }
+
+    /// `handleWorkerExit` and `maybeRespawn` for a pool whose every worker
+    /// throws at start: respawns 1 to 10 each spawn a worker, the 11th logs
+    /// the limit, and later tasks fail with it and write nothing.
+    #[test]
+    fn crashed_tasks_respawn_up_to_the_limit() {
+        let refusal = "Gemma profile requires the configured gemma2 tier; run gmax config --model-tier gemma2 --embed-mode gpu";
+        let exit = format!("[pool] Worker PID:{} exit (code:1 signal:null pending=1)", std::process::id());
+        let respawns = std::sync::atomic::AtomicUsize::new(0);
+        for n in 1..=11 {
+            let (lines, error) = crashed_task_on(&respawns, refusal, false);
+            assert_eq!(error, WORKER_EXITED);
+            assert_eq!(lines[..3], [format!("Error: {refusal}"), exit.clone(), format!("[pool] respawn #{n} after exit (workers=0 pending=false)")]);
+            if n <= 10 {
+                assert!(lines[3].starts_with("[pool] spawn PID:"), "{}", lines[3]);
+            } else {
+                assert_eq!(lines[3], "[pool] Worker respawn limit reached (10). Not spawning more workers.");
+            }
+        }
+        for _ in 0..2 {
+            assert_eq!(crashed_task_on(&respawns, refusal, false), (Vec::new(), RESPAWN_LIMIT));
+        }
+        assert_eq!(worker_crash(refusal)[2], "[pool] respawn #1 after exit (workers=0 pending=false)");
+        assert_eq!(worker_crash_at(refusal, 3, true)[2], "[pool] respawn #3 after exit (workers=0 pending=true)");
+    }
+
+    #[test]
+    fn sync_takes_every_tier_that_resolves() {
+        let cfg = |v: Value| v.as_object().unwrap().clone();
+        for tier in ["small", "standard", "gemma2"] {
+            assert_eq!(sync_generation(&cfg(json!({"modelTier": tier}))).map(|g| g.identity.tier.to_string()), Some(tier.to_string()));
+        }
+        assert!(sync_generation(&cfg(json!({"modelTier": "huge"}))).is_none());
     }
 
     #[test]

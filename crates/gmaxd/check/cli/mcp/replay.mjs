@@ -326,6 +326,31 @@ if (!LIVE) {
     });
   }
 }
+// A secondary store (`~/.gmax/stores.json` maps the repo to a home of its
+// own) on the standard tier while the global config is small: with no
+// daemon, local search embeds on a pool built for the store's tier and makes
+// the store's missing table at its width (768). Needs the standard tier's
+// model in the fixture's models folder; without it both sides report the
+// pool's failed embedding.
+if (!LIVE) {
+  const storeHome = path.join(OUT, "standard-store");
+  const stores = path.join(home, ".gmax", "stores.json");
+  sessions.push({
+    label: "[bypass] (repo) profile=full secondary store on another tier", state: "up", cwd: repo,
+    env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_NO_DAEMON: "1", ...gitEnv },
+    before: () => {
+      fs.rmSync(storeHome, { recursive: true, force: true });
+      fs.mkdirSync(storeHome, { recursive: true });
+      fs.writeFileSync(path.join(storeHome, "config.json"), '{"modelTier":"standard","vectorDim":768,"embedMode":"cpu"}\n');
+      fs.writeFileSync(stores, `${JSON.stringify({ stores: [{ prefix: repo, home: storeHome }] })}\n`);
+    },
+    after: () => {
+      fs.rmSync(stores, { force: true });
+      fs.rmSync(storeHome, { recursive: true, force: true });
+    },
+    steps: [init(), { notify: "notifications/initialized" }, call("semantic_search", { query: "add two numbers" }), call("build_context", { topic: query }), call("diff_changes", { query: "add two numbers" })],
+  });
+}
 // index_status, text and structuredContent, per selected root.
 const status = [
   init(), { notify: "notifications/initialized" },

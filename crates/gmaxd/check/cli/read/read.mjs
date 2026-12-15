@@ -409,6 +409,9 @@ const contextCases = [
   ["context", "calculator total", "--budget", "-5"], ["context", "calculator total", "--budget", "x"],
   ["context", "multiply", "-m", "1"], ["context", "multiply", "-m", "x"], ["context", "multiply", "-m", "0", "--agent"],
   ["context", "multiply", "--max-results", "2"], ["context", "zzqx unmatched words"],
+  // A limit too long to be finite: parseInt gives Infinity, which the daemon
+  // gets as null and the store refuses in-process.
+  ["context", "multiply", "-m", "9".repeat(400)],
   ["context", "math", "--root", "scratch"], ["context", "math", "--root", "nope"],
   ["context", "."], ["context", "src"], ["context", "tests", "--agent"], ["context", "src/math.ts"], ["context", "src/math.ts", "--agent"],
   ["context", "src/app.ts", "--budget", "50"], ["context", "src/math.ts", "--budget", "1"], ["context", "src/math.ts", "--budget", "-5"],
@@ -441,6 +444,13 @@ const freshCases = [
         { argv: ["skeleton", "src/math.ts", "--sync"], up: true },
         { argv: ["skeleton", "math helpers", "--sync", "--agent"], up: true },
         { cwd: "neutral", argv: ["skeleton", "src/math.ts", "--sync"] },
+        { argv: ["skeleton", "math helpers", "--agent"], fresh: "no-table" },
+      ]
+    : []),
+  ...(which0("context")
+    ? [
+        { argv: ["context", "add two numbers", "--agent"], fresh: "no-table" },
+        { argv: ["context", "multiply", "-m", "9".repeat(400)], fresh: "no-table" },
       ]
     : []),
 ].map((c) => ({ cwd: "repo", fresh: "copy", noNode: true, ...c }));
@@ -546,7 +556,28 @@ const tierCases = which.includes("search")
       ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "copy" })),
       ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "no-table" })),
       ...["up", "down"].map((m) => ({ cwd: "repo", argv: tierSyncs[0], tier: "standard", mode: "gpu", models: "fake", mlx: m, fresh: "no-table" })),
+      // A sync on the gemma2 tier no longer refuses. The fixture's projects
+      // are stamped small, so both sides refuse them as stale before
+      // syncing; the admin cases "... gemma2 tier no daemon" reach the sync.
+      ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "gpu", models: "fake", mlx: "up", fresh: "no-table" })),
+      { cwd: "repo", argv: tierSyncs[0], tier: "gemma2", mode: "cpu", models: "fake", fresh: "no-table" },
     ].map((c) => ({ noNode: true, uncaught: c.tier === "gemma2", ...c }))
+  : [];
+// `context` and `skeleton` topics on a custom embedding generation (the
+// small tier with another MLX model, so ONNX fallback is off): on cpu, and
+// on gpu with the sidecar answering that model or down.
+const CUSTOM_MLX = { model: "custom-org/custom-embed", dim: 384 };
+const customCases = which.includes("context") || which.includes("skeleton") || which.includes("search")
+  ? ["cpu", "up", "down"].flatMap((mode) =>
+      [["context", "add two numbers", "--agent"], ["skeleton", "math helpers", "--agent"], ["search", "add two numbers", "--agent"]]
+        .filter((argv) => which.includes(argv[0]))
+        .map((argv) => ({ cwd: "repo", argv, custom: mode, noNode: true })),
+    ).concat(
+      // A generation that does not resolve: building the pool throws.
+      [["context", "add two numbers", "--agent"], ["skeleton", "math helpers", "--agent"]]
+        .filter((argv) => which.includes(argv[0]))
+        .map((argv) => ({ cwd: "repo", argv, custom: "invalid", noNode: true })),
+    )
   : [];
 const tierLabel = (c) => `tier:${c.tier}/${c.mode}/${c.models}${c.mlx ? `/mlx-${c.mlx}` : ""}${c.fresh ? `/${c.fresh}` : ""}`;
 function tierHome(models) {
@@ -762,6 +793,25 @@ try {
         stub.child.kill("SIGTERM");
         fs.rmSync(mlxConfig, { force: true });
       }
+    }
+  }
+  if (customCases.some((c) => !args.only || label(`custom:${c.custom}`, c).includes(args.only))) {
+    const stub = startMlxStub(["--model", CUSTOM_MLX.model, "--dim", String(CUSTOM_MLX.dim)]);
+    try {
+      for (const c of customCases) {
+        const caseEnv = { ...env, GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.custom === "up" ? stub.port : "1" };
+        const embedMode = c.custom === "cpu" ? "cpu" : "gpu";
+        const before = () => {
+          const config = c.custom === "invalid" ? { modelTier: "small", vectorDim: 768 } : { modelTier: "small", vectorDim: 384, mlxModel: CUSTOM_MLX.model, embedMode };
+          fs.writeFileSync(mlxConfig, `${JSON.stringify(config)}\n`);
+          fs.writeFileSync(mlxModeFile, "up");
+        };
+        const after = () => fs.rmSync(mlxConfig, { force: true });
+        compare(`custom:${c.custom}`, { ...c, mlx: c.custom === "up" || c.custom === "down" ? c.custom : undefined }, caseEnv, { before, after });
+      }
+    } finally {
+      stub.child.kill("SIGTERM");
+      fs.rmSync(mlxConfig, { force: true });
     }
   }
   try {

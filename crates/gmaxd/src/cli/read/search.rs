@@ -2,9 +2,12 @@
 //! Rust answers through the daemon, and with no daemon (or `GMAX_NO_DAEMON`)
 //! searches in this process (`cli::embed_local`), as `--sync` and
 //! `--dry-run` always do, syncing first for those and for a project with no
-//! rows (first-run indexing, `index_local::local_sync`). With no daemon, a
-//! custom embedding model and a sync on the gemma2 tier are refused before
-//! anything is printed (`embed_local::could_sync`). Missing models are
+//! rows (first-run indexing, `index_local::local_sync`). With no daemon, an
+//! embedding generation that does not resolve is refused before anything is
+//! printed (`embed_local::could_embed_tier`); a sync on the gemma2 tier runs
+//! as Node's does, its worker refusing at start off the profile; a
+//! custom MLX model embeds on the sidecar alone, as Node's worker does, and
+//! a missing ONNX Runtime fails the query in the worker. Missing models are
 //! downloaded first, as Node's `ensureSetup` does. On a terminal the human view is the plain one, as `--plain`
 //! prints it. A skeleton neither the daemon nor the store holds is drawn
 //! here (`search_render::output_skeletons`). With autostart on, the
@@ -438,15 +441,15 @@ enum Step {
 }
 
 /// LanceDB's refusal of the `limit(NaN)` a `-m` that is not a number reaches.
-const NAN_LIMIT_ERROR: &str = "Failed to execute query stream: GenericFailure, Invalid input, k must be positive";
+pub(crate) const NAN_LIMIT_ERROR: &str = "Failed to execute query stream: GenericFailure, Invalid input, k must be positive";
 
 /// `runSearch`'s in-process branch (`search-run.ts`): the store, the lock
 /// warning, the sync (`--sync`, or a project with no rows: first-run
 /// indexing), `launchWatcher`, then `Searcher.search`, with the graph
 /// `renderSearchOutput` builds from the store. The response has the
 /// daemon's shape. Where `embed_local` could not embed as Node's worker
-/// would, and for a sync on the gemma2 tier, it is refused before anything
-/// prints; missing models are downloaded after the preamble.
+/// would, it is refused before anything prints; missing models are
+/// downloaded after the preamble.
 /// `--skeleton` gets the store's skeletons (`getStoredSkeleton`). Before
 /// searching it calls `launchWatcher(projectRoot)`, which may start a
 /// daemon, unless the daemon is bypassed or a test runner is set.
@@ -488,7 +491,6 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         }
     };
     let needs_sync = l.sync || !has_rows;
-    // The in-process sync writes the `small` and `standard` tiers' rows.
     if needs_sync && !embed_local::could_sync(&config) {
         let what = if l.sync { "search --sync" } else { "a first search that indexes the project" };
         return Step::Refused(format!("{what} with no daemon running is not supported here: {}", embed_local::cannot_sync(&config)));

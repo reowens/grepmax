@@ -1,13 +1,11 @@
 //! `src/commands/context.ts`: a token-budgeted summary of a topic (search,
 //! bodies, skeletons, related files) or of a path named outright. With no
-//! daemon the topic is searched in this process (`cli::embed_local`); it is
-//! refused, before anything prints, where `embed_local` cannot embed (a
-//! custom embedding model, no ONNX Runtime).
+//! daemon the topic is searched in this process (`embed_local::search_project`),
+//! whose failures end the command as Node's do.
 
 use super::common::*;
 use super::skeleton::{SkelResult, models_home, read_contained_text, skeletonize_file};
 use crate::chunk::js;
-use crate::cli::refuse;
 use crate::cli::home::cwd;
 use crate::cli::ipc;
 use crate::cli::out::{js_number, locale_compare, log, node_fs_error};
@@ -238,14 +236,27 @@ pub fn run(inv: &Invocation) -> i32 {
     }
 }
 
-/// The search round trip, else `Searcher.search` in this process; `None`
-/// when this process cannot embed (see `embed_local`).
-fn search(project_root: &str, topic: &str, max_results: f64) -> Result<Option<Vec<Value>>, Failure> {
+/// A whole `--max-results` for the daemon's `limit`: `null` for one too
+/// long to be finite, as `JSON.stringify` writes `Infinity`; from 9e18 up
+/// the same number in exponent form.
+fn limit_json(n: f64) -> Value {
+    if !n.is_finite() {
+        Value::Null
+    } else if n.abs() < 9.0e18 {
+        json!(n as i64)
+    } else {
+        json!(n)
+    }
+}
+
+/// The search round trip, else `Searcher.search` in this process.
+fn search(project_root: &str, topic: &str, max_results: f64) -> Result<Vec<Value>, Failure> {
+    let limit = limit_json(max_results);
     let cmd = json!({
         "cmd": "search",
         "projectRoot": project_root,
         "query": topic,
-        "limit": max_results as i64,
+        "limit": limit,
         "pathPrefix": project_root,
         "rerank": true,
     });
@@ -254,7 +265,7 @@ fn search(project_root: &str, topic: &str, max_results: f64) -> Result<Option<Ve
         StoreRead {
             daemon: &mut || ipc::send(&cmd, Some(60_000)),
             in_process: &mut || crate::cli::embed_local::search_project(project_root, topic, max_results, true),
-            render: &mut |resp| Ok(Some(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default())),
+            render: &mut |resp| Ok(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default()),
             fallback_on_oversize: false,
             extra_fallback: None,
             daemon_error_message: None,
@@ -278,9 +289,7 @@ fn context(inv: &Invocation, root: &str) -> Result<i32, Failure> {
         return Ok(0);
     }
 
-    let Some(data) = search(&project_root, &topic, max_results)? else {
-        return Ok(refuse(&format!("context with no daemon running is not supported here: {}", crate::cli::embed_local::cannot_embed())));
-    };
+    let data = search(&project_root, &topic, max_results)?;
     let scoped: Vec<&Value> = data.iter().filter(|r| is_path_within(&project_root, &chunk_path(r))).collect();
     if scoped.is_empty() {
         log(&format!("No results found for \"{topic}\"."));
@@ -464,6 +473,15 @@ mod tests {
         assert_eq!(find_enclosing_signature(&["Daemon\u{FEFF}= 1"], 1.0, "Daemon"), Some(("Daemon\u{FEFF}= 1".into(), 0)));
         assert_eq!(find_enclosing_signature(&["Daemon\u{85}= 1"], 1.0, "Daemon"), None);
         assert_eq!(find_enclosing_signature(&["Daémon"], 1.0, "Daémon"), None);
+    }
+
+    #[test]
+    fn limits_go_as_json_stringify_writes_them() {
+        let huge = int_or(Some(&"9".repeat(400)), "10");
+        assert!(huge.is_infinite());
+        assert_eq!(limit_json(huge), Value::Null);
+        assert_eq!(limit_json(10.0), json!(10));
+        assert_eq!(limit_json(-5.0), json!(-5));
     }
 
     #[test]

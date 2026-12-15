@@ -173,11 +173,23 @@ function addCases(ctx) {
     { name: "add index bypassed", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_NO_DAEMON: "1" } },
     { name: "add index autostart marker", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "autostart-disabled"), ""); } },
     { name: "add index secondary store", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_SECONDARY_STORE: "1", GMAX_NO_AUTOSTART: "1" } },
-    // The gemma2 profile embeds through its own service, which gmaxd does not run.
-    { name: "add index gemma2 no daemon", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_GEMMA_PROFILE: "1" }, handoffs: ["add"] },
+    // The gemma2 profile and tier index in-process with no daemon. Off the
+    // profile (any Linux host) the pool's worker throws at start, so each
+    // file fails with the pool's respawn lines; past 10 respawns the rest
+    // fail with the limit. Node's worker prints a stack and a respawned
+    // worker can exit idle before the CLI does, so its stderr is compared as
+    // a superset (`uncaught`).
+    { name: "add index gemma2 no daemon", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_GEMMA_PROFILE: "1" }, uncaught: true },
+    { name: "add index gemma2 tier no daemon", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1" }, uncaught: true },
+    { name: "add index gemma2 respawn limit", argv: ["add"], cwd: "repo", setup: () => { const root = gitRepo(ctx); for (let i = 0; i < 12; i++) write(path.join(root, "src", `f${i}.ts`), `export const f${i} = ${i};\n`); }, env: { GMAX_GEMMA_PROFILE: "1" }, uncaught: true },
     // The standard tier indexes in-process on its own model: the table at
     // 768 and the stamp at the standard generation.
     { name: "add index standard bypassed", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "config.json"), json({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })); }, env: { GMAX_NO_DAEMON: "1" } },
+    // A custom MLX model (a stock tier with another `mlxModel`) embeds on
+    // the sidecar alone: in `cpu` mode it answers nothing and the worker
+    // refuses the ONNX fallback, so each file fails, then the query.
+    { name: "add index custom mlx bypassed", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", mlxModel: "me/my-mlx" })); }, env: { GMAX_NO_DAEMON: "1" } },
+    { name: "search custom mlx bypassed", argv: ["search", "add", "--agent"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", mlxModel: "me/my-mlx" })); }, env: { GMAX_NO_DAEMON: "1" } },
   ];
 }
 
@@ -465,6 +477,11 @@ function indexCases(ctx) {
     { name: "index autostart marker reset", argv: ["index", "--reset"], cwd: "repo", setup: () => { repo()(); write(path.join(ctx.data, "autostart-disabled"), ""); } },
     { name: "index secondary store", argv: ["index"], cwd: "repo", setup: repo(), env: { GMAX_SECONDARY_STORE: "1", GMAX_NO_AUTOSTART: "1" } },
     { name: "index standard bypassed", argv: ["index"], cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "standard" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })); }, env: { GMAX_NO_DAEMON: "1" } },
+    // The gemma2 tier in-process, its worker refusing at start off the profile.
+    { name: "index gemma2 tier no daemon", argv: ["index"], cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "gemma2", embedMode: "gpu" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1" }, uncaught: true },
+    // The same sync from search and skeleton, then (search) the query's
+    // embedding failing on the next respawn.
+    ...[["search", "alpha", "--sync", "--agent"], ["skeleton", "src/a.ts", "--sync"]].map((argv) => ({ name: `${argv[0]} --sync gemma2 tier no daemon`, argv, cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "gemma2", embedMode: "gpu" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1" }, uncaught: true })),
   ];
 }
 
@@ -536,6 +553,28 @@ ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)
     spawnSync(process.execPath, ["-e", script], { env: { ...process.env, GMAX_HOME: ctx.data }, stdio: "ignore" });
   };
   // That entry with its last 4 bytes cut, which Node's read throws on.
+  // A per-project watcher entry holding msgpackr's extension values, packed
+  // with inline records as lmdb-js writes them. `fields` is the source of a
+  // JS object (it may use Date, Set, RegExp, Error and typed arrays); each
+  // `[marker, hex]` in `splices` puts raw bytes where the string `marker`
+  // was packed, for values msgpackr does not pack itself (a BigInt, type 0).
+  const extWatcher = (root, fields, splices = []) => () => {
+    const script = `const lmdb = require.resolve("lmdb", { paths: [${JSON.stringify(GMAX)}] });
+const { open } = require(lmdb);
+const { Packr } = require(require.resolve("msgpackr", { paths: [require("path").dirname(lmdb)] }));
+const now = Date.now();
+let bytes = Buffer.from(new Packr({ useRecords: true, moreTypes: true }).pack({ pid: ${process.pid}, projectRoot: ${JSON.stringify(root.replaceAll("<W>", ctx.W))}, ...(${fields}) }));
+for (const [marker, hex] of ${JSON.stringify(splices)}) {
+  const m = Buffer.concat([Buffer.from([0xa0 + marker.length]), Buffer.from(marker)]);
+  const at = bytes.indexOf(m);
+  bytes = Buffer.concat([bytes.subarray(0, at), Buffer.from(hex, "hex"), bytes.subarray(at + m.length)]);
+}
+const db = open({ path: ${JSON.stringify(path.join(ctx.data, "cache", "watchers.lmdb"))}, compression: true, encoding: "binary" });
+db.putSync(${JSON.stringify(root.replaceAll("<W>", ctx.W))}, bytes);`;
+    fs.mkdirSync(path.join(ctx.data, "cache"), { recursive: true });
+    spawnSync(process.execPath, ["-e", script], { stdio: "ignore" });
+  };
+  const extRecovery = `{ gapCount: new Set([1, 2]), coveredGapCount: /a\\/b/gi, outstandingGapCount: new TypeError("bad"), terminalErrorCount: new Int16Array([1, -2]), reconciliationNeeded: new Date(1796887186784), lastScan: { id: "UNDEF", outcome: new Float64Array([0.5]) }, exclusions: { attached: new Date(NaN), literalCount: "BIGI", filterCount: new Uint8Array(0), fingerprint: new RangeError() } }`;
   const cutWatcher = (root) => () => {
     projectWatcher(root, { indexing: false, pendingFiles: 0 })();
     const script = `const { open } = require(require.resolve("lmdb", { paths: [${JSON.stringify(GMAX)}] }));
@@ -620,6 +659,18 @@ for (const { key, value } of db.getRange()) db.putSync(key, value.subarray(0, va
       setup: projectWatcher("<W>/repo", { indexing: false, pendingFiles: 0, watcherMode: "native", queue: { live: 1, catchup: 2, cleanup: 0, activeFiles: 1, oldestLiveEditAgeMs: 1500 }, watcherRecovery: recovery }) },
     { name: "watch status, per-project watcher no recovery", argv: ["watch", "status"], setup: projectWatcher("<W>/repo", { indexing: true, pendingFiles: 3 }) },
     { name: "watch status, per-project watcher cut short", uncaught: true, argv: ["watch", "status"], setup: cutWatcher("<W>/repo") },
+    // Entries holding msgpackr's extension values, read and printed as Node's
+    // template strings print them (TZ fixed for a Date's own string).
+    { name: "watch status, watcher Date fields", argv: ["watch", "status"], env: { TZ: "UTC" },
+      setup: extWatcher("<W>/repo", `{ startTime: new Date(now - 125000), status: "watching", lastHeartbeat: new Date(now), indexState: { indexing: false, queue: { live: new Date(0), catchup: 0, cleanup: 0, activeFiles: 1, oldestLiveEditAgeMs: new Date(1500) }, watcherRecovery: { gapCount: 0 } }, indexStateAt: new Date(1796887186784) }`) },
+    { name: "watch status, watcher extension values", argv: ["watch", "status"], env: { TZ: "UTC" },
+      setup: extWatcher("<W>/repo", `{ startTime: now - 125000, status: "watching", lastHeartbeat: now, indexState: { watcherRecovery: ${extRecovery} }, indexStateAt: now }`, [["UNDEF", "d40000"], ["BIGI", "c709420000000000000001ff"]]) },
+    { name: "watch status, watcher BigInt start", uncaught: true, argv: ["watch", "status"], env: { TZ: "UTC" },
+      setup: extWatcher("<W>/repo", `{ startTime: "BIGI", status: "watching" }`, [["BIGI", "d4427f"]]) },
+    { name: "watch status, watcher BigInt heartbeat", uncaught: true, argv: ["watch", "status"], env: { TZ: "UTC" },
+      setup: extWatcher("<W>/repo", `{ startTime: now, status: "watching", lastHeartbeat: "BIGI" }`, [["BIGI", "d4427f"]]) },
+    { name: "watch status, watcher invalid sample", uncaught: true, argv: ["watch", "status"], env: { TZ: "UTC" },
+      setup: extWatcher("<W>/repo", `{ startTime: now, status: "watching", indexState: { watcherRecovery: { gapCount: 1 } }, indexStateAt: new Date(NaN) }`) },
     { name: "watch project, not registered", argv: ["watch"], cwd: "repo", setup: () => gitRepo(ctx) },
     { name: "watch project path, not registered", argv: ["watch", "-p", "<W>/repo", "--no-idle-timeout"], setup: () => gitRepo(ctx) },
     { name: "watch project, running", argv: ["watch"], cwd: "repo/src", setup: both(repoRegistered, projectWatcher("<W>/repo")) },
@@ -631,6 +682,9 @@ for (const { key, value } of db.getRange()) db.putSync(key, value.subarray(0, va
     // Node's `watch status` reads, a reindex, and the stop on SIGTERM.
     { name: "watch project foreground, reindex", argv: ["watch", "--no-idle-timeout"], cwd: "repo", setup: repoRegistered, foreground: true, ready: "File watcher active", touch: "<W>/repo/src/a.ts" },
     { name: "watch project foreground path", argv: ["watch", "-p", "<W>/repo"], setup: repoRegistered, foreground: true, ready: "File watcher active" },
+    // A custom MLX model with no sidecar: the touched file waits for the
+    // embedding backend instead of failing.
+    { name: "watch project foreground, custom mlx model", argv: ["watch", "--no-idle-timeout"], cwd: "repo", setup: both(repoRegistered, () => write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", mlxModel: "me/my-mlx" }))), foreground: true, ready: "File watcher active", touch: "<W>/repo/src/a.ts" },
     { name: "watch status, daemon up", argv: ["watch", "status"], daemon: true },
     { name: "watch status, scripted projects", argv: ["watch", "status"], setup: statusDaemon(richStatus) },
     { name: "watch status, scripted empty", argv: ["watch", "status"], setup: statusDaemon({ ok: true, pid: 7, projects: [] }) },

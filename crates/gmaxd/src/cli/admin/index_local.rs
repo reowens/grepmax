@@ -180,10 +180,18 @@ fn missing_line(lib: &str) -> String {
 /// The pool's worker as Node runs it: with an embed mode other than `cpu`
 /// it asks the MLX sidecar first (`backend`), and the first batch the
 /// sidecar does not answer, every batch in `cpu` mode, warns once that it
-/// falls back to ONNX.
+/// falls back to ONNX. On the gemma2 tier the sidecar embeds each row with
+/// its file's title and nothing falls back (`index::worker::process_mlx`).
+/// A worker that throws at start (`start_error`: the gemma2 tier off its
+/// profile) loads no model and fails each file as the pool fails the task
+/// its exit takes (`embed_local::crashed_task`).
 struct PoolWorker {
-    worker: crate::index::worker::EmbedWorker,
+    worker: Option<crate::index::worker::EmbedWorker>,
     backend: Option<crate::embed::mlx::Backend>,
+    start_error: Option<&'static str>,
+    /// `WORKER_THREADS` above 1: the syncer has more files waiting in the
+    /// pool when a worker exits.
+    queued: bool,
 }
 
 static MLX_WARNED: AtomicBool = AtomicBool::new(false);
@@ -196,14 +204,21 @@ impl Worker for PoolWorker {
         reusable_keys: Option<&HashSet<String>>,
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
+        let worker = match (&self.worker, self.start_error) {
+            (Some(worker), None) => worker,
+            (_, error) => {
+                let (lines, failed) = crate::cli::embed_local::crashed_task(error.unwrap_or_default(), self.queued);
+                for line in lines {
+                    stderr(&format!("{line}\n"));
+                }
+                return Err(WorkerError::Failed(failed.into()));
+            }
+        };
         if let Some(backend) = &self.backend {
-            let embedder = &self.worker.embedder;
-            let worker = &crate::cli::embed_local::WORKER;
-            return crate::index::worker::process_with(abs_path, project_root, |rows| {
-                crate::embed::embed_rows_mlx(embedder, rows, reusable_keys, stop, worker, backend, &MLX_WARNED)
-            });
+            let client = &crate::cli::embed_local::WORKER;
+            return crate::index::worker::process_mlx(&worker.embedder, abs_path, project_root, reusable_keys, stop, client, backend, &MLX_WARNED);
         }
-        let result = self.worker.process_file_until(abs_path, project_root, reusable_keys, stop)?;
+        let result = worker.process_file_until(abs_path, project_root, reusable_keys, stop)?;
         if result.records.len() > result.reused.len() && !MLX_WARNED.swap(true, Ordering::SeqCst) {
             stderr("[embed] MLX unavailable, falling back to CPU (ONNX)\n");
         }
@@ -226,8 +241,10 @@ pub struct LocalSync {
 }
 
 /// Node's direct mode: the project's store and MetaCache under a shared
-/// lease (none on a dry run), embedded by gmaxd's ONNX embedder on the configured generation:
-/// the `small` or `standard` tier's own model, at the configured table width.
+/// lease (none on a dry run), embedded on the configured generation at the
+/// configured table width: the `small` or `standard` tier's own model on
+/// ONNX, the sidecar first for an embed mode other than `cpu`, and the
+/// gemma2 tier on the sidecar alone ([`PoolWorker`]).
 pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<AtomicBool>>, progress: Arc<Mutex<Progress>>) -> anyhow::Result<LocalSync> {
     use crate::index::worker::EmbedWorker;
     use crate::lease::{Options, StoreLease};
@@ -259,7 +276,7 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             None => {
                 crate::cli::embed_local::spawn_pool();
                 // The syncer's preflight, in the CLI's own process.
-                if let Some(backend) = crate::cli::embed_local::global_dense_backend()
+                if let Some(backend) = crate::cli::embed_local::global_dense_backend().filter(|b| b.mode != "cpu")
                     && !PREFLIGHT.is_up(&backend)
                 {
                     stderr("[index] WARNING: MLX embed server not running \u{2014} using CPU embeddings (slower)\n");
@@ -290,9 +307,16 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             None => &mut noop,
         };
         let threads = crate::embed::onnx_threads(std::env::var("GMAX_ONNX_THREADS").ok().as_deref());
+        // A worker that throws at start loads nothing in Node's process.
+        let start_error = crate::cli::embed_local::worker_start_error(&config);
         let worker = PoolWorker {
-            worker: EmbedWorker { embedder: crate::cli::embed_local::shared_embedder(threads)? },
+            worker: match start_error {
+                Some(_) => None,
+                None => Some(EmbedWorker { embedder: crate::cli::embed_local::shared_embedder(threads)? }),
+            },
             backend: crate::cli::embed_local::global_dense_backend(),
+            start_error,
+            queued: crate::daemon::commands::projects::host::workers(&home).setting["value"].as_f64().is_some_and(|w| w >= 2.0),
         };
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let started = Instant::now();

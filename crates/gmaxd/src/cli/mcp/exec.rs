@@ -368,7 +368,7 @@ pub fn in_process_search_denied(exec: &Exec) -> Option<Failure> {
 
 /// The refusal, after the tool's name, for an [`in_process_search`] that
 /// answered `None`.
-pub const NO_LOCAL_SEARCH: &str = "is not supported with no daemon for a custom embedding model, missing ONNX Runtime, a secondary store on another model tier or with no table yet, or a fractional limit over 100; use a stock tier (gmax config --model-tier small), a whole-number limit, or start the daemon (gmax watch --daemon -b)";
+pub const NO_LOCAL_SEARCH: &str = "is not supported with no daemon for a custom embedding model, missing ONNX Runtime, or a fractional limit over 100; use a stock tier (gmax config --model-tier small), a whole-number limit, or start the daemon (gmax watch --daemon -b)";
 
 /// `searchStore`'s `inProcess` branch: `localStore` and `new Searcher(
 /// vectorDb, pool).search(query, limit, {rerank, projectRoot}, {}, root)`,
@@ -401,19 +401,20 @@ pub fn local_search(
     let config = if ctx.secondary { ctx.config.clone() } else { crate::generation::config::read_global_config(&global_root()) };
     let Some(limit) = crate::search::carried_limit(limit) else { return Ok(None) };
     // A missing table is created at the first lookup, at the vector size of
-    // the global config, which a secondary store's own config may not share.
+    // the store's config (`withLocalStore(dir, fn, storeConfig().vectorDim)`).
     let new_table = !embed_local::table_exists(&ctx.lancedb_dir);
-    // The process's embedder loads the global config's tier, which a
-    // secondary store's own config may not share.
-    let same_tier = !ctx.secondary
-        || embed_local::configured_tier(&config).map(|t| t.id)
-            == embed_local::configured_tier(&crate::generation::config::read_global_config(&global_root())).map(|t| t.id);
-    if !embed_local::could_embed_tier(&config) || !same_tier || (new_table && ctx.secondary) {
+    if !embed_local::could_embed_tier(&config) {
         return Ok(None);
     }
+    // The process's embedder loads the global config's tier; a secondary
+    // store on another tier gets a pool of its own on that store's tier.
+    let other_tier = ctx.secondary
+        && embed_local::configured_tier(&config).map(|t| t.id)
+            != embed_local::configured_tier(&crate::generation::config::read_global_config(&global_root())).map(|t| t.id);
     // `Searcher.search` embeds the query before its first lookup takes the
     // store's lease, so a cancel during the embed ends the call there.
-    let embedded = embed_query(exec, query, ctx.secondary, embed_local::dense_backend(&config))?;
+    let backend = embed_local::dense_backend(&config);
+    let embedded = if other_tier { embed_query_on(exec, query, config.clone(), backend)? } else { embed_query(exec, query, ctx.secondary, backend)? };
     // `localStore` checks the cancel once the store is open, and the
     // `Searcher` stops on `mcpSignal()`.
     let search = async |store: &crate::store::Store| {
@@ -426,8 +427,11 @@ pub fn local_search(
             Ok(response) => Ok(Ok(Some(response?))),
         }
     };
-    let searched: Result<Option<crate::search::SearchResponse>, Failure> =
-        if new_table { with_new_table(&ctx.lancedb_dir, search)? } else { crate::cli::project::with_local_store(&ctx.lancedb_dir, search)? };
+    let searched: Result<Option<crate::search::SearchResponse>, Failure> = match new_table {
+        true if ctx.secondary => with_new_table_at(&ctx.lancedb_dir, store_vector_dim(&ctx.config), search)?,
+        true => with_new_table(&ctx.lancedb_dir, search)?,
+        false => crate::cli::project::with_local_store(&ctx.lancedb_dir, search)?,
+    };
     searched
 }
 
@@ -441,15 +445,66 @@ fn with_new_table<T>(lancedb_dir: &str, f: impl AsyncFnOnce(&crate::store::Store
     Ok(result?)
 }
 
+/// `new VectorDB(dir, storeConfig().vectorDim)`'s width for a secondary
+/// store: its own config's, else the global config's (`readGlobalConfig()
+/// .vectorDim`).
+fn store_vector_dim(config: &Map<String, Value>) -> i32 {
+    match config.get("vectorDim").and_then(Value::as_f64).filter(|d| d.fract() == 0.0 && *d > 0.0 && *d <= i32::MAX as f64) {
+        Some(d) => d as i32,
+        None => crate::cli::embed_local::table_dim(&crate::generation::config::read_global_config(&global_root())),
+    }
+}
+
+/// [`with_new_table`] on a secondary store, whose table is made at `dim`.
+fn with_new_table_at<T>(lancedb_dir: &str, dim: i32, f: impl AsyncFnOnce(&crate::store::Store) -> anyhow::Result<T>) -> Result<T, Failure> {
+    use crate::lease::{Options, StoreLease};
+    crate::cli::project::install_lance_log();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(anyhow::Error::from)?;
+    let mut lease = StoreLease::acquire_shared(Options::new(lancedb_dir).role("gmax"))?;
+    let opened = rt.block_on(async {
+        let mut table = crate::write::table::WriteTable::connect(lancedb_dir).await?;
+        if table.open_existing().await?.is_none() {
+            crate::daemon::commands::indexing::fts::write_gate(std::path::Path::new(lancedb_dir))?;
+            table.vector_dim = dim;
+            table.ensure_table().await?;
+        }
+        crate::store::Store::open(lancedb_dir).await
+    });
+    let result = match opened {
+        Ok(store) => rt.block_on(f(&store)),
+        Err(e) => Err(e),
+    };
+    let _ = lease.release();
+    Ok(result?)
+}
+
 /// `pool.encodeQuery(query, mcpSignal())`: a cancel rejects the wait at
 /// once, while the encode runs on and writes its `[pool]` line when it ends.
 fn embed_query(exec: &Exec, query: &str, own_pool: bool, backend: Option<crate::embed::mlx::Backend>) -> Result<crate::search::Embedded, Failure> {
-    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::sync::mpsc::channel;
     let (tx, rx) = channel();
     let text = query.to_string();
     std::thread::spawn(move || {
         let _ = tx.send(crate::cli::embed_local::embed_query(&text, own_pool, backend.as_ref()));
     });
+    await_embedding(exec, rx)
+}
+
+/// [`embed_query`] on a pool of its own built for `config`, a secondary
+/// store on another tier (`embed_local::embed_query_for`).
+fn embed_query_on(exec: &Exec, query: &str, config: Map<String, Value>, backend: Option<crate::embed::mlx::Backend>) -> Result<crate::search::Embedded, Failure> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let text = query.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::cli::embed_local::embed_query_for(&config, &text, backend.as_ref()));
+    });
+    await_embedding(exec, rx)
+}
+
+/// The embedding from the thread that runs it, with cancels checked while
+/// it runs.
+fn await_embedding(exec: &Exec, rx: std::sync::mpsc::Receiver<anyhow::Result<crate::search::Embedded>>) -> Result<crate::search::Embedded, Failure> {
+    use std::sync::mpsc::RecvTimeoutError;
     loop {
         match rx.recv_timeout(std::time::Duration::from_millis(20)) {
             Ok(embedded) => return Ok(embedded?),

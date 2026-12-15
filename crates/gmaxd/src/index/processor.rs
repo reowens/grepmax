@@ -206,6 +206,11 @@ impl<W: Worker> IndexProcessor<W> {
     fn failed(&self, abs_path: &str, error: &str, not_found: bool, control: Option<&BatchControl>) -> FileOutcome<PendingMeta> {
         match control {
             Some(c) if not_found && c.aborted().is_none() => FileOutcome::PureDelete,
+            // `isEmbeddingBackendUnavailable(err)`: the file waits for the
+            // backend and dispatch stops.
+            Some(c) if c.aborted().is_none() && crate::embed::mlx::backend_unavailable(error) => {
+                FileOutcome::Defer { reason: "embedding-backend-unavailable", stop: true, backend_unavailable: true }
+            }
             Some(_) => FileOutcome::Failed(error.to_string()),
             None if not_found => FileOutcome::PureDelete,
             None => {

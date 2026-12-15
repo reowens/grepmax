@@ -23,6 +23,7 @@
 //! by `status`'s `degraded`), and there is no poll mode to register.
 
 mod decode;
+pub mod js;
 pub mod standalone;
 
 use crate::daemon::projects::health::ProjectHealth;
@@ -70,11 +71,11 @@ pub struct WatcherInfo {
     pub fields: Vec<(String, JsValue)>,
     /// The whole value decoded; otherwise `fields` are its leading scalars.
     pub complete: bool,
-    /// An entry that is not `complete` read whole, nested `indexState`
-    /// included, when it reads.
-    pub nested: Option<Value>,
-    /// msgpackr's error for an entry the nested reader cannot read, where
-    /// Node's read of it throws too.
+    /// An entry that is not `complete` read whole, nested `indexState` and
+    /// msgpackr's extension values included, when it reads.
+    pub nested: Option<js::Js>,
+    /// The line of what Node's `listWatchers` throws at this entry: msgpackr's
+    /// error where the nested reader cannot read it, or the heartbeat check's.
     pub unread: Option<String>,
 }
 
@@ -97,12 +98,33 @@ impl WatcherInfo {
         })
     }
 
+    /// The value as Node's read gives it: [`Self::nested`], else the
+    /// fields read.
+    pub fn value(&self) -> js::Js {
+        match &self.nested {
+            Some(v) => v.clone(),
+            None => js::Js::Object(self.fields.iter().map(|(k, v)| (k.clone(), js::Js::from_scalar(v))).collect()),
+        }
+    }
+
     /// `isAlive(info)`: the process runs and its heartbeat, if any, is fresh.
     pub fn alive(&self) -> bool {
-        if !self.pid().is_some_and(process_running) {
-            return false;
+        self.check_alive().unwrap_or(true)
+    }
+
+    /// [`Self::alive`], or what the heartbeat's arithmetic throws.
+    fn check_alive(&self) -> Result<bool, js::Thrown> {
+        let Some(v) = &self.nested else {
+            if !self.pid().is_some_and(process_running) {
+                return Ok(false);
+            }
+            return Ok(!matches!(self.number("lastHeartbeat"), Some(t) if t != 0.0 && now_ms() - t > HEARTBEAT_STALE_MS));
+        };
+        if !v.get("pid").kill_pid().is_some_and(process_running) {
+            return Ok(false);
         }
-        !matches!(self.number("lastHeartbeat"), Some(t) if t != 0.0 && now_ms() - t > HEARTBEAT_STALE_MS)
+        let beat = v.get("lastHeartbeat");
+        Ok(!(beat.truthy() && now_ms() - beat.to_number()? > HEARTBEAT_STALE_MS))
     }
 }
 
@@ -271,6 +293,14 @@ impl WatcherStore {
         let all = self.entries()?;
         if include_stale {
             return Ok(all);
+        }
+        // A heartbeat check that throws ends Node's loop before its prune:
+        // the entry keeps what it threw, for `watch status` to print.
+        let mut all = all;
+        if let Some(i) = all.iter().position(|w| w.unread.is_none() && w.check_alive().is_err()) {
+            let thrown = all[i].check_alive().err().map(|t| t.line());
+            all[i].unread = thrown;
+            return Ok(all.into_iter().filter(|w| w.unread.is_some() || w.alive()).collect());
         }
         let (alive, dead): (Vec<_>, Vec<_>) = all.into_iter().partition(WatcherInfo::alive);
         for info in dead {

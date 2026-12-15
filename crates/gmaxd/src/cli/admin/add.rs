@@ -1,9 +1,9 @@
 //! `src/commands/add.ts`: refuse blocked roots and worktrees, absorb child
 //! projects on `--force`, write the marker and a pending entry, then index
 //! through the daemon's `add`, or in-process when no daemon may be started
-//! or none came up (`no_daemon`). A run that indexes on the gemma2 tier or a
-//! custom embedding model with no daemon is refused before anything is
-//! written (`no_daemon::refusal`). Missing models and grammars are downloaded first
+//! or none came up (`no_daemon`). A run that indexes on an embedding
+//! generation that does not resolve with no daemon is refused before
+//! anything is written (`no_daemon::refusal`). Missing models and grammars are downloaded first
 //! (`download.rs`), as Node's `ensureSetup` and `ensureGrammars` do.
 
 use super::index_local::{Progress, Spinner, local_sync, stamp};

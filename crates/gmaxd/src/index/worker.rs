@@ -140,3 +140,64 @@ pub fn process_with(
     }
     Ok(FileResult { hash, mtime_ms, size, should_delete: false, records, reused: embedded.reused })
 }
+
+/// `processFile` on the MLX sidecar first (an embed mode other than `cpu`):
+/// the gemma2 tier's document side ([`embed_rows_gemma2`]) when `backend`
+/// carries its contract, else [`crate::embed::embed_rows_mlx`].
+pub fn process_mlx(
+    embedder: &Embedder,
+    abs_path: &str,
+    project_root: &str,
+    reusable_keys: Option<&HashSet<String>>,
+    stop: &dyn Fn() -> bool,
+    client: &crate::embed::mlx::Client,
+    backend: &crate::embed::mlx::Backend,
+    warned: &std::sync::atomic::AtomicBool,
+) -> Result<FileResult, WorkerError> {
+    process_with(abs_path, project_root, |rows| {
+        if backend.contract.is_some() {
+            embed_rows_gemma2(embedder, rows, project_root, abs_path, stop, client, backend)
+        } else {
+            crate::embed::embed_rows_mlx(embedder, rows, reusable_keys, stop, client, backend, warned)
+        }
+    })
+}
+
+/// `computeHybrid` as the gemma2 tier runs it: no row is reused (the dense
+/// input holds the file's title, which a content-only reuse key cannot
+/// vouch for), the sidecar embeds each row's `gemma2Document` text in
+/// batches of the MLX request size, and ColBERT the row's own text. A batch
+/// the sidecar does not answer fails the file: the tier never falls back to
+/// ONNX (`isOnnxFallbackCompatible`).
+pub fn embed_rows_gemma2(
+    embedder: &Embedder,
+    rows: &[crate::chunk::chunker::PreparedRow],
+    project_root: &str,
+    file: &str,
+    stop: &dyn Fn() -> bool,
+    client: &crate::embed::mlx::Client,
+    backend: &crate::embed::mlx::Backend,
+) -> anyhow::Result<crate::embed::EmbeddedRows> {
+    let documents =
+        rows.iter().map(|r| crate::generation::gemma2_document(&r.content, project_root, file)).collect::<anyhow::Result<Vec<_>>>()?;
+    let mut embeddings = Vec::with_capacity(rows.len());
+    for (batch, texts) in rows.chunks(crate::embed::mlx_batch_size()).zip(documents.chunks(crate::embed::mlx_batch_size())) {
+        if stop() {
+            anyhow::bail!("The operation was aborted");
+        }
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let Some(dense) = client.embed(&texts, backend)? else {
+            anyhow::bail!(
+                "MLX embedding model {} is unavailable; ONNX fallback is disabled for this custom embedding generation",
+                backend.model
+            );
+        };
+        for (row, vector) in batch.iter().zip(dense) {
+            if stop() {
+                anyhow::bail!("The operation was aborted");
+            }
+            embeddings.push(Some(embedder.embed_with(&row.content, vector)?));
+        }
+    }
+    Ok(crate::embed::EmbeddedRows { embeddings, reused: Vec::new() })
+}

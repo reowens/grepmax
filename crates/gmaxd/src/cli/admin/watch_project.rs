@@ -9,8 +9,10 @@
 //! `indexState`, the 30-minute idle stop and the stop on SIGINT or SIGTERM.
 //! It runs the configured `small` or `standard` tier, through the MLX
 //! sidecar first for an embed mode other than `cpu`, after downloading
-//! missing models; the gemma2 tier and a custom embedding model are refused
-//! (`embed_local::could_sync`).
+//! missing models; a custom MLX model runs on the sidecar alone, its files
+//! deferred while the sidecar does not answer, as Node's worker and batch
+//! processor do. Only an embedding generation that does not resolve is
+//! refused (`embed_local::could_sync`).
 
 use super::opt;
 use super::procs::{is_process_running, watcher_covering_path};

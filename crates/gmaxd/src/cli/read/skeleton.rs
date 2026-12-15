@@ -1,9 +1,9 @@
 //! `src/commands/skeleton.ts`: a file's signatures without bodies, found by
 //! path, by symbol or by a search query. Query mode with no daemon searches
-//! in this process (`cli::embed_local`), and `--sync` with no daemon syncs
+//! in this process (`embed_local::search_project`), and `--sync` with no daemon syncs
 //! in this process too (`index_local::local_sync`). Refused with no daemon:
-//! a sync or query mode where `embed_local` cannot embed (a custom
-//! embedding model, the gemma2 tier for a sync, no ONNX Runtime). A first run downloads the models first (`ensureSetup`,
+//! a sync where the embedding generation does not resolve
+//! (`embed_local::could_sync`). A first run downloads the models first (`ensureSetup`,
 //! `cli::admin::download`). A store with no table gets one, as Node's first
 //! lookup makes it.
 
@@ -276,31 +276,22 @@ fn lookup_skeleton(root: &str, path: Option<&str>, symbol: Option<&str>) -> Resu
 }
 
 /// `searchFiles(projectRoot, lancedbDir, query, limit)`: the daemon's
-/// `search`, else `Searcher.search` in this process. `None` when this
-/// process cannot embed (see `embed_local`).
-fn search_files(root: &str, query: &str, limit: i64) -> Result<Option<Vec<Value>>, Failure> {
+/// `search`, else `Searcher.search` in this process, whose failures (the
+/// query's embedding, the worker's refusal) end the command as Node's do.
+fn search_files(root: &str, query: &str, limit: i64) -> Result<Vec<Value>, Failure> {
     let cmd = json!({"cmd": "search", "projectRoot": root, "query": query, "limit": limit, "pathPrefix": root});
-    let mut unsupported = false;
-    let data = with_store_read(
+    with_store_read(
         "skeleton search",
         StoreRead {
             daemon: &mut || ipc::send(&cmd, Some(60_000)),
-            in_process: &mut || match embed_local::search_project(root, query, limit as f64, false) {
-                Ok(Some(data)) => Ok(data),
-                Ok(None) => {
-                    unsupported = true;
-                    Ok(vec![])
-                }
-                Err(f) => Err(f),
-            },
+            in_process: &mut || embed_local::search_project(root, query, limit as f64, false),
             render: &mut |resp| Ok(resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default()),
             fallback_on_oversize: false,
             extra_fallback: None,
             daemon_error_message: None,
             skip_daemon: false,
         },
-    )?;
-    Ok(if unsupported { None } else { Some(data) })
+    )
 }
 
 /// `syncIndex`: the daemon's `ensure-project` with its progress, or with no
@@ -462,9 +453,7 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
 
     let parsed = parse_int(opt_str(inv, "limit").unwrap_or("3"));
     let limit = (if parsed.is_nan() || parsed == 0.0 { 3.0 } else { parsed }).min(10.0) as i64;
-    let Some(data) = search_files(root, &target, limit)? else {
-        return Ok(refuse(&format!("skeleton of a search query with no daemon running is not supported here: {}", embed_local::cannot_embed())));
-    };
+    let data = search_files(root, &target, limit)?;
     if data.is_empty() {
         crate::cli::out::error(&format!("No results found for: {target}"));
         return Ok(1);

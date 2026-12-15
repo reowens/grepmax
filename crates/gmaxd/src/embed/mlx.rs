@@ -36,6 +36,25 @@ pub struct Backend {
     pub contract: Option<String>,
 }
 
+/// Whether a worker's error is one `computeHybrid` throws as
+/// `EmbeddingBackendUnavailableError`: the sidecar not answering for a
+/// backend with no ONNX fallback, or stopping partway through a file.
+pub fn backend_unavailable(error: &str) -> bool {
+    error.starts_with("MLX embedding model ")
+        && (error.ends_with(" is unavailable; ONNX fallback is disabled for this custom embedding generation")
+            || error.ends_with(" became unavailable during this embedding operation"))
+}
+
+impl Backend {
+    /// `isOnnxFallbackCompatible` for the generation this backend embeds
+    /// for: a `small` or `standard` tier's own MLX model at its width. Never
+    /// for gemma2 or a custom embedding model, whose worker throws where the
+    /// sidecar answers nothing.
+    pub fn onnx_fallback(&self) -> bool {
+        self.contract.is_none() && crate::generation::MODEL_TIERS.iter().any(|t| t.id != "gemma2" && t.mlx_model == self.model && t.vector_dim == self.dim)
+    }
+}
+
 /// `MlxHttpResult`.
 #[derive(Debug, Default)]
 pub struct HttpResult {
@@ -447,5 +466,21 @@ mod tests {
     fn cpu_mode_never_calls() {
         let b = Backend { mode: "cpu".into(), ..small() };
         assert!(Client::new().embed(&["x"], &b).unwrap().is_none());
+    }
+
+    /// `isOnnxFallbackCompatible`: only a small or standard tier's own MLX
+    /// model at its width may fall back to ONNX.
+    #[test]
+    fn falls_back_only_on_a_stock_tier() {
+        let tier = |model: &str, dim: u64| Backend { mode: "gpu".into(), model: model.into(), dim, contract: None };
+        assert!(tier("ibm-granite/granite-embedding-small-english-r2", 384).onnx_fallback());
+        assert!(tier("ibm-granite/granite-embedding-english-r2", 768).onnx_fallback());
+        assert!(!tier("ibm-granite/granite-embedding-english-r2", 384).onnx_fallback());
+        assert!(!tier("me/my-mlx", 384).onnx_fallback());
+        let gemma = Backend { contract: Some("c".into()), ..tier("mlx-community/embeddinggemma-2-bf16", 768) };
+        assert!(!gemma.onnx_fallback());
+        assert!(backend_unavailable("MLX embedding model me/my-mlx is unavailable; ONNX fallback is disabled for this custom embedding generation"));
+        assert!(backend_unavailable("MLX embedding model m became unavailable during this embedding operation"));
+        assert!(!backend_unavailable("Worker exited unexpectedly (code 1)"));
     }
 }

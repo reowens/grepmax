@@ -4,7 +4,8 @@
 // key bytes and every list must match. Then each side lists the store the
 // other wrote. The legacy case starts from keys an older gmax wrote
 // unescaped (lmdb-js with a long string). The nested case writes a
-// per-project watcher's entry with `heartbeat`'s nested `indexState`.
+// per-project watcher's entry with `heartbeat`'s nested `indexState`, and
+// the extensions case one holding msgpackr's extension values.
 //
 // usage: node watchers.mjs --rust-test <gmaxd test binary> --out <scratch dir>
 // The test binary is the `cargo test --release -p gmaxd --no-run` one.
@@ -72,6 +73,9 @@ for (const op of ${JSON.stringify(ops)}) {
     for (const [k, v] of Object.entries(state.watcherRecovery)) if (v === null) state.watcherRecovery[k] = undefined;
     s.heartbeat(${pid}, state);
   } else if (op.op === "states") lists.push(s.listWatchers({ includeStale: true }).map((w) => w.indexState ?? null));
+  else if (op.op === "extRegister")
+    s.registerWatcher({ pid: ${pid}, projectRoot: op.root, startTime: new Date(1796887186784), status: "watching", tags: new Set(["a", 1]), pattern: /x\\//g, failure: new TypeError("bad"), sizes: new Uint16Array([1, 2]), seen: new Date(NaN), state: { at: new Date(0) } });
+  else if (op.op === "printed") lists.push(s.listWatchers({ includeStale: true }).map((w) => op.keys.map((k) => String(w[k]))));
   await s.unregisterDaemon();
 }
 // gmaxd reads a field holding undefined as null.
@@ -238,6 +242,17 @@ copy(home("nested-rust"), home("nested-node-reads-rust"));
 copy(home("nested-node"), home("nested-rust-reads-node"));
 same("nested: node reads rust's", node(home("nested-node-reads-rust"), [{ op: "states" }]), expected);
 same("nested: rust reads node's", rust(home("nested-rust-reads-node"), [{ op: "states" }]), expected);
+
+// 5. An entry holding msgpackr's extension values (a Date, a Set, a RegExp,
+// an Error, a typed array, an invalid Date), as Node's store writes them:
+// each value printed as a template string prints it, UTC fixed for a
+// Date's own string.
+process.env.TZ = "UTC";
+const extKeys = ["pid", "startTime", "tags", "pattern", "failure", "sizes", "seen", "state"];
+const extOps = [{ op: "extRegister", root: "/r/ext" }, { op: "printed", keys: extKeys }];
+const printed = node(home("ext-node"), extOps);
+copy(home("ext-node"), home("ext-rust-reads-node"));
+same("extensions: rust prints node's", rust(home("ext-rust-reads-node"), [{ op: "printed", keys: extKeys }]), printed);
 
 console.log(differences ? `${differences} different` : "0 different");
 process.exitCode = differences ? 1 : 0;

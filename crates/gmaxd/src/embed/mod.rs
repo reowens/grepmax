@@ -8,8 +8,9 @@
 //! bytes equal Node's (P4-2), with R6-0c's `[SEP]` on full dense rows.
 //!
 //! The MLX dense path (`computeHybrid`'s `mlxEmbed`) is [`embed_rows_mlx`]
-//! on the sidecar client in [`mlx`]. Not ported: the gemma2 tier (its title
-//! prefix, and no reuse) and `remoteEmbedding` (chunk without embedding).
+//! on the sidecar client in [`mlx`]; the gemma2 tier's (its title prefix,
+//! and no reuse) is `index::worker::embed_rows_gemma2`. Not ported:
+//! `remoteEmbedding` (chunk without embedding).
 
 pub mod mlx;
 
@@ -231,10 +232,16 @@ impl Embedder {
     /// Another set of sessions, as each pool worker loads its own models, in
     /// this process's environment: ONNX Runtime allows 1 per process.
     pub fn sibling(&self, models: &Path, threads: usize) -> Result<Self> {
+        self.sibling_for(models, threads, &self.dense_model, self.vector_dim)
+    }
+
+    /// [`Self::sibling`] on another model tier's dense model, as a pool
+    /// built for another store's generation loads it.
+    pub fn sibling_for(&self, models: &Path, threads: usize, dense_model: &str, vector_dim: usize) -> Result<Self> {
         let mut embedder = Self::unloaded(models, &self.ort_lib, threads);
-        embedder.dense_model = self.dense_model.clone();
-        embedder.vector_dim = self.vector_dim;
-        let _ = embedder.loaded.set(Loaded::new(self.loaded()?.env.clone(), models, &self.dense_model)?);
+        embedder.dense_model = dense_model.to_string();
+        embedder.vector_dim = vector_dim;
+        let _ = embedder.loaded.set(Loaded::new(self.loaded()?.env.clone(), models, dense_model)?);
         embedder.open_both()?;
         Ok(embedder)
     }
@@ -466,7 +473,7 @@ pub fn embed_rows_until(
 
 /// `computeHybrid`'s request size for MLX: `GMAX_WORKER_BATCH_SIZE` held to
 /// 4..16, else 16.
-fn mlx_batch_size() -> usize {
+pub fn mlx_batch_size() -> usize {
     let n = crate::cli::read::common::parse_int(&std::env::var("GMAX_WORKER_BATCH_SIZE").unwrap_or_default());
     if n.is_finite() && n > 0.0 { n.clamp(4.0, 16.0) as usize } else { 16 }
 }
@@ -475,7 +482,9 @@ fn mlx_batch_size() -> usize {
 /// `cpu` (`computeHybrid`): the rows to embed go to the sidecar in batches;
 /// a batch it does not answer falls back to the ONNX dense model, logged
 /// once per worker through `warned`, and the rest of the file stays there.
-/// MLX failing after it answered earlier in the file fails the file.
+/// MLX failing after it answered earlier in the file fails the file, and
+/// so does any batch it does not answer for a backend with no ONNX
+/// fallback (gemma2 or a custom MLX model, [`mlx::Backend::onnx_fallback`]).
 pub fn embed_rows_mlx(
     embedder: &Embedder,
     rows: &[crate::chunk::chunker::PreparedRow],
@@ -506,6 +515,9 @@ pub fn embed_rows_mlx(
         }
         let texts: Vec<&str> = batch.iter().map(|&i| rows[i].content.as_str()).collect();
         let dense = if onnx == Some(true) { None } else { client.embed(&texts, backend)? };
+        if dense.is_none() && !backend.onnx_fallback() {
+            anyhow::bail!("MLX embedding model {} is unavailable; ONNX fallback is disabled for this custom embedding generation", backend.model);
+        }
         if dense.is_none() && onnx == Some(false) {
             anyhow::bail!("MLX embedding model {} became unavailable during this embedding operation", backend.model);
         }

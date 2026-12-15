@@ -111,6 +111,18 @@ pub fn gemma2_query(text: &str) -> String {
     format!("{prefix}{text}")
 }
 
+/// `gemma2Document(text, projectRoot, file)`: what the sidecar embeds for a
+/// chunk on the gemma2 tier, titled `<project folder>/<posix path in it>`.
+/// A file that is not inside its project, or is the project itself, fails.
+pub fn gemma2_document(text: &str, project_root: &str, file: &str) -> Result<String> {
+    use crate::walk::node_path;
+    let relative = node_path::relative(project_root, &crate::paths::resolve(project_root, file));
+    if relative.is_empty() || !node_path::rel_inside(&relative) {
+        bail!("Gemma document must belong to its project");
+    }
+    Ok(format!("title: {}/{} | text: {text}", node_path::basename(project_root), node_path::to_slash(relative)))
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

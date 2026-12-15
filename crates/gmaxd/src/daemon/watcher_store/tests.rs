@@ -63,7 +63,7 @@ fn a_standalone_entry_gives_its_leading_fields() {
     assert_eq!(info.pid(), Some(77.0));
     assert_eq!(info.status(), Some("watching"));
     assert_eq!(info.fields.len(), 5);
-    let nested = info.nested.expect("the nested reader reads it whole");
+    let nested = info.nested.expect("the nested reader reads it whole").to_json();
     assert_eq!(nested["indexState"], serde_json::json!({"indexing": false, "pendingFiles": 0, "queue": {"live": 1}}));
     assert_eq!(nested["indexStateAt"].as_f64(), Some(T));
 }
@@ -74,21 +74,47 @@ fn a_standalone_entry_gives_its_leading_fields() {
 fn the_nested_reader_gives_msgpackrs_error() {
     let whole = unhex(NODE_STANDALONE);
     let err = |b: &[u8]| decode::read_nested(b).unwrap_err();
-    assert_eq!(err(&whole[..whole.len() - 4]).as_deref(), Some("Unexpected end of MessagePack data"));
+    assert_eq!(err(&whole[..whole.len() - 4]).as_deref(), Some("Error: Unexpected end of MessagePack data"));
     // Cut at a value's first byte: the last field, `indexStateAt`, is 9 bytes.
-    assert_eq!(err(&whole[..whole.len() - 9]).as_deref(), Some("Unexpected end of MessagePack data"));
+    assert_eq!(err(&whole[..whole.len() - 9]).as_deref(), Some("Error: Unexpected end of MessagePack data"));
     let mut trailing = whole.clone();
     trailing.push(0xc0);
-    assert!(err(&trailing).unwrap().starts_with(r#"Data read, but end of buffer not reached {"pid":77,"#));
-    // `{ a: <ext> }` as a map: an unknown type, a fixext 1, and a Date.
+    assert!(err(&trailing).unwrap().starts_with(r#"Error: Data read, but end of buffer not reached {"pid":77,"#));
+    // `{ a: <ext> }` as a map: an unknown type and a fixext 1 throw.
     let map = |v: &[u8]| [&[0x81, 0xa1, b'a'][..], v].concat();
-    assert_eq!(err(&map(&[0xd5, 0x01, 0, 0])).as_deref(), Some("Unknown extension type 1"));
-    assert_eq!(err(&map(&[0xd4, 0x02, 0])).as_deref(), Some("Unknown extension 2"));
-    assert_eq!(err(&map(&[0xd6, 0xff, 0, 0, 0, 1])), None);
+    assert_eq!(err(&map(&[0xd5, 0x01, 0, 0])).as_deref(), Some("Error: Unknown extension type 1"));
+    assert_eq!(err(&map(&[0xd4, 0x02, 0])).as_deref(), Some("Error: Unknown extension 2"));
     // 0xc1, a Buffer and a record id with no structure.
     assert_eq!(decode::nested(&map(&[0xc1])).unwrap()["a"], serde_json::json!({}));
     assert_eq!(decode::nested(&map(&[0xc4, 1, b'x'])).unwrap()["a"], "x");
     assert_eq!(decode::nested(&map(&[0x4f])).unwrap()["a"], 79);
+}
+
+/// msgpackr's built-in extensions read into the values Node holds, and
+/// print as its template strings print them.
+#[test]
+fn the_nested_reader_reads_msgpackrs_extensions() {
+    use super::js::Js;
+    let map = |v: &[u8]| [&[0x81, 0xa1, b'a'][..], v].concat();
+    let a = |v: &[u8]| decode::read_nested(&map(v)).unwrap().get("a").clone();
+    assert_eq!(a(&[0xd6, 0xff, 0, 0, 0, 1]), Js::Date(1000.0));
+    assert_eq!(a(&[0xd4, 0x00, 0x07]), Js::Undefined);
+    assert_eq!(a(&[0xd4, 0x42, 0xff]).to_str(), "-1");
+    // A Set, an Error and a RegExp read the value after their data.
+    assert_eq!(a(&[0xd4, 0x73, 0, 0x92, 1, 2]), Js::Set(vec![Js::Number(1.0), Js::Number(2.0)]));
+    assert_eq!(a(&[0xd4, 0x65, 0, 0x92, 0xa9, b'T', b'y', b'p', b'e', b'E', b'r', b'r', b'o', b'r', 0xa1, b'x']).to_str(), "TypeError: x");
+    assert_eq!(a(&[0xd4, 0x78, 0, 0x92, 0xa2, b'a', b'/', 0xa1, b'g']).to_str(), "/a\\/g");
+    // A typed array: an Int16Array of 1 and 2.
+    assert_eq!(a(&[0xc7, 5, 0x74, 3, 1, 0, 2, 0]).to_str(), "1,2");
+    // A structured clone id, then a pointer to it.
+    let both = [&[0x82, 0xa1, b'a', 0xd6, 0x69, 0, 0, 0, 1, 0xa1, b'x', 0xa1, b'b', 0xd6, 0x70, 0, 0, 0, 1][..]].concat();
+    assert_eq!(decode::read_nested(&both).unwrap().get("b"), &Js::Str("x".into()));
+    let err = |v: &[u8]| decode::read_nested(&map(v)).unwrap_err();
+    assert_eq!(err(&[0xd6, 0x70, 0, 0, 0, 9]).as_deref(), Some("TypeError: Cannot set properties of undefined (setting 'used')"));
+    assert_eq!(err(&[0xd4, 0x74, 99]).as_deref(), Some("Error: Could not find typed array for code 99"));
+    // A string bundle: the body's `c1 <n>` strings come from after it.
+    let bundled = [&[0xd6, 0x62, 0, 0, 0, 9, 0x92, 0xc1, 0x01, 0xc1, 0xff][..], &[0xa1, b'y', 0xa1, b'x']].concat();
+    assert_eq!(decode::read_nested(&bundled).unwrap(), Js::Array(vec![Js::Str("x".into()), Js::Str("y".into())]));
 }
 
 /// `heartbeat`'s entry with a recovery and a queue, as Node wrote it
@@ -405,7 +431,20 @@ fn watchers_differential() {
                 store.heartbeat_standalone(e, index_state(&health)).unwrap();
             }
             "states" => lists.push(Value::Array(
-                store.list(true).unwrap().into_iter().map(|w| w.nested.and_then(|v| v.get("indexState").cloned()).unwrap_or(Value::Null)).collect(),
+                store.list(true).unwrap().into_iter().map(|w| w.nested.map_or(Value::Null, |v| v.get("indexState").to_json())).collect(),
+            )),
+            // Each entry's `keys` as Node's template strings print them,
+            // msgpackr's extension values included.
+            "printed" => lists.push(Value::Array(
+                store
+                    .list(true)
+                    .unwrap()
+                    .into_iter()
+                    .map(|w| {
+                        let v = w.value();
+                        op["keys"].as_array().unwrap().iter().map(|k| Value::String(v.get(k.as_str().unwrap()).to_str())).collect()
+                    })
+                    .collect(),
             )),
             "heartbeat" => store.heartbeat().unwrap(),
             "unregisterRoot" => store.unregister_root(root),

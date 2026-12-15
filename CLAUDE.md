@@ -497,9 +497,7 @@ command, option or help text changes) and prints Node's help and errors.
 
 - **Node never runs:** every command runs in Rust (the groups' `COMMANDS` in `cli/commands/`,
   `cli/read/`, `cli/admin/`, `cli/mcp/`). A case gmax does not support (with no daemon, a
-  custom embedding model or missing ONNX Runtime, `embed_local::cannot_embed`; indexing on
-  the gemma2 tier, `embed_local::cannot_sync`; a `watch status` entry holding a msgpackr
-  extension value) is refused with `cli::refuse`: 1 line `gmax: ...` on stderr, exit 2,
+  custom embedding model or missing ONNX Runtime, `embed_local::cannot_embed`) is refused with `cli::refuse`: 1 line `gmax: ...` on stderr, exit 2,
   before anything else prints. The MCP tools answer those cases with a tool error
   (`mcp::exec::NO_LOCAL_SEARCH`).
 - **The package folder** (`cli::package_root`): `GMAX_PACKAGE_ROOT` (the launcher sets it;
@@ -527,8 +525,12 @@ command, option or help text changes) and prints Node's help and errors.
   `GMAX_GEMMA_PROFILE=1` on another tier, gets the lines Node's pool writes when its worker
   throws at start, then the query's embedding failure (`embed_local::worker_refusal`);
   the gemma2 profile itself asks the sidecar with `gemma2Query`'s prefix on the dense text
-  alone and never falls back to ONNX (`Encoder::encode_query_mlx`), and an in-process sync on
-  gemma2 is refused. An in-process sync on `standard` embeds with that tier's model, creates
+  alone and never falls back to ONNX (`Encoder::encode_query_mlx`). An in-process sync on
+  gemma2 off its profile fails each file with the pool's lines for a worker that exits at
+  start, counting respawns to Node's limit of 10 across the sync and the query
+  (`embed_local::crashed_task`); on the profile the sidecar embeds each chunk's
+  `gemma2Document` text (`title: <project>/<path> | text: ...`), ColBERT the chunk itself, with
+  no vector reuse and no ONNX fallback (`index::worker::embed_rows_gemma2`). An in-process sync on `standard` embeds with that tier's model, creates
   the table at the configured `vectorDim` and stamps the standard generation
   (`embed_local::sync_generation`, `generation::configured_mark_for`). Missing models
   fail as the query's embedding in `context` and `investigate`, as in Node's worker; `search`

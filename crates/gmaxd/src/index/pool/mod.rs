@@ -381,9 +381,9 @@ fn process_on(
     stop: &dyn Fn() -> bool,
 ) -> Result<FileResult, WorkerError> {
     match mlx() {
-        Some((client, backend)) => crate::index::worker::process_with(abs_path, project_root, |rows| {
-            crate::embed::embed_rows_mlx(embedder, rows, reusable_keys, stop, client, backend, &MLX_WARNED)
-        }),
+        Some((client, backend)) => {
+            crate::index::worker::process_mlx(embedder, abs_path, project_root, reusable_keys, stop, client, backend, &MLX_WARNED)
+        }
         None => EmbedWorker { embedder: embedder.clone() }.process_file_until(abs_path, project_root, reusable_keys, stop),
     }
 }

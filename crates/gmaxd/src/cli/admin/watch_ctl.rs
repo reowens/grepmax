@@ -1,9 +1,9 @@
 //! `gmax watch status`, `watch stop` and `watch restart`
-//! (`src/commands/watch.ts`). `status` reads a per-project watcher's nested
-//! `indexState` whole (`watcher_store::decode::read_nested`); on an entry Node's
-//! read throws on it fails as Node does, and one that holds a value msgpackr
-//! reads and it has no form for (a Date or another of msgpackr's built-in
-//! extensions) is refused. `watch pin` and `unpin`
+//! (`src/commands/watch.ts`). `status` reads a per-project watcher's entry
+//! whole as msgpackr reads it (`watcher_store::decode::read_nested`), its
+//! built-in extension values (a Date, a BigInt, a Set, ...) included, and
+//! prints each as Node's template strings do; on an entry Node's read or
+//! printing throws on it fails as Node does. `watch pin` and `unpin`
 //! take and drop the daemon's pin lease on a registered project.
 
 use super::daemon_restart::{RestartResult, format_restart_result, restart_daemon, spawn_daemon_process, systemd_service_unit};
@@ -15,6 +15,7 @@ use crate::cli::ipc;
 use crate::cli::out::{error, js_number, json_stringify, log, warn};
 use crate::cli::parse::Invocation;
 use crate::cli::store_access::{daemon_bypassed, js_string, store_write_denied_notice};
+use crate::daemon::watcher_store::js::{Js, Thrown};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -170,41 +171,15 @@ fn status() -> i32 {
     // An entry Node's `listWatchers` throws on ends the command after the
     // daemon's lines, as Node's uncaught error does.
     let unread = watchers.iter().find_map(|w| w.unread.clone());
-    if let Some(w) = watchers.iter().find(|w| !w.complete && w.nested.is_none()).filter(|_| unread.is_none()) {
-        let pid = w.pid().map_or_else(|| "unknown".into(), js_number);
-        return crate::cli::refuse(&format!(
-            "watch status cannot show the per-project watcher with PID {pid}: its entry holds a msgpackr extension value (such as a Date) that gmax does not read"
-        ));
-    }
     let mut lines = if ok(&resp) { daemon_lines(&resp) } else { vec![] };
-    if let Some(message) = unread {
-        for line in lines {
-            log(&line);
-        }
-        return crate::cli::commands::uncaught(message);
+    if let Some(line) = unread {
+        return thrown(lines, &line);
     }
     if !watchers.is_empty() {
         lines.push("Per-project watchers:".into());
         for w in &watchers {
-            let field = |k: &str| w.fields.iter().find(|(n, _)| n == k).map(|(_, v)| v);
-            let num = |k: &str| match field(k) {
-                Some(crate::meta::codec::JsValue::Number(n)) => *n,
-                _ => f64::NAN,
-            };
-            let root = match field("projectRoot") {
-                Some(crate::meta::codec::JsValue::Str(s)) => s.clone(),
-                _ => "undefined".into(),
-            };
-            let age = ((now_ms() - num("startTime")) / 60000.0).floor();
-            lines.push(format!("  - PID: {} | Root: {root} | Running: {}m", js_number(num("pid")), js_number(age)));
-            let state = w.nested.as_ref().and_then(|v| v.get("indexState"));
-            if let Some(recovery) = format_watcher_recovery(state.and_then(|s| s.get("watcherRecovery"))) {
-                let at = w.nested.as_ref().and_then(|v| v.get("indexStateAt")).filter(|v| truthy(Some(v)));
-                lines.push(format!("    health sample: {}", at.map_or_else(|| "unknown".into(), iso_of)));
-                lines.push(format!("    recovery: {recovery}"));
-                if let Some(queue) = state.and_then(|s| s.get("queue")).filter(|q| truthy(Some(q))) {
-                    lines.push(format!("    queue: {}", format_watch_queue(queue)));
-                }
+            if let Err(t) = watcher_lines(&w.value(), &mut lines) {
+                return thrown(lines, &t.line());
             }
         }
     }
@@ -215,6 +190,82 @@ fn status() -> i32 {
         log(&line);
     }
     0
+}
+
+/// The lines printed so far, then the error Node leaves uncaught, which
+/// starts with `line`.
+fn thrown(lines: Vec<String>, line: &str) -> i32 {
+    for l in lines {
+        log(&l);
+    }
+    error(line);
+    1
+}
+
+/// 1 per-project watcher's lines in `watch status`, from the entry as Node
+/// reads it (msgpackr's extension values included); `Err` is what Node's
+/// loop throws at it, after the lines already pushed.
+fn watcher_lines(w: &Js, lines: &mut Vec<String>) -> Result<(), Thrown> {
+    let age = ((now_ms() - w.get("startTime").to_number()?) / 60000.0).floor();
+    lines.push(format!("  - PID: {} | Root: {} | Running: {}m", w.get("pid").to_str(), w.get("projectRoot").to_str(), js_number(age)));
+    let state = w.get("indexState");
+    let Some(recovery) = recovery_line(state.opt("watcherRecovery")) else { return Ok(()) };
+    let at = w.get("indexStateAt");
+    let sample = if at.truthy() { at.iso()? } else { "unknown".into() };
+    lines.push(format!("    health sample: {sample}"));
+    lines.push(format!("    recovery: {recovery}"));
+    let queue = state.opt("queue");
+    if queue.truthy() {
+        lines.push(format!("    queue: {}", queue_line(queue)?));
+    }
+    Ok(())
+}
+
+/// `formatWatcherRecovery(state)` over a value as Node reads it.
+fn recovery_line(s: &Js) -> Option<String> {
+    if !s.truthy() {
+        return None;
+    }
+    let or = |v: &Js, d: &str| if v.nullish() { d.to_string() } else { v.to_str() };
+    let scan = s.get("lastScan");
+    let e = s.get("exclusions");
+    let exclusions = if e.truthy() {
+        format!(
+            "{}:{}+{}:{}",
+            if e.get("attached").truthy() { "attached" } else { "detached" },
+            e.get("literalCount").to_str(),
+            e.get("filterCount").to_str(),
+            e.get("fingerprint").to_str()
+        )
+    } else {
+        "unknown".into()
+    };
+    Some(format!(
+        "gaps={} covered={} outstanding={} terminalErrors={} reconciliationNeeded={} scan={}/{} exclusions={exclusions}",
+        s.get("gapCount").to_str(),
+        s.get("coveredGapCount").to_str(),
+        s.get("outstandingGapCount").to_str(),
+        s.get("terminalErrorCount").to_str(),
+        s.get("reconciliationNeeded").to_str(),
+        or(scan.opt("id"), "none"),
+        or(scan.opt("outcome"), "none"),
+    ))
+}
+
+/// `formatWatchQueue(queue)` over a value as Node reads it; a BigInt age
+/// throws at its division.
+fn queue_line(q: &Js) -> Result<String, Thrown> {
+    let age = match q.get("oldestLiveEditAgeMs") {
+        Js::Null => "none".to_string(),
+        v => format!("{}s", js_number((v.to_number()? / 1000.0).ceil())),
+    };
+    Ok(format!(
+        "live={} catchup={} cleanup={} active={} oldestLiveEdit={age}",
+        q.get("live").to_str(),
+        q.get("catchup").to_str(),
+        q.get("cleanup").to_str(),
+        q.get("activeFiles").to_str(),
+    ))
 }
 
 /// `ps -o command= -p <ppid>`, trimmed, or `?`.
