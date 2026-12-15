@@ -387,7 +387,7 @@ async fn search(args: &Map<String, Value>, store: &Store, root: &str) -> Result<
         filters.insert("file".into(), json!(js::string(args.get("file"))));
     }
     let filters = (!filters.is_empty()).then_some(Value::Object(filters));
-    let prefix = format!("{root}/");
+    let prefix = crate::walk::node_path::with_sep(&root);
     if let Some(denied) = embed_local::spawn_denied() {
         bail!(denied);
     }

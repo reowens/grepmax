@@ -25,7 +25,7 @@ pub fn run(inv: &Invocation) -> i32 {
 
 /// `relativeToProject(projectRoot, filePath)`.
 fn rel_to(root: &str, p: &str) -> String {
-    match p.strip_prefix(&format!("{root}/")) {
+    match p.strip_prefix(&crate::walk::node_path::with_sep(root)) {
         Some(rest) => rest.to_string(),
         None => p.to_string(),
     }

@@ -134,7 +134,7 @@ fn test_find(inv: &Invocation, root: &str) -> Result<i32, Failure> {
         return Ok(0);
     }
 
-    let rel = |p: &str| p.strip_prefix(&format!("{project_root}/")).unwrap_or(p).to_string();
+    let rel = |p: &str| p.strip_prefix(&crate::walk::node_path::with_sep(&project_root)).unwrap_or(p).to_string();
     let grouped = group_test_hits_by_file(&tests);
     let mut lines = Vec::new();
     if agent {

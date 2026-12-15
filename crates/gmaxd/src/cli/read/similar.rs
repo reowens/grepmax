@@ -172,7 +172,7 @@ fn similar(inv: &Invocation) -> Result<i32, Failure> {
         log(&format!("No similar code found for {target}."));
         return Ok(0);
     }
-    let with_slash = format!("{project_root}/");
+    let with_slash = crate::walk::node_path::with_sep(&project_root);
     let rel = |p: &str| p.strip_prefix(&with_slash).unwrap_or(p).to_string();
     let field = |r: &Value| {
         let sym = r.get("defined_symbols").and_then(Value::as_array).and_then(|a| a.first()).map(|v| s(Some(v)));

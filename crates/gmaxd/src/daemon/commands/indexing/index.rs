@@ -97,7 +97,7 @@ fn run_sync(projects: &Projects, job: Reindex) -> Result<Synced> {
             let result = initial_sync_shared(&db, &mut meta, worker, &options).await?;
             let chunk_count = if !options.dry_run && !result.degraded {
                 let table = db.ensure_table().await?;
-                Some(table.count_rows(Some(path_starts_with(&format!("{resolved}/")))).await? as f64)
+                Some(table.count_rows(Some(path_starts_with(&crate::walk::node_path::with_sep(&resolved)))).await? as f64)
             } else {
                 None
             };

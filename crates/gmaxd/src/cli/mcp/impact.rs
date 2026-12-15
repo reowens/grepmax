@@ -83,7 +83,7 @@ fn impact(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, target: &str) 
         return Ok(ok(&format_rollup_agent(&r, &RollupOpts { target, root: &root, include_tests: true }), None));
     }
 
-    let prefix = format!("{root}/");
+    let prefix = crate::walk::node_path::with_sep(&root);
     let rel = |p: &str| p.strip_prefix(&prefix).map(String::from).unwrap_or_else(|| p.to_string());
     let non_test: Vec<&Value> = deps.iter().filter(|d| !is_test_path(&s(d.get("file")))).collect();
     let mut sections = vec![format!("Impact analysis for {target}:\n")];
