@@ -360,8 +360,9 @@ impl LlmServer {
 
 /// `resourceBudget.check(pid)`, `pid` being Node's `number | null`: off
 /// macOS admitted, on macOS the ledger's check of the adopted process.
+/// Tests never read or write the user's own ledger, here or below.
 pub(crate) fn budget_check(pid: Option<i32>) -> Result<(), Refusal> {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && !cfg!(test) {
         return Budget::daemon().check_pid(Some(pid.map(i64::from))).map(|_| ());
     }
     Ok(())
@@ -369,7 +370,7 @@ pub(crate) fn budget_check(pid: Option<i32>) -> Result<(), Refusal> {
 
 /// `resourceBudget.reserve(mb, kind)`: off macOS only the size is checked.
 pub(crate) fn budget_reserve(mb: f64, kind: &str) -> Result<Reservation, Refusal> {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && !cfg!(test) {
         return Budget::daemon().reserve(mb, kind);
     }
     if !mb.is_finite() || mb <= 0.0 || mb > DEFAULT_RESOURCE_BUDGET_MB {
@@ -380,7 +381,7 @@ pub(crate) fn budget_reserve(mb: f64, kind: &str) -> Result<Reservation, Refusal
 
 /// `reservation.attach(pid, true)`: the spawned group takes the charge.
 pub(crate) fn budget_attach(reservation: &mut Reservation, pid: i32) -> Result<(), Refusal> {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && !cfg!(test) {
         return reservation.attach(&Budget::daemon(), i64::from(pid), true);
     }
     Ok(())

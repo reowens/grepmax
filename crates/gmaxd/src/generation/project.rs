@@ -149,11 +149,22 @@ fn parse_rebuild_journal(path: &Path) -> Result<()> {
 }
 
 /// `hasUnfinishedRebuild`: `hasUnfinishedProjectRebuild` read without
-/// writing. A journal file (valid or not) or a valid temp journal that
-/// `loadRebuildJournal` would promote is a rebuild; any error answers true.
-/// Node also takes the registry lock, deletes invalid temps and promotes the
-/// valid one; gmaxd writes neither, and a held lock is not seen.
+/// writing a journal. A journal file (valid or not) or a valid temp journal
+/// that `loadRebuildJournal` would promote is a rebuild; any error answers
+/// true. As `withRegistryLock` does, a missing `projects.json` is created
+/// empty first. Node also takes the registry lock, deletes invalid temps and
+/// promotes the valid one; gmaxd does neither, and a held lock is not seen.
 pub fn rebuild_pending(home: &Path) -> bool {
+    let registry = home.join("projects.json");
+    if !registry.exists() {
+        use std::io::Write;
+        let created = std::fs::create_dir_all(home)
+            .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&registry))
+            .and_then(|mut f| f.write_all(b"[]\n"));
+        if created.is_err_and(|e| e.kind() != std::io::ErrorKind::AlreadyExists) {
+            return true;
+        }
+    }
     let prefix = format!("{REBUILD_JOURNAL}.");
     let temps: Vec<PathBuf> = match std::fs::read_dir(home) {
         Ok(dir) => dir

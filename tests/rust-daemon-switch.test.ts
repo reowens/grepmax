@@ -172,6 +172,22 @@ describe("the daemon switch, set", () => {
     expect(file).toBe(b);
     expect(argv.slice(0, 2)).toEqual(["gmaxd", "serve"]);
   });
+  it("starts gmaxd read-only with --read-only 1, needing no ONNX Runtime", () => {
+    const execve = vi.fn();
+    const b = binary();
+    real.execRustDaemonIfSwitched({
+      version: "1",
+      config: { gmaxd: b },
+      readOnly: true,
+      paths,
+      ortLib: path.join(dir, "none.so"),
+      platform: "linux",
+      execve: execve as never,
+    });
+    const [file, argv] = execve.mock.calls[0];
+    expect(file).toBe(b);
+    expect(argv.slice(-4)).toEqual(["--daemon-version", "1", "--read-only", "1"]);
+  });
   it("defaults to PATHS and onnxruntime-node's library", () => {
     const argv = real.rustDaemonArgv({
       version: "1",
@@ -199,9 +215,6 @@ describe("the daemon switch, set", () => {
     );
     expect(run({ config: { gmaxd: "gmaxd" } })).toThrow(
       "which is not an absolute path",
-    );
-    expect(run({ config: { gmaxd: binary() }, readOnly: true })).toThrow(
-      "gmaxd has no read-only start",
     );
     expect(run({ config: { gmaxd: binary() }, platform: "darwin" })).toThrow(
       "gmaxd runs only on Linux",

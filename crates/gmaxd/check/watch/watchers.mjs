@@ -3,7 +3,8 @@
 // each side applies the same ops to its own copy of a store, and the stored
 // key bytes and every list must match. Then each side lists the store the
 // other wrote. The legacy case starts from keys an older gmax wrote
-// unescaped (lmdb-js with a long string).
+// unescaped (lmdb-js with a long string). The nested case writes a
+// per-project watcher's entry with `heartbeat`'s nested `indexState`.
 //
 // usage: node watchers.mjs --rust-test <gmaxd test binary> --out <scratch dir>
 // The test binary is the `cargo test --release -p gmaxd --no-run` one.
@@ -28,6 +29,32 @@ fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
 const pid = process.pid;
 const storeOf = (home) => path.join(home, "cache", "watchers.lmdb");
+// The `indexState` the Rust side's "standalone" op writes
+// (daemon/watcher_store/tests.rs `watchers_differential`), in its key order.
+const NESTED_STATE = {
+  indexing: true,
+  pendingFiles: 3,
+  queue: { live: 1, catchup: 0, cleanup: 0, activeFiles: 1, oldestLiveEditAgeMs: 1500 },
+  failedFiles: 0,
+  degraded: false,
+  watcherMode: "native",
+  watcherReason: "r\x01",
+  catchupRunning: false,
+  watcherRecovery: {
+    gapCount: 2,
+    terminalErrorCount: 0,
+    coveredGapCount: 1,
+    outstandingGapCount: 1,
+    reconciliationNeeded: true,
+    lastGapAt: 5,
+    lastTerminalErrorAt: null,
+    scanCount: 1,
+    lastScan: { id: 1, startedAt: 6, gapCountAtStart: 1, terminalErrorCountAtStart: 0, outcome: "complete", finishedAt: 7 },
+    lastCompleteScan: null,
+    lastAttemptFailure: null,
+    exclusions: null,
+  },
+};
 
 function node(home, ops) {
   const script = `
@@ -38,9 +65,17 @@ for (const op of ${JSON.stringify(ops)}) {
   else if (op.op === "list") lists.push(s.listWatchers({ includeStale: op.stale }).map((w) => w.projectRoot));
   else if (op.op === "heartbeat") s.heartbeat(${pid});
   else if (op.op === "unregisterRoot") s.unregisterWatcherByRoot(op.root);
+  else if (op.op === "standalone") s.registerWatcher({ pid: ${pid}, projectRoot: op.root, startTime: 1, status: "watching" });
+  else if (op.op === "nestedHeartbeat") {
+    // \`snapshot()\` keeps every key, undefined where unset.
+    const state = ${JSON.stringify(NESTED_STATE)};
+    for (const [k, v] of Object.entries(state.watcherRecovery)) if (v === null) state.watcherRecovery[k] = undefined;
+    s.heartbeat(${pid}, state);
+  } else if (op.op === "states") lists.push(s.listWatchers({ includeStale: true }).map((w) => w.indexState ?? null));
   await s.unregisterDaemon();
 }
-console.log(JSON.stringify(lists));
+// gmaxd reads a field holding undefined as null.
+console.log(JSON.stringify(lists, (_, v) => (v === undefined ? null : v)));
 `;
   const run = spawnSync(
     path.join(repo, "node_modules/.bin/tsx"),
@@ -191,6 +226,18 @@ same(
   rust(home("legacy-rust"), legacy),
 );
 same("legacy: key bytes", keys(home("legacy-node")), keys(home("legacy-rust")));
+
+// 4. A per-project watcher's entry with a nested `indexState`: each side
+// reads back what it wrote, and the entry the other side wrote.
+// The heartbeat is its own op: lmdb-js commits the register's put later.
+const nestedOps = [{ op: "standalone", root: `${long}\x01n` }, { op: "nestedHeartbeat" }, { op: "states" }];
+const expected = [[NESTED_STATE]];
+same("nested: node reads its own", node(home("nested-node"), nestedOps), expected);
+same("nested: rust reads its own", rust(home("nested-rust"), nestedOps), expected);
+copy(home("nested-rust"), home("nested-node-reads-rust"));
+copy(home("nested-node"), home("nested-rust-reads-node"));
+same("nested: node reads rust's", node(home("nested-node-reads-rust"), [{ op: "states" }]), expected);
+same("nested: rust reads node's", rust(home("nested-rust-reads-node"), [{ op: "states" }]), expected);
 
 console.log(differences ? `${differences} different` : "0 different");
 process.exitCode = differences ? 1 : 0;

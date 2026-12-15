@@ -1,6 +1,7 @@
 //! The store the daemon serves, shared by every request and replaced after
 //! each committed write.
 
+use crate::cli::admin::budget::Held;
 use crate::store::Store;
 use anyhow::Result;
 use std::sync::{Arc, Mutex, RwLock};
@@ -13,6 +14,7 @@ pub struct StoreSlot {
     dir: String,
     current: RwLock<Option<Arc<Store>>>,
     reopen: Mutex<()>,
+    reservation: Mutex<Option<Held>>,
 }
 
 /// Whether a store reopened at `next` replaces the one at `current`.
@@ -22,12 +24,28 @@ pub fn newer_version(current: u64, next: u64) -> bool {
 
 impl StoreSlot {
     pub fn new(dir: &str) -> Self {
-        StoreSlot { dir: dir.to_string(), current: RwLock::new(None), reopen: Mutex::new(()) }
+        StoreSlot { dir: dir.to_string(), current: RwLock::new(None), reopen: Mutex::new(()), reservation: Mutex::new(None) }
     }
 
     /// The store's folder.
     pub fn dir(&self) -> &str {
         &self.dir
+    }
+
+    /// `resourceBudget.reserve(cacheMb, "native-store")`, which Node's
+    /// `VectorDB` takes before an ordinary connection opens: 1 reservation
+    /// for the slot's life, so a swap that opens the new store before it
+    /// drops the old one charges nothing twice. A refusal pauses heavy work
+    /// and the store still opens, the service staying available.
+    pub fn reserve_native(&self) {
+        let mut held = self.reservation.lock().unwrap_or_else(|e| e.into_inner());
+        if held.is_some() {
+            return;
+        }
+        match crate::cli::admin::budget::hold(crate::store::cache_mb() as f64, "native-store") {
+            Ok(h) => *held = Some(h),
+            Err(e) => crate::daemon::pressure::Host::pause(&crate::daemon::pressure::Live, &e.to_string()),
+        }
     }
 
     pub fn get(&self) -> Option<Arc<Store>> {

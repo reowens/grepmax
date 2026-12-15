@@ -69,6 +69,67 @@ pub fn could_embed(config: &Map<String, Value>) -> bool {
     Path::new(&onnx_runtime_library()).is_file() && configured == Some(crate::generation::embedder_generation().fingerprint)
 }
 
+/// The model tier `config` configures when its generation is that tier's
+/// own (`isOnnxFallbackCompatible`, gemma2 included): the one the pool's
+/// worker runs. `None` for a custom generation or one that does not resolve.
+pub fn configured_tier(config: &Map<String, Value>) -> Option<&'static crate::generation::ModelTier> {
+    let g = crate::generation::resolve_generation(config).ok()?;
+    let tier = crate::generation::model_tier(&g.identity.tier)?;
+    let mut input = Map::new();
+    input.insert("modelTier".into(), json!(tier.id));
+    let stock = crate::generation::resolve_generation(&input).ok()?;
+    (stock.fingerprint == g.fingerprint).then_some(tier)
+}
+
+/// [`could_embed`] for every model tier the pool's worker runs: `small` and
+/// `standard` on ONNX (MLX first for a mode other than `cpu`), and `gemma2`,
+/// whose worker refuses at start off its profile ([`worker_refusal`]). The
+/// gemma2 profile itself embeds through its own service, which this process
+/// does not run. Missing models fail in the encoder, as in Node's worker.
+pub fn could_embed_tier(config: &Map<String, Value>) -> bool {
+    let Some(tier) = configured_tier(config) else { return false };
+    if tier.id == "gemma2" && worker_refusal(config).is_none() {
+        return false;
+    }
+    Path::new(&onnx_runtime_library()).is_file()
+}
+
+/// `assertGemma2Profile` as the pool's worker runs it at start: the error
+/// its constructor throws, or `None` when the worker starts.
+pub fn worker_refusal(config: &Map<String, Value>) -> Option<&'static str> {
+    let gemma = configured_tier(config).is_some_and(|t| t.id == "gemma2");
+    let profile = std::env::var("GMAX_GEMMA_PROFILE").as_deref() == Ok("1");
+    if profile && !gemma {
+        return Some("Gemma profile requires the configured gemma2 tier; run gmax config --model-tier gemma2 --embed-mode gpu");
+    }
+    if !gemma {
+        return None;
+    }
+    let port = std::env::var("MLX_EMBED_PORT").ok().and_then(|p| p.trim().parse::<u32>().ok());
+    let home = std::env::var("GMAX_HOME").ok().filter(|h| !h.is_empty());
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(crate::paths::resolve(".", &p.to_string_lossy())));
+    let valid = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && embed_mode(config) == "gpu"
+        && profile
+        && home.is_some_and(|h| canonical(Path::new(&h)) != canonical(&models_home()))
+        && port.is_some_and(|p| (1024..=65535).contains(&p) && ![8100, 8101, 8079].contains(&p));
+    (!valid).then_some(
+        "Gemma requires Apple Silicon GPU, GMAX_GEMMA_PROFILE=1, a separate GMAX_HOME and a separate MLX_EMBED_PORT (for example 18100); keep the Small profile unchanged",
+    )
+}
+
+/// What the pool writes when its worker throws `refusal` at start: the
+/// worker's uncaught `Error:` line, its exit, the respawn, and the new
+/// worker's spawn line; the task it held fails, so the query's embedding.
+fn worker_crash(refusal: &str) -> Vec<String> {
+    vec![
+        format!("Error: {refusal}"),
+        format!("[pool] Worker PID:{} exit (code:1 signal:null pending=1)", std::process::id()),
+        "[pool] respawn #1 after exit (workers=0 pending=false)".into(),
+        spawn_line(),
+    ]
+}
+
 /// The pool's worker's dense backend for `config`: its embed mode and the
 /// configured generation's MLX model (`mlxEmbed`'s options); `None` for
 /// `cpu`, which never calls the sidecar.
@@ -139,7 +200,19 @@ struct Loaded {
     load_ms: u128,
 }
 
-fn encoder() -> anyhow::Result<Loaded> {
+/// The encoder, or the query embedding's failure with what the pool wrote
+/// added to `log`: a worker that refuses at start ([`worker_refusal`]), or
+/// models it cannot load.
+fn encoder(log: &mut Vec<String>) -> anyhow::Result<Loaded> {
+    let config = crate::generation::config::read_global_config(&global_root());
+    if let Some(refusal) = worker_refusal(&config) {
+        log.extend(worker_crash(refusal));
+        anyhow::bail!(crate::search::QUERY_EMBEDDING_FAILED);
+    }
+    loaded_encoder().map_err(|_| anyhow::anyhow!(crate::search::QUERY_EMBEDDING_FAILED))
+}
+
+fn loaded_encoder() -> anyhow::Result<Loaded> {
     let asked = Instant::now();
     let mut slot = ENCODER.lock().unwrap_or_else(|e| e.into_inner());
     let waited = asked.elapsed().as_millis();
@@ -165,7 +238,12 @@ pub fn shared_embedder(threads: usize) -> anyhow::Result<Arc<crate::embed::Embed
     if let Some(e) = first.as_ref() {
         return Ok(Arc::new(e.sibling(&models, threads)?));
     }
-    let e = Arc::new(crate::embed::Embedder::with_threads(&models, Path::new(&onnx_runtime_library()), threads)?);
+    // The global config's tier, as `getWorkerPool()` reads it for its worker.
+    let config = crate::generation::config::read_global_config(&global_root());
+    let (dense, dim) = configured_tier(&config)
+        .filter(|t| t.id != "gemma2")
+        .map_or((crate::embed::DENSE_MODEL, crate::embed::VECTOR_DIM), |t| (t.onnx_model, t.vector_dim as usize));
+    let e = Arc::new(crate::embed::Embedder::for_tier(&models, Path::new(&onnx_runtime_library()), threads, dense, dim)?);
     *first = Some(e.clone());
     Ok(e)
 }
@@ -235,7 +313,7 @@ pub fn encode_only(query: &str) -> Searched<()> {
     if !SPAWNED.swap(true, Ordering::SeqCst) {
         log.push(spawn_line());
     }
-    let Loaded { encoder, waited, load_ms } = match encoder() {
+    let Loaded { encoder, waited, load_ms } = match encoder(&mut log) {
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
@@ -257,7 +335,12 @@ pub fn embed_query(query: &str, own_pool: bool, backend: Option<&crate::embed::m
     if own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
         crate::cli::out::stderr(&format!("{}\n", spawn_line()));
     }
-    let Loaded { encoder, waited, load_ms } = encoder()?;
+    let mut log = vec![];
+    let loaded = encoder(&mut log);
+    for line in log {
+        crate::cli::out::stderr(&format!("{line}\n"));
+    }
+    let Loaded { encoder, waited, load_ms } = loaded?;
     let fresh = crate::embed::mlx::Client::new();
     let embedded = embed_on(&encoder, query, if own_pool { &fresh } else { &WORKER }, backend)?;
     crate::cli::out::stderr(&format!("[pool] encodeQuery waited {waited}ms, encoded {}ms\n", load_ms + embedded.encode_ms));
@@ -278,7 +361,7 @@ pub async fn search_at(store: &crate::store::Store, req: Request<'_>, top_k: f64
     if req.own_pool || !SPAWNED.swap(true, Ordering::SeqCst) {
         log.push(spawn_line());
     }
-    let Loaded { encoder, waited, load_ms } = match encoder() {
+    let Loaded { encoder, waited, load_ms } = match encoder(&mut log) {
         Ok(e) => e,
         Err(e) => return Searched { response: Err(e), log },
     };
@@ -313,7 +396,9 @@ pub fn search_project(project_root: &str, query: &str, limit: f64, rerank: bool)
     let lancedb_dir = crate::cli::project::ensure_project_paths(project_root).lancedb_dir;
     let config = crate::generation::config::read_global_config(&global_root());
     let Some(limit) = crate::search::carried_limit(limit) else { return Ok(None) };
-    if !can_embed(&config) {
+    // Node's `context` and `skeleton` call no `ensureSetup()`: missing
+    // models fail in the worker, as the query's embedding.
+    if !could_embed_tier(&config) {
         return Ok(None);
     }
     let prefix = format!("{project_root}/");
@@ -370,6 +455,19 @@ mod tests {
         assert_eq!(top_k(0.0), None);
         assert_eq!(top_k(-1.0), None);
         assert_eq!(top_k(f64::NAN), None);
+    }
+
+    #[test]
+    fn tiers_the_worker_runs() {
+        let cfg = |v: Value| v.as_object().unwrap().clone();
+        assert_eq!(configured_tier(&cfg(json!({"modelTier": "small"}))).map(|t| t.id), Some("small"));
+        assert_eq!(configured_tier(&cfg(json!({"modelTier": "standard", "vectorDim": 768}))).map(|t| t.id), Some("standard"));
+        assert_eq!(configured_tier(&cfg(json!({"modelTier": "gemma2"}))).map(|t| t.id), Some("gemma2"));
+        assert!(configured_tier(&cfg(json!({"modelTier": "huge"}))).is_none());
+        if std::env::var_os("GMAX_GEMMA_PROFILE").is_none() && !cfg!(target_os = "macos") {
+            assert_eq!(worker_refusal(&cfg(json!({"modelTier": "small"}))), None);
+            assert!(worker_refusal(&cfg(json!({"modelTier": "gemma2"}))).is_some_and(|r| r.starts_with("Gemma requires Apple Silicon GPU")));
+        }
     }
 
     #[test]

@@ -50,6 +50,12 @@ pub async fn collect(q: &impl ExecutableQuery) -> Result<Vec<RecordBatch>> {
     Ok(stream.try_collect::<Vec<_>>().await?)
 }
 
+/// What a store's Lance session may cache, in MiB: the size of Node's
+/// `native-store` reservation.
+pub fn cache_mb() -> usize {
+    env_mb("GMAX_LANCE_INDEX_CACHE_MB", INDEX_CACHE_MB) + env_mb("GMAX_LANCE_METADATA_CACHE_MB", METADATA_CACHE_MB)
+}
+
 impl Store {
     /// Opens `<dir>/chunks.lance` and pins its current version.
     pub async fn open(dir: &str) -> Result<Self> {

@@ -61,7 +61,7 @@ pub fn run(inv: &Invocation) -> i32 {
             }
         }
     }
-    if !embed_local::can_embed(&crate::generation::config::read_global_config(&global_root())) {
+    if !embed_local::could_embed_tier(&crate::generation::config::read_global_config(&global_root())) {
         return crate::cli::hand_off();
     }
     let question = opt_arg(inv, 0).unwrap_or("");

@@ -833,7 +833,11 @@ pub async fn search_embedded(
         Some(h) => Some(h.await?),
         None => None,
     };
-    let vector_results = vector_out.0?;
+    // As LanceDB's Node binding words a failed query (a vector of another width).
+    let vector_results = vector_out.0.map_err(|e| match e.downcast_ref::<lancedb::Error>() {
+        Some(l) => anyhow!("Failed to execute query stream: GenericFailure, {l}"),
+        None => e,
+    })?;
     timings.vector_ms = vector_out.1;
     let mut fts_results: Vec<Cand> = Vec::new();
     let mut fts_failed = false;

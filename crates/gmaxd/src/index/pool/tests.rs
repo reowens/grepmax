@@ -176,7 +176,7 @@ fn the_scale_up_wait_reads_the_env_as_parse_int() {
 }
 
 #[test]
-fn each_set_after_the_first_holds_a_reservation_until_it_is_dropped() {
+fn each_set_after_the_first_holds_a_reservation_and_a_refusal_denies_the_pool() {
     use crate::cli::admin::budget::Reservation;
     let root = std::env::temp_dir().join(format!("gmaxd-pool-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
@@ -200,6 +200,9 @@ fn each_set_after_the_first_holds_a_reservation_until_it_is_dropped() {
     assert!(p.acquire(NEVER).err().unwrap().to_string().contains("Worker spawn denied"));
     assert_eq!((p.sets(), reserved.load(Ordering::SeqCst)), (1, 1));
     drop(first);
-    assert!(p.acquire(NEVER).unwrap().is_some());
+    // `denySpawn`: the pool refuses every later file, a free set or not.
+    refused.store(false, Ordering::SeqCst);
+    assert_eq!(p.acquire(NEVER).err().unwrap().to_string(), "Worker spawn denied: refused");
+    assert_eq!((p.sets(), reserved.load(Ordering::SeqCst)), (1, 1));
     let _ = std::fs::remove_dir_all(&root);
 }

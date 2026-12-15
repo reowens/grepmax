@@ -1,7 +1,9 @@
 //! `gmax watch status`, `watch stop` and `watch restart`
 //! (`src/commands/watch.ts`). `status` reads a per-project watcher's nested
-//! `indexState` whole (`watcher_store::decode::nested`) and hands off only
-//! on an entry that does not read. `watch pin` and `unpin`
+//! `indexState` whole (`watcher_store::decode::read_nested`); on an entry Node's
+//! read throws on it fails as Node does, and it hands off only on one that
+//! holds a value msgpackr reads and it has no form for (a Date or another
+//! of msgpackr's built-in extensions). `watch pin` and `unpin`
 //! take and drop the daemon's pin lease on a registered project.
 
 use super::daemon_restart::{RestartResult, format_restart_result, restart_daemon, spawn_daemon_process, systemd_service_unit};
@@ -24,7 +26,8 @@ pub fn run(inv: &Invocation) -> i32 {
         Some("restart") => restart(flag(inv, "json")),
         Some("pin") => pin(inv, true),
         Some("unpin") => pin(inv, false),
-        _ => hand_off(),
+        // The parser refuses any other word: "too many arguments for 'watch'".
+        other => unreachable!("watch subcommand {other:?}"),
     }
 }
 
@@ -165,12 +168,19 @@ fn status() -> i32 {
     let resp = ipc::send(&json!({"cmd": "status"}), None);
     let daemon_pid = if ok(&resp) { resp.get("pid").and_then(Value::as_f64) } else { None };
     let watchers: Vec<_> = list_watchers().into_iter().filter(|w| !ok(&resp) || w.pid() != daemon_pid).collect();
-    // A per-project watcher's entry the nested reader cannot read whole
-    // holds an `indexState` whose recovery Node prints.
-    if watchers.iter().any(|w| !w.complete && w.nested.is_none()) {
+    // An entry Node's `listWatchers` throws on ends the command after the
+    // daemon's lines, as Node's uncaught error does.
+    let unread = watchers.iter().find_map(|w| w.unread.clone());
+    if unread.is_none() && watchers.iter().any(|w| !w.complete && w.nested.is_none()) {
         return hand_off();
     }
     let mut lines = if ok(&resp) { daemon_lines(&resp) } else { vec![] };
+    if let Some(message) = unread {
+        for line in lines {
+            log(&line);
+        }
+        return crate::cli::commands::uncaught(message);
+    }
     if !watchers.is_empty() {
         lines.push("Per-project watchers:".into());
         for w in &watchers {

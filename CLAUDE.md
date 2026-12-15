@@ -441,8 +441,9 @@ and LanceDB store, so either side can serve a home and hand it to the other. It 
 `config.json`'s `"gmaxd"` key names an absolute path to the binary, and the foreground
 `gmax watch --daemon` reads it and replaces itself with `gmaxd serve --control 1` through
 `process.execve` (`src/lib/utils/rust-daemon.ts`), keeping the PID, cgroup, environment and unit.
-A path that is not absolute or not executable, a missing ONNX Runtime or a Node without
-`process.execve` refuses with exit 2 and starts no daemon. Removing the key and restarting goes
+A path that is not absolute or not executable, a missing ONNX Runtime (except for a
+`--read-only` start, which runs `gmaxd serve --read-only 1` and, like Node's, opens no model) or
+a Node without `process.execve` refuses with exit 2 and starts no daemon. Removing the key and restarting goes
 back to Node's daemon on the same store. Swapping one `gmaxd` build for another is the same key
 pointed at the new binary and a restart. The cutover procedure, checks and rollback are
 `crates/gmaxd/check/cutover/STEPS.md`.
@@ -497,8 +498,8 @@ command, option or help text changes) and prints Node's help and errors.
 - **Which side runs a command:** a name listed in its group's `COMMANDS` (`cli/commands/`,
   `cli/read/`, `cli/admin/`) runs in Rust; any other runs Node's CLI with the same arguments
   (`GMAX_NODE`, `GMAX_NODE_ENTRY`, default the installed `dist/bin.js`).
-- **Hand-offs:** a ported command whose path has no Rust equivalent yet (`gmax investigate`
-  on a model tier other than the small one) calls
+- **Hand-offs:** a ported command whose path has no Rust equivalent yet (an in-process
+  sync on a model tier other than the small one) calls
   `cli::hand_off()`
   before printing anything, which runs Node with the command line as typed
   (`cli::original_argv()`). Each port's hand-off paths are listed in its doc comment.
@@ -517,9 +518,13 @@ command, option or help text changes) and prints Node's help and errors.
   (`crates/gmaxd/.cargo/config.toml`; `cargo zigbuild` with zig 0.14 still links it statically,
   so `scripts/build-musl.sh` builds both musl targets in an Alpine edge container, with
   libgcc linked statically) and stops `add`, `index` and `search` with a line naming `apk add onnxruntime` when it is
-  missing), printing Node's `[pool]` lines; another tier hands off, and so do missing
-  models except in `search` and `skeleton`, which download them first as Node's
-  `ensureSetup` does. An `embedMode` other than `cpu` asks the MLX sidecar for the dense vector first, as
+  missing), printing Node's `[pool]` lines. The `standard` tier loads its own dense model
+  at its width (`Embedder::for_tier`); a `gemma2` tier off its profile, or
+  `GMAX_GEMMA_PROFILE=1` on another tier, gets the lines Node's pool writes when its worker
+  throws at start, then the query's embedding failure (`embed_local::worker_refusal`);
+  the gemma2 profile itself and an in-process sync on another tier hand off. Missing models
+  fail as the query's embedding in `context` and `investigate`, as in Node's worker; `search`
+  and `skeleton` download them first as Node's `ensureSetup` does. An `embedMode` other than `cpu` asks the MLX sidecar for the dense vector first, as
   Node's worker does (`embed/mlx.rs`, `MLX_EMBED_PORT`, default 8100), and falls back to ONNX
   where Node's does; `check/cli/mlx-stub.mjs` stands in for the sidecar in `read.mjs`'s
   `mlx:` cases and `replay.mjs`'s `mlx=` sessions. The daemon (`gmaxd serve`) reads `embedMode`
@@ -981,7 +986,12 @@ remote run. `npm version patch` stages version metadata and invokes the version
 hook, so do not use it as a read-only readiness command.
 
 Publication uses the existing manually dispatched `.github/workflows/release.yml`
-for the reviewed archive and source receipt. This is the sole CI exception;
+for the reviewed archive and source receipt. It publishes the 7 native
+`grepmax-<platform>` packages before `grepmax`: `scripts/build-gmaxd.sh` builds each
+platform from 1 `git archive` export, `scripts/smoke-gmaxd.sh` and
+`scripts/stage-gmaxd.cjs` write its proof, `scripts/assemble-gmaxd.mjs --release` packs
+all 7 under the rules in `scripts/gmaxd-acceptance.cjs`, and `scripts/release-draft.cjs`
+attaches their archives to the draft with their digests in the receipt. This is the sole CI exception;
 additional checks and Depot builds are not part of publication. The hook pushes
 versions without publishing or installing. Installation and normal daemon
 handover use the explicit `scripts/postrelease.sh --install` path.

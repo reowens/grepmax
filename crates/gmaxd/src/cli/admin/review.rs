@@ -183,7 +183,10 @@ fn create_missing_table_now(lancedb_dir: &str, lookups: usize) {
     use crate::lease::{Options, StoreLease};
     let Ok(rt) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else { return };
     let Ok(mut lease) = StoreLease::acquire_shared(Options::new(lancedb_dir).role("gmax")) else { return };
-    let _ = rt.block_on(create_missing_table(lancedb_dir, lookups));
+    // `VectorDB.getDb`'s `native-store` reservation; a refusal opens nothing.
+    if let Ok(_held) = crate::cli::admin::budget::hold(crate::store::cache_mb() as f64, "native-store") {
+        let _ = rt.block_on(create_missing_table(lancedb_dir, lookups));
+    }
     let _ = lease.release();
 }
 

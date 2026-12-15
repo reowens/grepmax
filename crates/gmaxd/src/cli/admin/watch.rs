@@ -105,7 +105,7 @@ fn serve_args(ort_lib: &str, read_only: bool) -> Vec<String> {
 }
 
 /// `execRustDaemonIfSwitched({ version, readOnly })` once `gmaxd` is set:
-/// returns only with its refusal. argv0 is `gmaxd` whatever the file is
+/// returns only with its refusal; a read-only start passes `--read-only 1`. argv0 is `gmaxd` whatever the file is
 /// named, as in `exec_self`: one named `gmax` would otherwise run the CLI.
 /// Node refuses off Linux; on Windows, where Node's daemon has no socket,
 /// the named binary runs as this process's child, as `exec_self` does.
@@ -113,11 +113,6 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
     let place = format!("config.json sets gmaxd to {binary}");
     if !cfg!(any(target_os = "linux", windows)) {
         return Err(format!("{place}, but gmaxd runs only on Linux"));
-    }
-    if read_only {
-        return Err(format!(
-            "{place}, and gmaxd has no read-only start; remove gmaxd from config.json to start Node's read-only daemon"
-        ));
     }
     if !crate::walk::node_path::is_absolute(binary) {
         return Err(format!("{place}, which is not an absolute path"));
@@ -133,19 +128,21 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
     if cfg!(windows) && !Path::new(binary).is_file() {
         return Err(format!("{place}, which is not an executable file"));
     }
+    // A read-only start opens no model, so it needs no ONNX Runtime.
     let ort_lib = onnx_runtime_library();
-    if !Path::new(&ort_lib).exists() {
+    if !read_only && !Path::new(&ort_lib).exists() {
         return Err(format!("{place}, but ONNX Runtime is missing at {ort_lib}"));
     }
     let mut cmd = crate::sys::process::gmaxd(binary);
     if cfg!(windows) && std::env::var("GMAX_BACKGROUND").as_deref() == Ok("true") {
         crate::sys::process::hide_window(&mut cmd);
     }
-    let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib, false)));
+    let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib, read_only)));
     Err(err.to_string())
 }
 
 /// With no `gmaxd` key, this binary becomes the daemon, read-only or not
+/// (a read-only start, like Node's, needs no ONNX Runtime or models)
 /// and on every platform: the same PID, cgroup, environment and stdio. Its argv0 is `gmaxd`, so a binary
 /// installed as `gmax` still runs `serve` rather than the CLI. Windows has
 /// no exec: the daemon runs as this process's child to its end
@@ -153,7 +150,7 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
 /// in the background.
 fn exec_self(read_only: bool) -> Result<std::convert::Infallible, String> {
     let ort_lib = onnx_runtime_library();
-    if !Path::new(&ort_lib).exists() {
+    if !read_only && !Path::new(&ort_lib).exists() {
         return Err(super::index_local::onnx_runtime_missing().unwrap_or_else(|| format!("ONNX Runtime is missing at {ort_lib}")));
     }
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this gmax binary: {e}"))?;

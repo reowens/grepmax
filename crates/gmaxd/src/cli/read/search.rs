@@ -473,7 +473,7 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     if let Some(missing) = crate::cli::admin::index_local::onnx_runtime_missing() {
         return Step::Failed(Failure::Error(missing));
     }
-    if !embed_local::could_embed(&config) {
+    if !embed_local::could_embed_tier(&config) {
         return Step::HandOff;
     }
     let has_table = embed_local::table_exists(&lancedb_dir);
@@ -494,7 +494,8 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
         }
     };
     let needs_sync = l.sync || !has_rows;
-    if needs_sync && crate::cli::ipc::gemma2_profile() {
+    // The in-process sync writes the small tier's rows only.
+    if needs_sync && (crate::cli::ipc::gemma2_profile() || !embed_local::could_embed(&config)) {
         return Step::HandOff;
     }
     // `parseInt(options.m, 10)`, a whole number `Searcher.search` carries;
@@ -585,8 +586,16 @@ fn in_process(l: &Local, pre: &mut Preamble) -> Step {
     outcome.unwrap_or_else(Step::Failed)
 }
 
-/// `vectorDb.ensureTable()` on a store with no table.
+/// `vectorDb.ensureTable()` on a store with no table, under the shared
+/// lease `withLocalStore` takes first, whose `<store>.lease` folder stays.
 fn create_table(lancedb_dir: &str) -> Result<(), Failure> {
+    let mut lease = crate::lease::StoreLease::acquire_shared(crate::lease::Options::new(lancedb_dir).role("gmax"))?;
+    let created = create_table_leased(lancedb_dir);
+    let _ = lease.release();
+    created
+}
+
+fn create_table_leased(lancedb_dir: &str) -> Result<(), Failure> {
     if crate::meta::store_mutation_denied_reason().is_some() {
         return Err(Failure::Error("gmax store is quarantined and has no existing table".into()));
     }

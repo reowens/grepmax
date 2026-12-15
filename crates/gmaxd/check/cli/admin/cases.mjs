@@ -531,6 +531,14 @@ ws.registerWatcher({ pid: ${process.pid}, projectRoot: ${JSON.stringify(root.rep
 ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)}), 300);` : ""}`;
     spawnSync(process.execPath, ["-e", script], { env: { ...process.env, GMAX_HOME: ctx.data }, stdio: "ignore" });
   };
+  // That entry with its last 4 bytes cut, which Node's read throws on.
+  const cutWatcher = (root) => () => {
+    projectWatcher(root, { indexing: false, pendingFiles: 0 })();
+    const script = `const { open } = require(require.resolve("lmdb", { paths: [${JSON.stringify(GMAX)}] }));
+const db = open({ path: ${JSON.stringify(path.join(ctx.data, "cache", "watchers.lmdb"))}, compression: true, encoding: "binary" });
+for (const { key, value } of db.getRange()) db.putSync(key, value.subarray(0, value.length - 4));`;
+    spawnSync(process.execPath, ["-e", script], { stdio: "ignore" });
+  };
   const recovery = { gapCount: 2, coveredGapCount: 1, outstandingGapCount: 1, terminalErrorCount: 0, reconciliationNeeded: true, lastScan: { id: "s1", outcome: "complete" }, exclusions: { attached: false, literalCount: 3, filterCount: 4, fingerprint: "ab" } };
   const richStatus = {
     ok: true, pid: 4242, mlx: { state: "running", model: "m", pid: 9, error: "e" },
@@ -607,6 +615,7 @@ ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)
     { name: "watch status, per-project watcher recovery", argv: ["watch", "status"],
       setup: projectWatcher("<W>/repo", { indexing: false, pendingFiles: 0, watcherMode: "native", queue: { live: 1, catchup: 2, cleanup: 0, activeFiles: 1, oldestLiveEditAgeMs: 1500 }, watcherRecovery: recovery }) },
     { name: "watch status, per-project watcher no recovery", argv: ["watch", "status"], setup: projectWatcher("<W>/repo", { indexing: true, pendingFiles: 3 }) },
+    { name: "watch status, per-project watcher cut short", uncaught: true, argv: ["watch", "status"], setup: cutWatcher("<W>/repo") },
     { name: "watch project, not registered", argv: ["watch"], cwd: "repo", setup: () => gitRepo(ctx) },
     { name: "watch project path, not registered", argv: ["watch", "-p", "<W>/repo", "--no-idle-timeout"], setup: () => gitRepo(ctx) },
     { name: "watch project, running", argv: ["watch"], cwd: "repo/src", setup: both(repoRegistered, projectWatcher("<W>/repo")) },
@@ -1207,6 +1216,17 @@ setTimeout(() => process.exit(0), 6000);`;
   // makes any hand-off fail, so a same result is Rust's own answer.
   const llmUp = scripted({ "llm-start": { ok: true, running: true, pid: 1, port: 9, model: "stub-model.gguf" } });
   const noNode = { GMAX_NODE: "/bin/false" };
+  // No models (Node's investigate calls no ensureSetup), or another tier,
+  // whose worker fails to load the standard model or refuses gemma2 at start.
+  const noModels = () => {
+    fs.rmSync(path.join(ctx.home, ".gmax", "models"), { force: true });
+    fs.mkdirSync(path.join(ctx.home, ".gmax", "models"));
+  };
+  const tierConfig = (tier) => () => {
+    const file = path.join(ctx.data, "config.json");
+    const old = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+    write(file, json({ ...old, modelTier: tier, vectorDim: 768, embedMode: "cpu" }));
+  };
   // The review report under <W>/rc, which the snapshot reads, in place of
   // the fixture's cache (the store's meta, which nothing here reads).
   const reportCache = () => {
@@ -1340,6 +1360,9 @@ setTimeout(() => process.exit(0), 6000);`;
     // investigate
     ["investigate, answers", ask("how is the total computed?"), both(store, llmUp), { llm: "findings" }],
     ["investigate, answers, no Node", ask("how is the total computed?"), both(store, llmUp), { llm: "findings", env: noNode }],
+    ["investigate, models missing, no Node", ask("how is the total computed?"), both(store, llmUp, noModels), { llm: "findings", env: noNode }],
+    ["investigate, standard tier, model missing, no Node", ask("how is the total computed?"), both(store, llmUp, tierConfig("standard")), { llm: "findings", env: noNode }],
+    ["investigate, gemma2 tier starts no daemon, no Node", ask("how is the total computed?"), both(store, llmUp, tierConfig("gemma2")), { llm: "findings", env: noNode }],
     ["investigate verbose, answers", ask("how is the total computed?", "-v"), both(store, llmUp), { llm: "findings" }],
     ["investigate verbose, answers, no Node", ask("how is the total computed?", "-v"), both(store, llmUp), { llm: "findings", env: noNode }],
     ["investigate verbose, one round", ask("how is the total computed?", "-v", "--rounds", "1"), both(store, llmUp), { llm: "findings" }],

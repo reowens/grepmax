@@ -208,6 +208,34 @@ pub fn pause(server: &crate::Server, cmd: &Map<String, Value>) -> Value {
     json!({"ok": true, "service": service_status()})
 }
 
+/// A start paused from the beginning (`start({ readOnly })`, a quarantine
+/// or host pressure): Node sets `pausedReason` before anything opens, so no
+/// transition runs, and logs the `paused-startup` snapshot once started.
+/// `lanceCacheMb` is 0 with no table; Node's session is not made yet, so it
+/// reports 0, where gmaxd's holds the table it opened.
+pub fn start_paused(server: &crate::Server, reason: &str) {
+    if !ops::begin_pause(reason) {
+        return;
+    }
+    server.projects.set_paused();
+    ops::finish_pause();
+    eprintln!("[daemon] Serving bounded reads; heavy work paused: {reason}");
+    let now = crate::maint::host::now_ms();
+    let snapshot = host::resource_snapshot(
+        host::Counters {
+            reason: "paused-startup".into(),
+            lance_cache_bytes: Some(server.store.get().map_or(0, |s| s.cache_size_bytes())),
+            workers: 0,
+            pending_files: 0,
+            operations: ops::active_count(),
+            host: Some(host::host_snapshot(now)),
+        },
+        now,
+    );
+    eprintln!("[daemon] Resource snapshot: {snapshot}");
+    *lock(&server.service.snapshot) = Some(snapshot);
+}
+
 /// A read verb under `runSharedOperation`, as `ipc-handler.ts` runs it:
 /// while paused the payload passes `validatePausedRead`, `rows.locate` gets
 /// the paused limit, and an answer over the paused budget is refused.

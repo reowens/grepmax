@@ -315,7 +315,7 @@ pub fn spawn_daemon() -> Result<Option<i64>, String> {
             .stderr(log);
         crate::sys::process::detach_group(&mut cmd);
         let child = cmd.spawn().map_err(|e| e.to_string())?;
-        Ok(child.id() as i64)
+        Ok(crate::sys::process::reap(child) as i64)
     };
     match spawn() {
         Ok(pid) => Ok(Some(pid)),

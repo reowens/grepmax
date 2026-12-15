@@ -36,8 +36,11 @@ pub fn entry(key: &[u8], stored: &[u8]) -> Option<WatcherInfo> {
         (None, Key::Str(key)) => key,
         (None, _) => return None,
     };
-    let nested = if complete { None } else { nested(stored) };
-    Some(WatcherInfo { key, fields, complete, nested })
+    let (nested, unread) = match complete {
+        true => (None, None),
+        false => read_nested(stored).map_or_else(|e| (None, e), |v| (Some(v), None)),
+    };
+    Some(WatcherInfo { key, fields, complete, nested, unread })
 }
 
 /// The value decodes whole, so writing it back loses nothing.
@@ -48,11 +51,15 @@ pub fn complete(stored: &[u8]) -> bool {
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+    /// A read ran past the end of the value.
+    short: bool,
 }
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Option<&[u8]> {
-        let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len())?;
+        let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len());
+        self.short |= end.is_none();
+        let end = end?;
         let s = &self.buf[self.pos..end];
         self.pos = end;
         Some(s)
@@ -109,7 +116,7 @@ impl Reader<'_> {
 /// A record (`d4 72 <id>`, its names, then its values) read up to its first
 /// value that is not a scalar; `None` when it is not a record.
 pub(super) fn leading_fields(bytes: &[u8]) -> Option<Vec<(String, JsValue)>> {
-    let mut r = Reader { buf: bytes, pos: 0 };
+    let mut r = Reader { buf: bytes, pos: 0, short: false };
     let head = r.take(3)?;
     if head[0] != 0xd4 || head[1] != 0x72 || !(0x40..=0x7f).contains(&head[2]) {
         return None;
@@ -135,16 +142,37 @@ pub(super) fn leading_fields(bytes: &[u8]) -> Option<Vec<(String, JsValue)>> {
 /// A whole value as msgpackr reads it, nested records included (each
 /// `d4 72 <id>` defines the next record inline, as a `pack` with no shared
 /// structures writes them); `None` at anything it does not read.
+#[cfg(test)]
 pub fn nested(stored: &[u8]) -> Option<serde_json::Value> {
-    let bytes = inflate(stored)?;
-    let mut d = Nested { r: Reader { buf: &bytes, pos: 0 }, structures: vec![None; 64] };
-    let v = d.value()?;
-    (d.r.pos == bytes.len()).then_some(v)
+    read_nested(stored).ok()
 }
+
+/// [`nested`], or why not: msgpackr's own message where its `unpack` throws
+/// on the value too (`Some`), `None` where it reads what this reader does
+/// not (an extension it knows, such as a Date).
+pub fn read_nested(stored: &[u8]) -> Result<serde_json::Value, Option<String>> {
+    let bytes = inflate(stored).ok_or(None)?;
+    let mut d = Nested { r: Reader { buf: &bytes, pos: 0, short: false }, structures: vec![None; 64], unknown: None };
+    match d.value() {
+        Some(v) if d.r.pos == bytes.len() => Ok(v),
+        Some(v) => {
+            let view: Vec<u16> = crate::cli::out::json_stringify(&v).encode_utf16().take(100).collect();
+            Err(Some(format!("Data read, but end of buffer not reached {}", String::from_utf16_lossy(&view))))
+        }
+        None if d.unknown.is_some() => Err(d.unknown),
+        None => Err(d.r.short.then(|| "Unexpected end of MessagePack data".to_string())),
+    }
+}
+
+/// msgpackr's built-in extensions (`currentExtensions`), which it reads
+/// into values this reader has no form for.
+const KNOWN_EXTENSIONS: [u8; 10] = [0x00, 0x42, 0x62, 0x65, 0x69, 0x70, 0x73, 0x74, 0x78, 0xff];
 
 struct Nested<'a> {
     r: Reader<'a>,
     structures: Vec<Option<Vec<String>>>,
+    /// The error msgpackr throws at an extension type it does not know.
+    unknown: Option<String>,
 }
 
 impl Nested<'_> {
@@ -169,11 +197,31 @@ impl Nested<'_> {
 
     fn value(&mut self) -> Option<serde_json::Value> {
         use serde_json::Value;
-        let b = *self.r.buf.get(self.r.pos)?;
+        let Some(&b) = self.r.buf.get(self.r.pos) else {
+            self.r.short = true;
+            return None;
+        };
         match b {
             0x40..=0x7f if self.structures[(b & 0x3f) as usize].is_some() => {
                 self.r.pos += 1;
                 self.record((b & 0x3f) as usize)
+            }
+            // A record id with no structure reads as its own number.
+            0x40..=0x7f => {
+                self.r.pos += 1;
+                Some(Value::from(b))
+            }
+            // "Never used": msgpackr's `C1` object, which prints as
+            // `[object Object]`, as an empty object does.
+            0xc1 => {
+                self.r.pos += 1;
+                Some(Value::Object(serde_json::Map::new()))
+            }
+            // A Buffer, which prints as its bytes read as UTF-8.
+            0xc4..=0xc6 => {
+                self.r.pos += 1;
+                let n = self.r.be(1 << (b - 0xc4))? as usize;
+                Some(Value::String(String::from_utf8_lossy(self.r.take(n)?).into_owned()))
             }
             0xd4 if self.r.buf.get(self.r.pos + 1) == Some(&0x72) => {
                 let id = self.r.take(3)?[2];
@@ -185,6 +233,21 @@ impl Nested<'_> {
                 let names = (0..n).map(|_| self.r.string()).collect::<Option<Vec<_>>>()?;
                 self.structures[(id & 0x3f) as usize] = Some(names);
                 self.record((id & 0x3f) as usize)
+            }
+            // An extension: msgpackr throws at a type it does not know
+            // (`undefined`, `d4 00 00`, is read below).
+            0xc7..=0xc9 | 0xd4..=0xd8 if !(b == 0xd4 && self.r.buf.get(self.r.pos + 1) == Some(&0)) => {
+                self.r.pos += 1;
+                let fixed = b >= 0xd4;
+                if !fixed {
+                    self.r.be(1 << (b - 0xc7))?;
+                }
+                let t = self.r.take(1)?[0];
+                if !KNOWN_EXTENSIONS.contains(&t) && !(b == 0xd5 && t == 0x72) {
+                    let what = if b == 0xd4 { "Unknown extension" } else { "Unknown extension type" };
+                    self.unknown = Some(format!("{what} {t}"));
+                }
+                None
             }
             0x80..=0x8f | 0xde | 0xdf => {
                 self.r.pos += 1;

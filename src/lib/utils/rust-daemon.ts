@@ -39,13 +39,15 @@ export interface RustDaemonPaths {
 }
 
 /**
- * `gmaxd serve`'s argv for this home, owning its control state. argv0 is
- * `gmaxd` whatever the file is named: the binary picks the CLI when its
- * argv0's basename is `gmax`, as a packaged binary's is.
+ * `gmaxd serve`'s argv for this home, owning its control state, and
+ * `--read-only 1` for a read-only start. argv0 is `gmaxd` whatever the file
+ * is named: the binary picks the CLI when its argv0's basename is `gmax`, as
+ * a packaged binary's is.
  */
 export function rustDaemonArgv(options: {
   version: string;
   ortLib: string;
+  readOnly?: boolean;
   paths?: RustDaemonPaths;
 }): string[] {
   const paths = options.paths ?? PATHS;
@@ -66,6 +68,7 @@ export function rustDaemonArgv(options: {
     "1",
     "--daemon-version",
     options.version,
+    ...(options.readOnly ? ["--read-only", "1"] : []),
   ];
 }
 
@@ -92,10 +95,6 @@ export function execRustDaemonIfSwitched(options: {
   const where = `config.json sets gmaxd to ${binary}`;
   if ((options.platform ?? process.platform) !== "linux")
     throw new Error(`${where}, but gmaxd runs only on Linux`);
-  if (options.readOnly)
-    throw new Error(
-      `${where}, and gmaxd has no read-only start; remove gmaxd from config.json to start Node's read-only daemon`,
-    );
   if (!path.isAbsolute(binary))
     throw new Error(`${where}, which is not an absolute path`);
   try {
@@ -103,12 +102,14 @@ export function execRustDaemonIfSwitched(options: {
   } catch {
     throw new Error(`${where}, which is not an executable file`);
   }
+  // A read-only start opens no model, so it needs no ONNX Runtime.
   const ortLib = options.ortLib ?? onnxRuntimeLibrary();
-  if (!fs.existsSync(ortLib))
+  if (!options.readOnly && !fs.existsSync(ortLib))
     throw new Error(`${where}, but ONNX Runtime is missing at ${ortLib}`);
   const argv = rustDaemonArgv({
     version: options.version,
     ortLib,
+    readOnly: options.readOnly,
     paths: options.paths,
   });
   const execve =

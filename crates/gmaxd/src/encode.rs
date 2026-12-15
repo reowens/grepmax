@@ -25,8 +25,6 @@ pub struct QueryEncoding {
 /// process that both searches and indexes holds each model once.
 pub struct Encoder {
     embedder: Arc<Embedder>,
-    mask: i64,
-    query_marker: i64,
 }
 
 impl Encoder {
@@ -35,11 +33,7 @@ impl Encoder {
     }
 
     pub fn on(embedder: Arc<Embedder>) -> Self {
-        // ColBERTTokenizer.init: the same names, the same fallbacks.
-        let tok = embedder.colbert_tokenizer();
-        let get = |t: &str, fallback: i64| tok.token_to_id(t).map(i64::from).unwrap_or(fallback);
-        let (mask, query_marker) = (get("[MASK]", 50284), get("[Q] ", 50368));
-        Self { embedder, mask, query_marker }
+        Self { embedder }
     }
 
     pub fn embedder(&self) -> &Arc<Embedder> {
@@ -54,13 +48,17 @@ impl Encoder {
     /// `ColBERTTokenizer.encodeQuery`: at most 29 text ids, `[CLS] [Q] ... [SEP]`,
     /// padded with `[MASK]` to 32, every position attended.
     pub fn colbert_query_ids(&self, text: &str) -> Result<Vec<i64>> {
-        let enc = self.embedder.colbert_tokenizer().encode(text, false).map_err(|e| anyhow!("{e}"))?;
-        let (cls, sep) = self.embedder.colbert_cls_sep();
-        let mut ids = vec![cls, self.query_marker];
+        let tok = self.embedder.colbert_tokenizer()?;
+        // ColBERTTokenizer.init: the same names, the same fallbacks.
+        let get = |t: &str, fallback: i64| tok.token_to_id(t).map(i64::from).unwrap_or(fallback);
+        let (mask, query_marker) = (get("[MASK]", 50284), get("[Q] ", 50368));
+        let enc = tok.encode(text, false).map_err(|e| anyhow!("{e}"))?;
+        let (cls, sep) = self.embedder.colbert_cls_sep()?;
+        let mut ids = vec![cls, query_marker];
         ids.extend(enc.get_ids().iter().take(QUERY_MAXLEN - 3).map(|&i| i as i64));
         ids.push(sep);
         while ids.len() < QUERY_MAXLEN {
-            ids.push(self.mask);
+            ids.push(mask);
         }
         ids.truncate(QUERY_MAXLEN);
         Ok(ids)
@@ -99,9 +97,13 @@ impl Encoder {
 
     /// `encodeQuery` with the worker's dense backend: the sidecar's vector
     /// when it answers, else the ONNX model's.
+    /// The gemma2 tier never falls back (`isOnnxFallbackCompatible`).
     pub fn encode_query_mlx(&self, text: &str, client: &crate::embed::mlx::Client, backend: &crate::embed::mlx::Backend) -> Result<QueryEncoding> {
         let dense = match client.embed(&[text], backend)?.and_then(|v| v.into_iter().next()) {
             Some(v) => v,
+            None if backend.contract.is_some() => {
+                return Err(anyhow!("MLX embedding model {} is unavailable; ONNX fallback is disabled for this custom embedding generation", backend.model));
+            }
             None => self.dense(text)?,
         };
         self.encode_query_with(text, dense)

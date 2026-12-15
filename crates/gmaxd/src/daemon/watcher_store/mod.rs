@@ -73,6 +73,9 @@ pub struct WatcherInfo {
     /// An entry that is not `complete` read whole, nested `indexState`
     /// included, when it reads.
     pub nested: Option<Value>,
+    /// msgpackr's error for an entry the nested reader cannot read, where
+    /// Node's read of it throws too.
+    pub unread: Option<String>,
 }
 
 impl WatcherInfo {

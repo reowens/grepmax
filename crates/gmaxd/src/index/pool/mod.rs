@@ -13,6 +13,8 @@
 //! - Waiting files are admitted first come, first served, each to the oldest
 //!   free set (`workers.find(w => !w.busy)`).
 //! - Every 60 s, sets idle for more than 60 s are dropped, down to 1.
+//! - A refused set reservation refuses every later file for the pool's
+//!   life (`denySpawn`); files already running finish.
 //!
 //! Differs: the first set also encodes queries and is never dropped; a query
 //! does not take a set from the gate (it waits at most 1 row on the session
@@ -109,6 +111,9 @@ struct State<T> {
     /// Waiting files, oldest first: ticket and time queued.
     queue: VecDeque<(u64, Instant)>,
     next_ticket: u64,
+    /// `spawnDeniedReason`: a refused reservation refuses every later file
+    /// for the pool's life, as Node's `denySpawn` does.
+    denied: Option<String>,
 }
 
 /// The gate and the sets. Generic over what a set holds so the tests can
@@ -162,6 +167,7 @@ impl<T> Pool<T> {
                 files: 0,
                 queue: VecDeque::new(),
                 next_ticket: 0,
+                denied: None,
             }),
             changed: Condvar::new(),
             peak: AtomicUsize::new(0),
@@ -231,6 +237,12 @@ impl<T> Pool<T> {
                 self.changed.notify_all();
                 return Ok(None);
             }
+            if let Some(reason) = st.denied.clone() {
+                st.queue.retain(|q| q.0 != ticket);
+                drop(st);
+                self.changed.notify_all();
+                return Err(anyhow::anyhow!(reason));
+            }
             let mut wait = STOP_CHECK;
             if st.queue.front().is_some_and(|q| q.0 == ticket) && (st.files as f64) < self.limits.gate {
                 if let Some(s) = st.sets.iter_mut().find(|s| !s.busy) {
@@ -250,9 +262,16 @@ impl<T> Pool<T> {
                         drop(st);
                         self.changed.notify_all();
                         let reserved = self.reserve.as_ref().map(|r| r()).transpose();
+                        let refused = reserved.as_ref().err().map(|e| format!("{e:#}"));
                         let made = reserved.and_then(|held| (self.make)().map(|item| (item, held)));
                         let mut st = self.lock();
                         st.starting -= 1;
+                        if let Some(reason) = refused
+                            && st.denied.is_none()
+                        {
+                            eprintln!("[pool] {reason}");
+                            st.denied = Some(reason);
+                        }
                         return match made {
                             Ok((item, held)) => {
                                 eprintln!(

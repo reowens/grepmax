@@ -223,6 +223,8 @@ pub fn with_local_store<T>(lancedb_dir: &str, f: impl AsyncFnOnce(&crate::store:
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(anyhow::Error::from)?;
     let mut lease = StoreLease::acquire_shared(Options::new(lancedb_dir).role("gmax"))?;
     let result = rt.block_on(async {
+        // `VectorDB.getDb`'s `native-store` reservation, held while it is open.
+        let _held = crate::cli::admin::budget::hold(crate::store::cache_mb() as f64, "native-store")?;
         let store = crate::store::Store::open(lancedb_dir).await?;
         f(&store).await
     });

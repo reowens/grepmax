@@ -203,9 +203,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // The models run as the pool's workers run them, on the pool's threads.
     // A paused start, like Node's, opens no model.
     let onnx_threads = daemon::commands::projects::host::pool_onnx_threads(&home);
-    let open_embedder = if start_paused.is_some() { embed::Embedder::deferred } else { embed::Embedder::with_threads };
-    let embedder =
-        Arc::new(open_embedder(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?), onnx_threads)?);
+    let (models, ort_lib) = (one(args, "models")?, one(args, "ort-lib")?);
+    let embedder = Arc::new(match start_paused {
+        Some(_) => embed::Embedder::deferred(Path::new(&models), Path::new(&ort_lib), onnx_threads),
+        None => embed::Embedder::with_threads(Path::new(&models), Path::new(&ort_lib), onnx_threads)?,
+    });
     eprintln!("[gmaxd] onnx intra-op threads {onnx_threads}");
     // The pool's other session sets, made as files wait for them.
     index::pool::install(embedder.clone(), Path::new(&one(args, "models")?), index::pool::Limits::for_home(&home));
@@ -259,7 +261,10 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         }
     } else {
         match daemon::commands::projects::startup::prepare(&home, &store_dir).await {
-            Ok(()) => slot.open().await.map(Some),
+            Ok(()) => {
+                slot.reserve_native();
+                slot.open().await.map(Some)
+            }
             Err(e) => Err(e),
         }
     };
@@ -316,7 +321,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
             }
         }));
         if let Some(reason) = &start_paused {
-            daemon::commands::projects::service::pause(&server, &json!({"reason": reason}).as_object().cloned().unwrap_or_default());
+            daemon::commands::projects::service::start_paused(&server, reason);
         }
     }
     // Startup step 6b: the MLX embed server, on Apple Silicon in gpu mode.
@@ -432,6 +437,9 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         }
     }
     drop(listener);
+    // `performShutdown` reads `hasUnfinishedRebuild()` first, which creates
+    // a missing `projects.json`.
+    let _ = generation::project::rebuild_pending(&server.home);
     println!("[daemon] Shutting down...");
     let mut stage = stamp::Stages::start();
     if let Some(c) = &control {

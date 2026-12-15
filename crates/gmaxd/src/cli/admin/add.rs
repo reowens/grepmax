@@ -355,7 +355,7 @@ pub fn launch_watcher(root: &str) -> Launch {
     cmd.args(["watch", "--path", root, "-b"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     crate::sys::process::detach_group(&mut cmd);
     match cmd.spawn() {
-        Ok(child) => Launch::Started(child.id() as f64),
+        Ok(child) => Launch::Started(crate::sys::process::reap(child) as f64),
         Err(e) => Launch::SpawnFailed(e.to_string()),
     }
 }

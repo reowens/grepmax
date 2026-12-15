@@ -171,6 +171,18 @@ pub fn detach_group(cmd: &mut Command) {
     detached_flags(cmd);
 }
 
+/// Waits on the child in a thread of its own, as libuv reaps Node's exited
+/// children, and gives its pid. A `-b` launcher exits at once; unreaped, it
+/// stays a zombie of a long-lived caller (`add`, `mcp`), and the macOS
+/// resource sample counts it with no footprint and refuses heavy work.
+pub fn reap(mut child: std::process::Child) -> u32 {
+    let pid = child.id();
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    pid
+}
+
 /// `spawn({ windowsHide: true })`: no console window for the child.
 pub fn hide_window(cmd: &mut Command) {
     #[cfg(windows)]

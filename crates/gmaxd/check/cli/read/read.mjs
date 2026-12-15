@@ -510,13 +510,52 @@ const mlxCases = which.includes("search")
       { cwd: "repo", argv: ["search", "math", "--sync", "--agent"], mlx: "down", fresh: "copy" },
     ].map((c) => ({ noNode: true, ...c }))
   : [];
+// The in-process query and sync paths on the standard and gemma2 tiers. The
+// tier home's models folder links the fixture's models and, under the
+// standard tier's dense model id, the small model's folder (`fake`), so both
+// sides run the standard path on the same weights with no download; `none`
+// has no standard model. MLX cases use a stub answering the tier's model.
+const tierQueries = [
+  ["search", "add two numbers", "--agent"],
+  ["context", "add two numbers", "--agent"],
+  ["skeleton", "math helpers", "--agent"],
+];
+const tierCases = which.includes("search")
+  ? [
+      ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake" })),
+      { cwd: "repo", argv: ["search", "math", "--agent"], tier: "standard", mode: "cpu", models: "fake", fresh: "no-table" },
+      ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "none" })),
+      ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "gpu", models: "fake", mlx: m }))),
+      ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "gpu", models: "fake", mlx: m }))),
+      ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "cpu", models: "fake" })),
+    ].map((c) => ({ noNode: true, uncaught: c.tier === "gemma2", ...c }))
+  : [];
+const tierLabel = (c) => `tier:${c.tier}/${c.mode}/${c.models}${c.mlx ? `/mlx-${c.mlx}` : ""}${c.fresh ? `/${c.fresh}` : ""}`;
+function tierHome(models) {
+  const h = path.join(OUT, `home-${models}`);
+  if (fs.existsSync(h)) return h;
+  const src = path.join(FIXTURE, "home", ".gmax", "models");
+  const m = path.join(h, ".gmax", "models");
+  fs.mkdirSync(path.join(m, "onnx-community"), { recursive: true });
+  fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "grammars"), path.join(h, ".gmax", "grammars"));
+  fs.symlinkSync(path.join(src, "ryandono"), path.join(m, "ryandono"));
+  const small = path.join(src, "onnx-community", "granite-embedding-small-english-r2-ONNX");
+  fs.symlinkSync(small, path.join(m, "onnx-community", "granite-embedding-small-english-r2-ONNX"));
+  if (models === "fake") fs.symlinkSync(small, path.join(m, "onnx-community", "granite-embedding-english-r2-ONNX"));
+  return h;
+}
+const TIER_MLX = {
+  standard: { model: "ibm-granite/granite-embedding-english-r2", dim: 768 },
+  gemma2: { model: "mlx-community/embeddinggemma-2-bf16", dim: 768 },
+};
 const mlxDir = path.join(OUT, "mlx");
 const mlxModeFile = path.join(mlxDir, "mode");
 const mlxLog = path.join(mlxDir, "requests.log");
-function startMlxStub() {
+function startMlxStub(extra = []) {
   fs.mkdirSync(mlxDir, { recursive: true });
   const ready = path.join(mlxDir, "port");
-  const child = spawn(process.execPath, [path.join(GMAX, "crates/gmaxd/check/cli/mlx-stub.mjs"), "--ready", ready, "--mode-file", mlxModeFile, "--log", mlxLog], { stdio: "ignore" });
+  fs.rmSync(ready, { force: true });
+  const child = spawn(process.execPath, [path.join(GMAX, "crates/gmaxd/check/cli/mlx-stub.mjs"), "--ready", ready, "--mode-file", mlxModeFile, "--log", mlxLog, ...extra], { stdio: "ignore" });
   for (const deadline = Date.now() + 10_000; !fs.existsSync(ready) && Date.now() < deadline; ) spawnSync("sleep", ["0.05"]);
   return { child, port: fs.readFileSync(ready, "utf8").trim() };
 }
@@ -624,7 +663,9 @@ function compare(phase, c, runEnv, opts = {}) {
   opts.before?.();
   const rust = run("rust", c, runEnv);
   opts.after?.();
-  const same = node.stdout === rust.stdout && node.stderr === rust.stderr && node.code === rust.code && node.requests === rust.requests && !(c.noNode && rust.ranNode);
+  // A worker that throws at start leaves Node's stack: each Rust line must be one of Node's.
+  const stderrSame = c.uncaught ? rust.stderr.split("\n").filter(Boolean).every((line) => node.stderr.split("\n").includes(line)) : node.stderr === rust.stderr;
+  const same = node.stdout === rust.stdout && stderrSame && node.code === rust.code && node.requests === rust.requests && !(c.noNode && rust.ranNode);
   results.push({ label: name, same, node, rust });
   const tag = rust.ranNode ? " (rust ran node)" : "";
   console.log(`${same ? "same" : "DIFF"}${tag}  ${name}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
@@ -683,6 +724,26 @@ try {
     } finally {
       stub.child.kill("SIGTERM");
       fs.rmSync(mlxConfig, { force: true });
+    }
+  }
+  if (tierCases.some((c) => !args.only || label(tierLabel(c), c).includes(args.only))) {
+    for (const tier of Object.keys(TIER_MLX)) {
+      const stub = startMlxStub(["--model", TIER_MLX[tier].model, "--dim", String(TIER_MLX[tier].dim)]);
+      try {
+        for (const c of tierCases.filter((t) => t.tier === tier)) {
+          const caseEnv = { ...env, HOME: tierHome(c.models), GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.mlx === "up" ? stub.port : "1" };
+          const before = () => {
+            if (c.fresh) resetData(c.fresh);
+            fs.writeFileSync(mlxConfig, `${JSON.stringify({ modelTier: tier, vectorDim: 768, embedMode: c.mode })}\n`);
+            fs.writeFileSync(mlxModeFile, c.mlx ?? "up");
+          };
+          const after = () => (c.fresh ? resetData("copy") : fs.rmSync(mlxConfig, { force: true }));
+          compare(tierLabel(c), { ...c, mlx: c.mlx ? c.mlx : undefined }, caseEnv, { before, after });
+        }
+      } finally {
+        stub.child.kill("SIGTERM");
+        fs.rmSync(mlxConfig, { force: true });
+      }
     }
   }
   try {

@@ -179,7 +179,7 @@ pub fn run(
     let stdout = BufReader::new(child.stdout.take().context("helper stdout")?);
     let outcome = (|| -> Result<Value> {
         // `reservation.attach(child.pid)`: the helper takes the charge.
-        if cfg!(target_os = "macos") && reservation.0.attach(&crate::cli::admin::budget::Budget::daemon(), i64::from(pid), false).is_err() {
+        if cfg!(target_os = "macos") && !cfg!(test) && reservation.0.attach(&crate::cli::admin::budget::Budget::daemon(), i64::from(pid), false).is_err() {
             let _ = crate::sys::process::kill(pid, crate::sys::process::SIGTERM);
             bail!("Bounded cleanup helper ownership/resource admission refused");
         }

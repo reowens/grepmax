@@ -116,7 +116,7 @@ fn action() -> i32 {
     // `resourceBudget.registerClient()`, released at exit; a refusal leaves
     // the server running and heavy work paused.
     use crate::cli::admin::budget::{Budget, Reservation};
-    let registered = if cfg!(target_os = "macos") { Budget::daemon().register_client() } else { Ok(Reservation::none()) };
+    let registered = if cfg!(target_os = "macos") && !cfg!(test) { Budget::daemon().register_client() } else { Ok(Reservation::none()) };
     let mut client = registered.unwrap_or_else(|e| {
         out::stderr(&format!("gmax: resource coordination unavailable; heavy work paused ({})\n", e.message));
         Reservation::none()

@@ -68,6 +68,29 @@ fn a_standalone_entry_gives_its_leading_fields() {
     assert_eq!(nested["indexStateAt"].as_f64(), Some(T));
 }
 
+/// Where msgpackr throws, the nested reader gives its message; values it
+/// reads that have a printed form read too.
+#[test]
+fn the_nested_reader_gives_msgpackrs_error() {
+    let whole = unhex(NODE_STANDALONE);
+    let err = |b: &[u8]| decode::read_nested(b).unwrap_err();
+    assert_eq!(err(&whole[..whole.len() - 4]).as_deref(), Some("Unexpected end of MessagePack data"));
+    // Cut at a value's first byte: the last field, `indexStateAt`, is 9 bytes.
+    assert_eq!(err(&whole[..whole.len() - 9]).as_deref(), Some("Unexpected end of MessagePack data"));
+    let mut trailing = whole.clone();
+    trailing.push(0xc0);
+    assert!(err(&trailing).unwrap().starts_with(r#"Data read, but end of buffer not reached {"pid":77,"#));
+    // `{ a: <ext> }` as a map: an unknown type, a fixext 1, and a Date.
+    let map = |v: &[u8]| [&[0x81, 0xa1, b'a'][..], v].concat();
+    assert_eq!(err(&map(&[0xd5, 0x01, 0, 0])).as_deref(), Some("Unknown extension type 1"));
+    assert_eq!(err(&map(&[0xd4, 0x02, 0])).as_deref(), Some("Unknown extension 2"));
+    assert_eq!(err(&map(&[0xd6, 0xff, 0, 0, 0, 1])), None);
+    // 0xc1, a Buffer and a record id with no structure.
+    assert_eq!(decode::nested(&map(&[0xc1])).unwrap()["a"], serde_json::json!({}));
+    assert_eq!(decode::nested(&map(&[0xc4, 1, b'x'])).unwrap()["a"], "x");
+    assert_eq!(decode::nested(&map(&[0x4f])).unwrap()["a"], 79);
+}
+
 /// `heartbeat`'s entry with a recovery and a queue, as Node wrote it
 /// (startTime 1796887186784 - 125000 in a scratch home): 5 records, each
 /// defined inline.
@@ -330,11 +353,60 @@ fn watchers_differential() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let store = WatcherStore::open_at(path, spec["pid"].as_f64().unwrap()).unwrap();
     let mut lists = Vec::new();
+    let mut standalone = None;
     for op in spec["ops"].as_array().unwrap() {
         let root = op["root"].as_str().unwrap_or_default();
         match op["op"].as_str().unwrap() {
             "register" => store.register(&reg(root, "watching", None, false, None)).unwrap(),
-            "list" => lists.push(store.list(op["stale"].as_bool().unwrap()).unwrap().into_iter().map(|w| w.key).collect::<Vec<_>>()),
+            "list" => lists.push(serde_json::json!(store.list(op["stale"].as_bool().unwrap()).unwrap().into_iter().map(|w| w.key).collect::<Vec<_>>())),
+            // A per-project watcher's entry with `heartbeat`'s nested
+            // `indexState`, and each entry's `indexState` as read back.
+            "standalone" => {
+                use super::standalone::Entry;
+                let mut e = Entry::new(spec["pid"].as_f64().unwrap(), root, 1.0, "watching");
+                store.register_standalone(&mut e).unwrap();
+                standalone = Some(e);
+            }
+            "nestedHeartbeat" => {
+                use super::standalone::{Health, index_state};
+                let e = standalone.as_mut().unwrap();
+                let recovery = crate::walk::watch::recovery::WatcherRecoveryState {
+                    gap_count: 2,
+                    terminal_error_count: 0,
+                    covered_gap_count: 1,
+                    outstanding_gap_count: 1,
+                    reconciliation_needed: true,
+                    last_gap_at: Some(5),
+                    last_terminal_error_at: None,
+                    scan_count: 1,
+                    last_scan: Some(crate::walk::watch::recovery::WatcherScan {
+                        id: 1,
+                        started_at: 6,
+                        gap_count_at_start: 1,
+                        terminal_error_count_at_start: 0,
+                        outcome: ScanOutcome::Complete,
+                        finished_at: Some(7),
+                    }),
+                    last_complete_scan: None,
+                    last_attempt_failure: None,
+                    exclusions: None,
+                };
+                let health = Health {
+                    indexing: true,
+                    pending_files: 3,
+                    queue: crate::walk::watch::queue::QueueState { live: 1, active_files: 1, oldest_live_edit_age_ms: Some(1500), ..Default::default() },
+                    failed_files: 0,
+                    degraded: false,
+                    watcher_mode: Some("native"),
+                    watcher_reason: Some("r\u{1}".into()),
+                    catchup_running: false,
+                    recovery,
+                };
+                store.heartbeat_standalone(e, index_state(&health)).unwrap();
+            }
+            "states" => lists.push(Value::Array(
+                store.list(true).unwrap().into_iter().map(|w| w.nested.and_then(|v| v.get("indexState").cloned()).unwrap_or(Value::Null)).collect(),
+            )),
             "heartbeat" => store.heartbeat().unwrap(),
             "unregisterRoot" => store.unregister_root(root),
             other => panic!("unknown op {other}"),
