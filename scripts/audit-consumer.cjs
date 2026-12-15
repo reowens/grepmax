@@ -25,16 +25,14 @@ try {
   const packOutput = JSON.parse(npm(["pack", "--ignore-scripts", "--json", "--pack-destination", temp], root).stdout);
   const packed = (Array.isArray(packOutput) ? packOutput : Object.values(packOutput))[0];
   if (!packed?.filename) throw new Error("npm pack returned no tarball metadata");
-  const helperFiles = packed.files.filter(f => f.path.startsWith("lance-maintenance/")).map(f => f.path).sort();
-  if (JSON.stringify(helperFiles) !== JSON.stringify([
-    "lance-maintenance/prune.py", "lance-maintenance/pyproject.toml", "lance-maintenance/uv.lock",
-  ])) throw new Error("Packed prune runtime is missing files or contains unexpected files");
-  for (const file of helperFiles) {
-    if (!fs.existsSync(path.join(root, file))) throw new Error("Prune runtime source missing");
+  const python = packed.files.filter(f => f.path.startsWith("lance-maintenance/")).map(f => f.path);
+  if (python.length) throw new Error(`Packed package ships the Python maintenance scripts the native binary replaced: ${python.join(", ")}`);
+  const paths = new Set(packed.files.map(f => f.path));
+  for (const file of ["dist/launcher.js", "scripts/postinstall.js", "plugins/grepmax/hooks.json", "DOCUMENT-SEARCH.md"]) {
+    if (!paths.has(file)) throw new Error(`Packed package missing: ${file}`);
   }
-  for (const file of ["DOCUMENT-SEARCH.md", "dist/lib/mcp/document-search.js", "dist/lib/mcp/document-contract.js", "dist/lib/daemon/document-search-handler.js"]) {
-    if (!packed.files.some(f => f.path === file)) throw new Error(`Packed document contract missing: ${file}`);
-  }
+  const node = [...paths].filter(file => file === "dist/bin.js" || file === "dist/index.js" || file.startsWith("dist/lib/"));
+  if (node.length) throw new Error(`Packed package still ships Node's CLI: ${node.slice(0, 3).join(", ")}`);
   fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({ name: "gmax-consumer-check", version: "1.0.0", private: true }));
   npm(["install", path.join(temp, packed.filename), "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-online"]);
   const auditResult = npm(["audit", "--omit=dev", "--json"], temp, true);
@@ -49,49 +47,26 @@ try {
   }
   console.log("Packed consumer audit: no vulnerabilities");
   npm(["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"]);
-  const processSmoke = spawnSync(process.execPath, [path.join(root, "scripts/audit-process-ownership.cjs"), path.join(temp, "node_modules/grepmax")], { cwd: temp, encoding: "utf8", timeout: 10_000 });
-  if (processSmoke.error || processSmoke.status !== 0) throw new Error(`Packaged process-ownership checks failed: ${processSmoke.error ?? processSmoke.stderr ?? processSmoke.stdout}`);
-  console.log(processSmoke.stdout.trim());
-  const documentSmoke = spawnSync(process.execPath, [path.join(root, "scripts/audit-document-search.cjs"), path.join(temp, "node_modules/grepmax")], {cwd: temp, encoding: "utf8", timeout: 30_000});
-  if (documentSmoke.error || documentSmoke.status !== 0) throw new Error(`Packaged document contract failed: ${documentSmoke.error ?? documentSmoke.stderr}`);
-  process.stdout.write(documentSmoke.stdout);
-  const watcherSmoke = spawnSync(process.execPath, ["--max-old-space-size=384", path.join(root, "scripts/test-watcher-consumer.cjs"), path.join(temp, "node_modules/grepmax")], {cwd: temp, encoding: "utf8", timeout: 210_000});
-  if (watcherSmoke.error || watcherSmoke.status !== 0) throw new Error(`Packaged watcher recovery failed: ${watcherSmoke.error ?? watcherSmoke.stderr}\n${watcherSmoke.stdout}`);
-  process.stdout.write(watcherSmoke.stdout);
-  const smoke = spawnSync(process.execPath, ["-e", `
-    const fs = require('node:fs'), path = require('node:path');
-    const { VectorDB } = require('grepmax/dist/lib/store/vector-db.js');
-    (async () => {
-      const store = path.join(process.cwd(), 'fixture');
-      const db = new VectorDB(store, 384);
-      try {
-        await db.insertBatch([{ ...db.seedRow(), id: 'fixture', path: '/fixture/a.ts', content: 'consumer fixture' }]);
-        await db.createVectorIndex();
-        if (!(await db.hasRowsForPath('/fixture/')) || db.cacheSizeBytes() <= 152) throw new Error('Native runtime/session smoke failed');
-        const containment = await db.optimize();
-        if (containment.status !== 'skipped' || !/disabled|containment/i.test(containment.reason ?? '')) throw new Error('Packed consumer allowed compaction: ' + JSON.stringify(containment));
-        if (!(await db.hasRowsForPath('/fixture/'))) throw new Error('Containment changed current rows');
-        console.log('Packed consumer native runtime, Session and compaction containment: pass');
-      } finally { await db.close(); fs.rmSync(store, { recursive: true, force: true }); }
-    })().catch((e) => { console.error(e); process.exitCode = 1; });
-  `], { cwd: temp, encoding: "utf8", timeout: 30_000 });
-  if (smoke.error || smoke.status !== 0) throw new Error(`Consumer native smoke failed: ${smoke.error ?? smoke.stderr}`);
-  process.stdout.write(smoke.stdout);
-  const home = path.join(temp, "prune-home");
-  fs.mkdirSync(home, {mode: 0o700});
-  const pruneSmoke = spawnSync(process.execPath, [path.join(root, "scripts/test-prune-consumer.cjs")], {
-    cwd: temp, env: {...npmEnv, HOME: home}, encoding: "utf8", timeout: 180_000,
-  });
-  if (pruneSmoke.error || pruneSmoke.status !== 0)
-    throw new Error(`Packed prune consumer smoke failed: ${pruneSmoke.error ?? pruneSmoke.stderr}`);
-  process.stdout.write(pruneSmoke.stdout);
-  if (packed.files.some(file => file.path === "dist/vendor/maintenance/manifest.json")) {
-    const boundedSmoke = spawnSync(process.execPath, ["--max-old-space-size=384", path.join(root, "scripts/test-bounded-consumer.cjs")], {
-      cwd: temp, env: {...npmEnv, HOME: home}, encoding: "utf8", timeout: 180_000,
-    });
-    if (boundedSmoke.error || boundedSmoke.status !== 0)
-      throw new Error(`Packed bounded cleanup consumer failed: ${boundedSmoke.error ?? boundedSmoke.stderr}\n${boundedSmoke.stdout}`);
-    process.stdout.write(boundedSmoke.stdout);
+  const packageRoot = path.join(temp, "node_modules/grepmax");
+  const launcher = path.join(packageRoot, "dist/launcher.js");
+  const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+  // GMAX_PLATFORM_TARBALL is this host's packed grepmax-<platform> package
+  // (scripts/pack-platforms.mjs); without it the launcher can only refuse.
+  const platformTarball = process.env.GMAX_PLATFORM_TARBALL;
+  if (!platformTarball) {
+    const refused = spawnSync(process.execPath, [launcher, "--version"], { cwd: temp, encoding: "utf8", timeout: 10_000 });
+    if (refused.status !== 1 || !/^gmax: grepmax-\S+ is not installed; install it with: npm install -g grepmax-\S+@/.test(refused.stderr)) {
+      throw new Error(`Launcher with no platform package: exit ${refused.status}, ${refused.stderr}`);
+    }
+    console.log("Packed launcher with no platform package: refuses with the install line (native checks need GMAX_PLATFORM_TARBALL)");
+  } else {
+    npm(["install", path.resolve(platformTarball), "--no-save", "--ignore-scripts", "--no-audit", "--no-fund"]);
+    const ran = spawnSync(process.execPath, [launcher, "--version"], { cwd: temp, encoding: "utf8", timeout: 30_000 });
+    if (ran.status !== 0 || ran.stdout.trim() !== version) throw new Error(`Packed native --version: exit ${ran.status}, ${ran.stdout}${ran.stderr}`);
+    console.log(`Packed native binary: --version ${version}`);
+    const documentSmoke = spawnSync(process.execPath, [path.join(root, "scripts/audit-document-search.cjs"), packageRoot], { cwd: temp, encoding: "utf8", timeout: 30_000 });
+    if (documentSmoke.error || documentSmoke.status !== 0) throw new Error(`Packaged document contract failed: ${documentSmoke.error ?? documentSmoke.stderr}`);
+    process.stdout.write(documentSmoke.stdout);
   }
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });

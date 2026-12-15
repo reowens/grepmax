@@ -368,10 +368,17 @@ describe("Claude entrypoints and quoted installation paths", () => {
       }
     },
   );
-  it("runs installed hooks from a path containing spaces without starting production work", () => {
+  it("runs each installed hook as gmax hook <name>, from a path containing spaces, with no production gmax", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "gmax plugin path "));
     try {
-      fs.cpSync(hooksDir, path.join(root, "hooks"), { recursive: true });
+      const bin = path.join(root, "bin");
+      const calls = path.join(root, "calls.txt");
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, "gmax"),
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\n`,
+        { mode: 0o755 },
+      );
       const manifest = JSON.parse(
         fs.readFileSync("plugins/grepmax/hooks.json", "utf8"),
       );
@@ -386,12 +393,22 @@ describe("Claude entrypoints and quoted installation paths", () => {
               timeout: 5000,
               env: {
                 ...process.env,
+                PATH: `${bin}:${process.env.PATH ?? ""}`,
                 CLAUDE_PLUGIN_ROOT: root,
                 GMAX_NO_AUTOSTART: "1",
               },
             });
           }
       }
+      expect(fs.readFileSync(calls, "utf8").trim().split("\n")).toEqual([
+        "hook start",
+        "hook stop",
+        "hook cwd-changed",
+        "hook subagent-start",
+        "hook pre-grep",
+        "hook activity",
+        "hook activity",
+      ]);
       expect(manifest.hooks.PostToolUse[0].matcher).toBe("Bash");
       expect(manifest.hooks.UserPromptSubmit).toHaveLength(1);
     } finally {

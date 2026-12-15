@@ -434,10 +434,10 @@ pub async fn api(config: &LlmConfig, method: &str, path: &str, body: Option<&Val
             None => http::request(&config.address(), method, path, &headers, payload.as_deref(), CHAT_TIMEOUT).await,
         };
         let (retry, err, after) = match res {
-            Err(e) => {
-                let msg = if e.to_string() == "Request timed out." { e.to_string() } else { "Connection error.".to_string() };
-                (true, anyhow!(msg), None)
-            }
+            // A timed-out chat already waited CHAT_TIMEOUT; sending it again
+            // only multiplies the wait, so only a connection error retries.
+            Err(e) if e.to_string() == "Request timed out." => (false, anyhow!("Request timed out."), None),
+            Err(_) => (true, anyhow!("Connection error."), None),
             Ok(r) if (200..300).contains(&r.status) => return Ok(serde_json::from_slice(&r.body)?),
             Ok(r) => {
                 let should = match r.header("x-should-retry") {

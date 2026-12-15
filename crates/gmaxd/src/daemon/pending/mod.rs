@@ -293,8 +293,8 @@ async fn sync_and_stamp(ctx: &Ctx, root: &str, name: &str, start: Instant, stop:
     if let Some(mut project) = get_project_raw(&ctx.home, root)? {
         if r.degraded {
             project.insert("status".into(), json!("pending"));
-            register_project(&ctx.home, &project)?;
             schedule_retry(ctx, root);
+            register_project(&ctx.home, &project)?;
         } else {
             clear_retry(root);
             let embed_mode = crate::daemon::commands::projects::startup::active_config()
