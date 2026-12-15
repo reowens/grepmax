@@ -444,6 +444,46 @@ fn critical_only_snapshot_takes_a_critical_first_reading_and_the_fresh_one_other
     assert_eq!(s.memory_pressure, "warn");
 }
 
+/// `resourceStopDiagnostics` keeps the critical-only sample's
+/// `pressureProbes`, written as `sanitizeStopDiagnostics` orders them.
+#[test]
+fn a_critical_only_latch_carries_the_samples_probes_in_nodes_order() {
+    use crate::daemon::pressure::probe::{MemoryReading, Status, ZoneUsage};
+    let memory = |at: f64, bytes: usize, status| MemoryProbe { sampled_at_ms: at, duration_ms: 1.25, output_bytes: bytes, status };
+    let mut readings = vec![
+        memory(1765300000005.0, 8, Status::Unknown { reason: "parse", error_code: None, exit_code: Some(1), signal: None }),
+        memory(1765300000000.0, 2, Status::Known(MemoryReading { pressure: "critical", level: 4 })),
+    ];
+    let zone = KernelProbe {
+        sampled_at_ms: 1765300000002.5,
+        duration_ms: 1.25,
+        output_bytes: 127,
+        status: Status::Known(ZoneUsage { elements: 9437185.0, element_size: 1024.0, bytes: 9663677440.0, pressure: "critical" }),
+    };
+    let s = critical_pressure_snapshot("darwin", &|| 7.0, &mut || readings.pop().unwrap(), &mut || zone.clone());
+    let f = Fixture::new();
+    let d = f.make(10).diagnostics(&s, "critical-only", None).unwrap();
+    assert_eq!(
+        crate::cli::out::json_stringify(&d),
+        concat!(
+            r#"{"source":"resource-admission","action":"check","policy":"critical-only","pid":10,"#,
+            r#""snapshot":{"at":7,"completedAt":7,"memoryPressure":"critical","kernelPressure":"critical","kernelBytes":9663677440,"#,
+            r#""aggregateFootprintMb":null,"physicalFreeMb":null,"swapUsedMb":null},"#,
+            r#""probes":{"memoryInitial":{"status":"known","sampledAtMs":1765300000000,"durationMs":1.25,"outputBytes":2,"memoryPressure":"critical","memoryLevel":4},"#,
+            r#""kernel":{"status":"known","sampledAtMs":1765300000002.5,"durationMs":1.25,"outputBytes":127,"kernelPressure":"critical","kernelBytes":9663677440,"kernelElements":9437185,"kernelElementSize":1024},"#,
+            r#""memoryFinal":{"status":"unknown","sampledAtMs":1765300000005,"durationMs":1.25,"outputBytes":8,"reason":"parse"}}}"#
+        )
+    );
+    // A strict sample has no probes, and an unsupported probe keeps its reason.
+    assert!(f.make(10).diagnostics(&Snapshot { pressure_probes: None, ..s.clone() }, "strict", None).unwrap().get("probes").is_none());
+    let unsupported = memory(1.0, 0, Status::Unsupported);
+    let probes = PressureProbes { memory_initial: unsupported.clone(), kernel: zone, memory_final: unsupported };
+    assert_eq!(
+        crate::cli::out::json_stringify(&probes.diagnostics()["memoryFinal"]),
+        r#"{"status":"unsupported","sampledAtMs":1,"durationMs":1.25,"outputBytes":0,"reason":"unsupported-platform"}"#
+    );
+}
+
 #[test]
 fn keeps_registration_available_under_warning_but_requires_old_mcp_clients_to_reconnect() {
     let f = Fixture::new();

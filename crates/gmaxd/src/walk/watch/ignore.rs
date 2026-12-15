@@ -295,6 +295,13 @@ impl NativeMatcher {
         m
     }
 
+    /// The ignored paths, resolved against the root: Parcel's
+    /// `mIgnorePaths`, which FSEvents excludes.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn paths(&self) -> &[String] {
+        &self.paths
+    }
+
     pub fn is_ignored(&self, abs: &str) -> bool {
         for p in &self.paths {
             if abs == p || (abs.len() > p.len() && abs.starts_with(p.as_str()) && abs.as_bytes()[p.len()] == b'/') {

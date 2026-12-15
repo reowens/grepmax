@@ -9,12 +9,12 @@
 //! the MCP's `client` record; `checkExisting` ([`Budget::check_existing`])
 //! admits a `documents.search` query embedding. A held reservation is released when its
 //! [`Held`] guard drops. A critical latch carries Node's sanitized
-//! `resourceStopDiagnostics` (`pressure-diagnostics.ts`), with no `probes`:
-//! gmaxd's critical-only sample keeps none.
+//! `resourceStopDiagnostics` (`pressure-diagnostics.ts`), with the
+//! critical-only sample's `probes`.
 
 use crate::cli::out::node_fs_error;
 use crate::daemon::pressure::probe::{
-    Deps, KernelProbe, MemoryProbe, classify_zone_pressure, parse_zprint_output, probe_kernel_zone_usage, probe_memory_pressure,
+    Deps, KernelProbe, MemoryProbe, Probe, Status, classify_zone_pressure, parse_zprint_output, probe_kernel_zone_usage, probe_memory_pressure,
     run_bounded_with,
 };
 use regex::Regex;
@@ -76,6 +76,80 @@ pub struct Snapshot {
     pub kernel_pressure: &'static str,
     pub kernel_bytes: Option<f64>,
     pub incomplete_reasons: Vec<String>,
+    /// `pressureProbes`: set only by the critical-only sample.
+    pub pressure_probes: Option<PressureProbes>,
+}
+
+/// `PressureProbes`: the 2 memory readings and the kernel reading between
+/// them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PressureProbes {
+    pub memory_initial: MemoryProbe,
+    pub kernel: KernelProbe,
+    pub memory_final: MemoryProbe,
+}
+
+impl PressureProbes {
+    /// `probeStopDiagnostics(...).probes` through `sanitizeStopDiagnostics`'
+    /// `cleanProbe`, in its key order.
+    fn diagnostics(&self) -> Value {
+        let memory = |r: &crate::daemon::pressure::probe::MemoryReading, m: &mut serde_json::Map<String, Value>| {
+            if ["normal", "warn", "critical", "unknown", "unsupported"].contains(&r.pressure) {
+                m.insert("memoryPressure".into(), json!(r.pressure));
+            }
+            if [1, 2, 4].contains(&r.level) {
+                m.insert("memoryLevel".into(), json!(r.level));
+            }
+        };
+        let kernel = |u: &crate::daemon::pressure::probe::ZoneUsage, m: &mut serde_json::Map<String, Value>| {
+            if ["ok", "warn", "critical", "unknown", "unsupported"].contains(&u.pressure) {
+                m.insert("kernelPressure".into(), json!(u.pressure));
+            }
+            for (key, n) in [("kernelBytes", u.bytes), ("kernelElements", u.elements), ("kernelElementSize", u.element_size)] {
+                if n.is_finite() && n >= 0.0 {
+                    m.insert(key.into(), json!(n));
+                }
+            }
+        };
+        json!({
+            "memoryInitial": clean_probe(&self.memory_initial, memory),
+            "kernel": clean_probe(&self.kernel, kernel),
+            "memoryFinal": clean_probe(&self.memory_final, memory),
+        })
+    }
+}
+
+/// `cleanProbe(probeEvidence(p))`: the status, the bounded measurements, a
+/// reason from Node's allowlist when not known, the reading when known.
+fn clean_probe<T>(p: &Probe<T>, known: impl Fn(&T, &mut serde_json::Map<String, Value>)) -> Value {
+    const REASONS: [&str; 6] = ["timeout", "output-limit", "exit", "execution", "parse", "unsupported-platform"];
+    let mut m = serde_json::Map::new();
+    m.insert(
+        "status".into(),
+        json!(match p.status {
+            Status::Known(_) => "known",
+            Status::Unsupported => "unsupported",
+            Status::Unknown { .. } => "unknown",
+        }),
+    );
+    for (key, n) in [("sampledAtMs", p.sampled_at_ms), ("durationMs", p.duration_ms)] {
+        if n.is_finite() && n >= 0.0 {
+            m.insert(key.into(), json!(n));
+        }
+    }
+    m.insert("outputBytes".into(), json!(p.output_bytes));
+    match &p.status {
+        Status::Known(reading) => known(reading, &mut m),
+        Status::Unsupported => {
+            m.insert("reason".into(), json!("unsupported-platform"));
+        }
+        Status::Unknown { reason, .. } => {
+            if REASONS.contains(reason) {
+                m.insert("reason".into(), json!(reason));
+            }
+        }
+    }
+    Value::Object(m)
 }
 
 impl Snapshot {
@@ -193,6 +267,7 @@ impl Sampler {
             kernel_pressure: if darwin { "unknown" } else { "unsupported" },
             kernel_bytes: None,
             incomplete_reasons: vec![],
+            pressure_probes: None,
         };
         if !darwin {
             return s;
@@ -666,6 +741,7 @@ pub fn critical_pressure_snapshot(
         kernel_pressure: zone.known().map_or("unknown", |u| u.pressure),
         kernel_bytes: zone.known().map(|u| u.bytes),
         incomplete_reasons: vec!["aggregate admission disabled by explicit critical-only policy".into()],
+        pressure_probes: Some(PressureProbes { memory_initial: first, kernel: zone, memory_final: fresh }),
     }
 }
 
@@ -951,6 +1027,9 @@ impl Budget {
                 "physicalFreeMb": nullable(snapshot.physical_free_mb), "swapUsedMb": nullable(snapshot.swap_used_mb),
             }),
         );
+        if let Some(probes) = &snapshot.pressure_probes {
+            d.insert("probes".into(), probes.diagnostics());
+        }
         Some(Value::Object(d))
     }
 

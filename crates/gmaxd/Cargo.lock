@@ -2099,6 +2099,8 @@ dependencies = [
  "log",
  "lz4_flex",
  "notify",
+ "objc2-core-foundation",
+ "objc2-core-services",
  "ort",
  "regex",
  "reqwest",
