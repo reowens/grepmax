@@ -1,5 +1,7 @@
 // Ship the pinned official JavaScript runtime without its unused optional
-// provider manifests. Native binaries remain normal platform dependencies.
+// provider manifests. Its native binaries are development dependencies: the
+// TypeScript build is the harnesses' reference, and the published package runs
+// the native gmax binary, which never loads them.
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -12,7 +14,7 @@ if (sdk.version !== manifest.devDependencies["@lancedb/lancedb"]) {
   throw new Error("Lance runtime version does not match the exact development pin");
 }
 for (const [name, version] of Object.entries(sdk.optionalDependencies)) {
-  if (name.startsWith("@lancedb/lancedb-") && manifest.optionalDependencies[name] !== version) {
+  if (name.startsWith("@lancedb/lancedb-") && manifest.devDependencies[name] !== version) {
     throw new Error(`Native runtime pin mismatch: ${name}`);
   }
 }

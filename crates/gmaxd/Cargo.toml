@@ -105,4 +105,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [profile.release]
 debug = 0
+strip = true
 incremental = false
