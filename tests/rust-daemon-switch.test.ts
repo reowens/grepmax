@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   switched: vi.fn(),
@@ -31,9 +31,12 @@ vi.mock("../src/lib/utils/rust-daemon", async (original) => {
 import { watch } from "../src/commands/watch";
 import { readGlobalConfig } from "../src/lib/index/index-config";
 
-const real = await vi.importActual<
-  typeof import("../src/lib/utils/rust-daemon")
->("../src/lib/utils/rust-daemon");
+let real: typeof import("../src/lib/utils/rust-daemon");
+beforeAll(async () => {
+  real = await vi.importActual<typeof import("../src/lib/utils/rust-daemon")>(
+    "../src/lib/utils/rust-daemon",
+  );
+});
 
 const paths = {
   lancedbDir: "/h/.gmax/lancedb",
