@@ -327,16 +327,19 @@ pub fn heartbeat() -> bool {
     check_kernel_zone_pressure("heartbeat") && check_aggregate_resources_on(&Live)
 }
 
-/// `start()`'s checks before resources open: a quarantine or a critical
-/// reading refuses startup (the reading latches a safety stop first); a
-/// warning, an unknown reading or an aggregate refusal starts paused, with
-/// the reason returned.
-pub fn startup() -> anyhow::Result<Option<String>> {
-    startup_on(&Live)
+/// `start({ readOnly })`'s checks before resources open: a critical
+/// reading refuses startup (latching a safety stop first), and so does a
+/// quarantine unless the start is read-only. A read-only start, a warning,
+/// an unknown reading or an aggregate refusal starts paused, with the
+/// reason returned: the quarantine's, the reading's, or
+/// `read-only service requested`.
+pub fn startup(read_only: bool) -> anyhow::Result<Option<String>> {
+    startup_on(&Live, read_only)
 }
 
-fn startup_on(h: &dyn Host) -> anyhow::Result<Option<String>> {
-    if let Some(denied) = h.start_denied() {
+fn startup_on(h: &dyn Host, read_only: bool) -> anyhow::Result<Option<String>> {
+    let denied = h.start_denied();
+    if let Some(denied) = denied.as_ref().filter(|_| !read_only) {
         anyhow::bail!("gmax: {denied}; preserving containment");
     }
     let pressure = h.pressure("startup");
@@ -345,8 +348,8 @@ fn startup_on(h: &dyn Host) -> anyhow::Result<Option<String>> {
         anyhow::bail!("gmax: {}; startup safety stop", p.reason);
     }
     eprintln!("[daemon] Host guard policy: {}", live_policy());
-    if let Some(p) = pressure {
-        return Ok(Some(p.reason));
+    if read_only || pressure.is_some() {
+        return Ok(Some(denied.or(pressure.map(|p| p.reason)).unwrap_or_else(|| "read-only service requested".into())));
     }
     match h.aggregate() {
         Ok(()) => Ok(None),

@@ -44,10 +44,22 @@ pub struct Resolved {
     pub families: Option<Families>,
 }
 
+impl Resolved {
+    /// A target that is not a path: itself.
+    pub fn symbol(target: String) -> Self {
+        Resolved { symbols: vec![target], resolved_as_file: false, families: None }
+    }
+}
+
+/// Whether `resolveTargetSymbols` reads `target` as a path.
+pub fn names_a_file(target: &str) -> bool {
+    target.contains('/') || (target.contains('.') && !target.contains(' '))
+}
+
 /// `resolveTargetSymbols`: a target that looks like a path becomes the
 /// symbols its chunks define.
 pub async fn resolve_target_symbols(store: &Store, target: &str, project_root: &str) -> Result<Resolved> {
-    if target.contains('/') || (target.contains('.') && !target.contains(' ')) {
+    if names_a_file(target) {
         let abs = if target.starts_with('/') { target.to_string() } else { format!("{project_root}/{target}") };
         let chunks = query(store, &["defined_symbols"], &format!("path = '{}'", escape_sql(&abs)), None).await?;
         let mut symbols: IndexSet<String> = IndexSet::new();
@@ -58,7 +70,7 @@ pub async fn resolve_target_symbols(store: &Store, target: &str, project_root: &
         let families = symbols.iter().map(|s| (s.clone(), family.clone())).collect();
         return Ok(Resolved { symbols: symbols.into_iter().collect(), resolved_as_file: true, families: Some(families) });
     }
-    Ok(Resolved { symbols: vec![target.to_string()], resolved_as_file: false, families: None })
+    Ok(Resolved::symbol(target.to_string()))
 }
 
 fn family_matches_path(anchor: Option<&str>, file: &str) -> bool {

@@ -33,7 +33,7 @@ pub async fn symbols(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let pattern = non_empty_str(payload.get("pattern"));
     let limit = clamp_int(payload.get("limit"), 20, 1, 10000) as usize;
     crate::daemon::control::idle::touch();
-    let entries = run_symbols(ctx.store, path_prefix.as_deref(), pattern.as_deref(), limit).await?;
+    let entries = run_symbols(ctx.store()?, path_prefix.as_deref(), pattern.as_deref(), limit).await?;
     Ok(json!({"ok": true, "entries": entries}))
 }
 
@@ -94,7 +94,7 @@ pub async fn run_symbols(
 pub async fn project(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let root = assert_readable_project(ctx, payload.get("projectRoot"))?;
     crate::daemon::control::idle::touch();
-    Ok(json!({"ok": true, "overview": run_project(ctx.store, &root).await?}))
+    Ok(json!({"ok": true, "overview": run_project(ctx.store()?, &root).await?}))
 }
 
 /// `path.extname(p)`.
@@ -288,7 +288,7 @@ pub async fn locate(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     for m in &matches {
         let cond = match_condition(m);
         let filter = if scoped { format!("{cond} AND {path_scope}") } else { cond };
-        let rows = select_rows(ctx.store, &cols, Some(&filter), Some(limit)).await?;
+        let rows = select_rows(ctx.store()?, &cols, Some(&filter), Some(limit)).await?;
         results.push(Value::Array(rows.iter().take(limit).map(|r| Value::Object(normalize_row(r, &select))).collect()));
     }
     Ok(json!({"ok": true, "rows": results}))
@@ -339,15 +339,19 @@ pub async fn skeleton(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     }
     crate::daemon::control::idle::touch();
     let mut file = target;
-    if file.is_none() {
-        if let Some(s) = &symbol {
-            file = find_file_by_symbol(ctx.store, s, &root).await;
-        }
+    // Both lookups are best-effort: a store with no table finds nothing.
+    if file.is_none()
+        && let (Some(s), Ok(store)) = (&symbol, ctx.store)
+    {
+        file = find_file_by_symbol(store, s, &root).await;
     }
     let Some(file) = file else {
         return Ok(json!({"ok": true, "path": null, "skeleton": null}));
     };
-    let skeleton = stored_skeleton(ctx.store, &file).await;
+    let skeleton = match ctx.store {
+        Ok(store) => stored_skeleton(store, &file).await,
+        Err(_) => None,
+    };
     Ok(json!({"ok": true, "path": file, "skeleton": skeleton}))
 }
 

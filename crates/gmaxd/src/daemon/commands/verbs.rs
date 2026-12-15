@@ -13,8 +13,10 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
     Box::pin(async move {
         let name = verbs::VERB_NAMES.iter().copied().find(|n| *n == name)?;
         let answer = paused_read(name, cmd, |cmd| async move {
-            let store = server.store();
-            let ctx = verbs::Ctx { store: &store, home: Some(&server.home) };
+            // Only a paused start can have no table.
+            let store = server.store.get();
+            let missing = crate::daemon::commands::projects::startup::no_table(server.store.dir());
+            let ctx = verbs::Ctx { store: store.as_deref().ok_or(missing), home: Some(&server.home) };
             verbs::dispatch(&ctx, name, &cmd).await.unwrap_or(Value::Null)
         })
         .await;

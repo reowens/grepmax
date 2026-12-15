@@ -202,15 +202,30 @@ fn off_macos_nothing_is_probed() {
 fn startup_refuses_a_quarantine_and_a_critical_reading() {
     let f = Fake::default();
     *f.denied.borrow_mut() = Some("host safety stop: x".into());
-    assert_eq!(startup_on(&f).unwrap_err().to_string(), "gmax: host safety stop: x; preserving containment");
+    assert_eq!(startup_on(&f, false).unwrap_err().to_string(), "gmax: host safety stop: x; preserving containment");
     let f = Fake::default();
     *f.pressure.borrow_mut() = Some(Pressure { reason: "critical r".into(), measured: true, critical: true });
-    assert_eq!(startup_on(&f).unwrap_err().to_string(), "gmax: critical r; startup safety stop");
+    assert_eq!(startup_on(&f, false).unwrap_err().to_string(), "gmax: critical r; startup safety stop");
     assert_eq!(*f.latched.borrow(), ["critical r"]);
     let f = Fake::default();
     *f.pressure.borrow_mut() = Some(Pressure { reason: "warn r".into(), measured: true, critical: false });
-    assert_eq!(startup_on(&f).unwrap().as_deref(), Some("warn r"));
-    assert_eq!(startup_on(&Fake::default()).unwrap(), None);
+    assert_eq!(startup_on(&f, false).unwrap().as_deref(), Some("warn r"));
+    assert_eq!(startup_on(&Fake::default(), false).unwrap(), None);
+}
+
+#[test]
+fn a_read_only_start_runs_paused_under_a_quarantine_but_not_a_critical_reading() {
+    assert_eq!(startup_on(&Fake::default(), true).unwrap().as_deref(), Some("read-only service requested"));
+    let f = Fake::default();
+    *f.denied.borrow_mut() = Some("daemon startup is quarantined".into());
+    assert_eq!(startup_on(&f, true).unwrap().as_deref(), Some("daemon startup is quarantined"));
+    *f.pressure.borrow_mut() = Some(Pressure { reason: "warn r".into(), measured: true, critical: false });
+    assert_eq!(startup_on(&f, true).unwrap().as_deref(), Some("daemon startup is quarantined"));
+    let f = Fake::default();
+    *f.pressure.borrow_mut() = Some(Pressure { reason: "warn r".into(), measured: true, critical: false });
+    assert_eq!(startup_on(&f, true).unwrap().as_deref(), Some("warn r"));
+    *f.pressure.borrow_mut() = Some(Pressure { reason: "critical r".into(), measured: true, critical: true });
+    assert_eq!(startup_on(&f, true).unwrap_err().to_string(), "gmax: critical r; startup safety stop");
 }
 
 #[test]

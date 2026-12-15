@@ -3,9 +3,12 @@
 //! falls back to as `gmax watch --path <root> -b`. A live watcher on the
 //! root or a folder above it is reported, `-b` starts this binary again in
 //! its own session with its output in `logs/watch-<name>.log`, and an
-//! unregistered root is refused. The foreground watcher itself (its initial
-//! sync, the watch, the heartbeat with its `indexState` and the idle stop)
-//! still runs in Node.
+//! unregistered root is refused. The foreground watcher (`fg`) runs here:
+//! the initial sync of an unindexed root, `startWatcher` over the real
+//! processor, the watcher store entry with its heartbeat and nested
+//! `indexState`, the 30-minute idle stop and the stop on SIGINT or SIGTERM.
+//! It hands off to Node only where this process cannot embed as Node's
+//! worker would (`embed_local::can_embed`, or an MLX embed mode).
 
 use super::index_local::hand_off;
 use super::opt;
@@ -35,8 +38,14 @@ pub fn run(inv: &Invocation) -> i32 {
         error(&format!("[watch:{name}] Project not registered. Run: gmax add {root}"));
         return 1;
     }
-    hand_off()
+    let config = crate::generation::config::read_global_config(&global_root());
+    if !crate::cli::embed_local::can_embed(&config) || crate::cli::embed_local::global_dense_backend().is_some() {
+        return hand_off();
+    }
+    fg::run(&root, &name, inv.opts.get("idleTimeout") != Some(&serde_json::Value::Bool(false)))
 }
+
+mod fg;
 
 /// `-b`: the same command line without `-b` or `--background`, detached in
 /// its own session with `GMAX_BACKGROUND=true`.

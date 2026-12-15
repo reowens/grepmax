@@ -99,7 +99,6 @@ fn js_num(v: Option<&Value>) -> Option<f64> {
 
 /// `searchPausedIndex(db, payload, reason)` and the `indexState` after it.
 pub async fn search(server: &crate::Server, req: Request<'_>, reason: &str) -> Value {
-    let Some(store) = server.store.get() else { return plain("paused reader unavailable") };
     let entries = match load_registry(&server.home) {
         Ok(e) => e,
         Err(e) => return plain(format!("{e:#}")),
@@ -122,6 +121,15 @@ pub async fn search(server: &crate::Server, req: Request<'_>, reason: &str) -> V
         return Refusal::paused("query exceeds 4096 characters").response();
     }
     let limit = req.limit.min(PAUSED_RESULT_LIMIT);
+    // A read-only start serves no table it did not find: `adoptFTSIndex`
+    // refuses a missing store folder as `getDb()` does, and a store with no
+    // table on its own terms.
+    let Some(store) = server.store.get() else {
+        return match std::path::Path::new(server.store.dir()).exists() {
+            true => plain("[vector-db] No existing table or FTS index; index maintenance is disabled"),
+            false => plain(crate::daemon::commands::projects::startup::no_table(server.store.dir())),
+        };
+    };
     // `adoptFTSIndex`: the store opened with a table, so only the index can
     // be missing.
     if !store.fts_available {

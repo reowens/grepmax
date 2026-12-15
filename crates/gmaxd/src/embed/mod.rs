@@ -18,7 +18,7 @@ use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use tokenizers::Tokenizer;
 
@@ -56,8 +56,12 @@ pub struct Embedder {
     cls: i64,
     sep: i64,
     doc_marker: i64,
-    dense: Mutex<Session>,
-    colbert: Mutex<Session>,
+    models: PathBuf,
+    threads: usize,
+    /// Each model's session, opened at construction or, for a
+    /// [`Embedder::deferred`] one, on its first use.
+    dense: Mutex<Option<Session>>,
+    colbert: Mutex<Option<Session>>,
 }
 
 fn load_tokenizer(models: &Path, id: &str) -> Result<Tokenizer> {
@@ -144,17 +148,26 @@ impl Embedder {
 
     /// The sessions with `threads` intra-op threads (1 to 4).
     pub fn with_threads(models: &Path, ort_lib: &Path, threads: usize) -> Result<Self> {
-        let env = ort::init_from(ort_lib).map_err(|e| anyhow!("{e}"))?.build().map_err(|e| anyhow!("{e}"))?;
-        Self::on_env(env, models, threads)
+        Self::on_env(Self::environment(ort_lib)?, models, threads, true)
+    }
+
+    /// As [`Self::with_threads`], but each ONNX session opens on the first
+    /// text it embeds: a paused daemon, like Node's, opens no model.
+    pub fn deferred(models: &Path, ort_lib: &Path, threads: usize) -> Result<Self> {
+        Self::on_env(Self::environment(ort_lib)?, models, threads, false)
+    }
+
+    fn environment(ort_lib: &Path) -> Result<ort::environment::Environment> {
+        ort::init_from(ort_lib).map_err(|e| anyhow!("{e}"))?.build().map_err(|e| anyhow!("{e}"))
     }
 
     /// Another set of sessions, as each pool worker loads its own models, in
     /// this process's environment: ONNX Runtime allows 1 per process.
     pub fn sibling(&self, models: &Path, threads: usize) -> Result<Self> {
-        Self::on_env(self.env.clone(), models, threads)
+        Self::on_env(self.env.clone(), models, threads, true)
     }
 
-    fn on_env(env: ort::environment::Environment, models: &Path, threads: usize) -> Result<Self> {
+    fn on_env(env: ort::environment::Environment, models: &Path, threads: usize, open: bool) -> Result<Self> {
         let threads = threads.clamp(1, MAX_ONNX_THREADS);
         let colbert_tok = load_tokenizer(models, COLBERT_MODEL)?;
         let dense_tok = load_tokenizer(models, DENSE_MODEL)?;
@@ -162,9 +175,7 @@ impl Embedder {
         let get = |t: &str, fallback: i64| colbert_tok.token_to_id(t).map(i64::from).unwrap_or(fallback);
         let (cls, sep, doc_marker) = (get("[CLS]", 50281), get("[SEP]", 50282), get("[D] ", 50369));
         let dense_sep = dense_tok.token_to_id("[SEP]").map(i64::from).context("dense tokenizer has no [SEP]")?;
-        let dense = session(&env, &models.join(DENSE_MODEL).join(DENSE_FILE), threads)?;
-        let colbert = session(&env, &models.join(COLBERT_MODEL).join(COLBERT_FILE), threads)?;
-        Ok(Self {
+        let embedder = Self {
             env,
             dense_tok,
             colbert_tok,
@@ -172,9 +183,25 @@ impl Embedder {
             cls,
             sep,
             doc_marker,
-            dense: Mutex::new(dense),
-            colbert: Mutex::new(colbert),
-        })
+            models: models.to_path_buf(),
+            threads,
+            dense: Mutex::new(None),
+            colbert: Mutex::new(None),
+        };
+        if open {
+            embedder.open(&mut lock(&embedder.dense), DENSE_MODEL, DENSE_FILE)?;
+            embedder.open(&mut lock(&embedder.colbert), COLBERT_MODEL, COLBERT_FILE)?;
+        }
+        Ok(embedder)
+    }
+
+    /// The session in `slot`, opened from `<models>/<model>/<file>` if it is
+    /// not yet.
+    fn open<'a>(&self, slot: &'a mut Option<Session>, model: &str, file: &str) -> Result<&'a mut Session> {
+        if slot.is_none() {
+            *slot = Some(session(&self.env, &self.models.join(model).join(file), self.threads)?);
+        }
+        slot.as_mut().context("no ONNX session")
     }
 
     /// `encodeDense` for 1 text: `[CLS] ... [SEP]` cut to 256 ids, and a row
@@ -202,7 +229,8 @@ impl Embedder {
     /// `GraniteModel.inferBatch` for 1 text, then `meanPool` at 384 dimensions.
     pub fn dense(&self, text: &str) -> Result<Vec<f32>> {
         let (ids, mask) = self.dense_ids(text)?;
-        let mut session = lock(&self.dense);
+        let mut slot = lock(&self.dense);
+        let session = self.open(&mut slot, DENSE_MODEL, DENSE_FILE)?;
         let names: Vec<String> = session.inputs().iter().map(|i| i.name().to_string()).collect();
         let mut inputs: Vec<(String, Tensor<i64>)> = Vec::new();
         for name in &names {
@@ -260,7 +288,8 @@ impl Embedder {
     /// output's sequence length, width and values.
     pub(crate) fn run_colbert(&self, ids: &[i64]) -> Result<(usize, usize, Vec<f32>)> {
         let mask = vec![1i64; ids.len()];
-        let mut session = lock(&self.colbert);
+        let mut slot = lock(&self.colbert);
+        let session = self.open(&mut slot, COLBERT_MODEL, COLBERT_FILE)?;
         let first_output = session.outputs()[0].name().to_string();
         let out = session.run(vec![
             ("input_ids".to_string(), i64_tensor(ids)?),

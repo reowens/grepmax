@@ -1,5 +1,6 @@
 //! What the project commands need before the socket listens: the daemon's
-//! `activeConfig`, read once, and a `chunks` table in the served store.
+//! `activeConfig`, read once, and a `chunks` table in the served store (a
+//! paused start serves only one already there).
 
 use crate::daemon::commands::indexing::fts::disk_pressure;
 use crate::lease::{Options, StoreLease};
@@ -20,6 +21,24 @@ pub fn active_config() -> Option<&'static Map<String, Value>> {
 pub async fn prepare(home: &Path, store_dir: &str) -> Result<()> {
     let _ = ACTIVE.set(crate::walk::config::read_global_config(home));
     ensure_table(store_dir).await
+}
+
+/// A paused start: keep `activeConfig`, and whether the store has a table
+/// to serve. Nothing is created: Node's paused `VectorDB` is read-only.
+pub fn prepare_paused(home: &Path, store_dir: &str) -> bool {
+    let _ = ACTIVE.set(crate::walk::config::read_global_config(home));
+    Path::new(store_dir).join(format!("{}.lance", crate::store::TABLE_NAME)).is_dir()
+}
+
+/// What a paused read-only `VectorDB` throws when the store has no table:
+/// `getDb()`'s refusal to create a missing store folder, else
+/// `ensureTable()`'s.
+pub fn no_table(store_dir: &str) -> &'static str {
+    if Path::new(store_dir).exists() {
+        "gmax store is quarantined and has no existing table"
+    } else {
+        "gmax store is read-only"
+    }
 }
 
 /// `VectorDB.ensureTable()` for a store with no table: refused while store

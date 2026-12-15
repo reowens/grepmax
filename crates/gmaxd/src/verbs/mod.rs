@@ -63,7 +63,9 @@ impl From<lancedb::Error> for VerbError {
 pub type VerbResult = std::result::Result<Value, VerbError>;
 
 pub struct Ctx<'a> {
-    pub store: &'a Store,
+    /// The served store, or why a paused daemon has none (what Node's
+    /// read-only `VectorDB` throws for it).
+    pub store: Result<&'a Store, &'a str>,
     /// The gmax home whose registry names the projects this daemon serves,
     /// read on each check (`listProjects()` minus `error`); `None` for the
     /// CLI's in-process read, which Node runs with no registry check.
@@ -71,6 +73,11 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// The store, or its absence as the verb's error.
+    pub fn store(&self) -> Result<&Store, VerbError> {
+        self.store.map_err(VerbError::new)
+    }
+
     /// Whether `root` is a registered project whose status is not `error`.
     pub fn readable(&self, root: &str) -> Result<bool, VerbError> {
         let Some(home) = self.home else { return Ok(true) };

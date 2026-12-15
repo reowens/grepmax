@@ -548,6 +548,18 @@ ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)
     spawnSync(ctx.RUST, ["gmax", "watch", "--daemon", "-b"], { env, stdio: "ignore" });
     for (let i = 0; i < 300 && !fs.existsSync(path.join(ctx.data, "daemon.sock")); i++) spawnSync("sleep", ["0.1"]);
   };
+  // What a read-only daemon answers: its service, a paused search, the 3
+  // reads a paused daemon serves, and one it refuses.
+  const repoRoot = "<W>/repo";
+  const readOnlyAsks = [
+    [{ cmd: "status" }, "service"],
+    [{ cmd: "search", query: "add", projectRoot: repoRoot }],
+    [{ cmd: "search", query: "add", projectRoot: "/nowhere" }],
+    [{ cmd: "rows.skeleton", projectRoot: repoRoot, path: `${repoRoot}/src/a.ts` }],
+    [{ cmd: "graph.resolve", projectRoot: repoRoot, target: "add" }],
+    [{ cmd: "rows.locate", projectRoot: repoRoot, select: ["path"], matches: [{ kind: "definedSymbol", symbol: "add" }] }],
+    [{ cmd: "rows.project", projectRoot: repoRoot }],
+  ];
   const unitStarts = stubbed(ctx, {
     systemctl: { "--user --no-ask-password start --job-mode=fail gmax.service": [""], "--user show --property=MainPID --value gmax.service": ["4242\n"] },
   });
@@ -581,8 +593,15 @@ ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)
     { name: "watch daemon bg, unit fails", argv: ["watch", "--daemon", "-b"], setup: unit, unsetGmaxHome: true },
     { name: "watch daemon bg, unit starts", argv: ["watch", "--daemon", "-b"], ...unitStarts, setup: () => { unit(); unitStarts.setup(); }, unsetGmaxHome: true },
     { name: "watch daemon bg, unit read-only", argv: ["watch", "--daemon", "-b", "--read-only"], setup: unit, unsetGmaxHome: true },
-    // gmaxd has no read-only start, so Node's read-only daemon still runs.
-    { name: "watch daemon bg, read-only no key", argv: ["watch", "--daemon", "-b", "--read-only"], handoffs: ["watch --daemon --read-only"], daemonFiles: true },
+    // With no key the read-only daemon is gmaxd's on the Rust side. The
+    // detached child starts after the bg case reads its log, so these
+    // foreground cases drive it, ahead of the bg case, whose detached Node
+    // daemon is still starting when the next case runs: a fresh home has no store, one with an empty
+    // `lancedb` has no table, and each read answers why as Node's does.
+    { name: "watch daemon foreground, read-only no key", argv: ["watch", "--daemon", "--read-only"], setup: repoRegistered, foreground: true, ask: readOnlyAsks },
+    { name: "watch daemon foreground, read-only quarantined", argv: ["watch", "--daemon", "--read-only"], setup: repoRegistered, env: { GMAX_NO_AUTOSTART: "1" }, foreground: true, ask: readOnlyAsks },
+    { name: "watch daemon foreground, read-only no table", argv: ["watch", "--daemon", "--read-only"], setup: () => (repoRegistered(), fs.mkdirSync(path.join(ctx.data, "lancedb"))), foreground: true, ask: readOnlyAsks },
+    { name: "watch daemon bg, read-only no key", argv: ["watch", "--daemon", "-b", "--read-only"], daemonFiles: true },
     { name: "watch status, no daemon", argv: ["watch", "status"] },
     { name: "watch status, per-project watcher", argv: ["watch", "status"], setup: projectWatcher("<W>/repo") },
     { name: "watch status, per-project watcher recovery", argv: ["watch", "status"],
@@ -595,6 +614,10 @@ ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)
     { name: "watch project, running elsewhere", argv: ["watch"], cwd: "repo", setup: both(() => gitRepo(ctx), projectWatcher("<W>/other")) },
     // The child's log is written after the command returns.
     { name: "watch project bg, not registered", argv: ["watch", "-b"], cwd: "repo", setup: () => gitRepo(ctx), noFiles: true },
+    // The per-project watcher in the foreground: its initial sync, the entry
+    // Node's `watch status` reads, a reindex, and the stop on SIGTERM.
+    { name: "watch project foreground, reindex", argv: ["watch", "--no-idle-timeout"], cwd: "repo", setup: repoRegistered, foreground: true, ready: "File watcher active", touch: "<W>/repo/src/a.ts" },
+    { name: "watch project foreground path", argv: ["watch", "-p", "<W>/repo"], setup: repoRegistered, foreground: true, ready: "File watcher active" },
     { name: "watch status, daemon up", argv: ["watch", "status"], daemon: true },
     { name: "watch status, scripted projects", argv: ["watch", "status"], setup: statusDaemon(richStatus) },
     { name: "watch status, scripted empty", argv: ["watch", "status"], setup: statusDaemon({ ok: true, pid: 7, projects: [] }) },

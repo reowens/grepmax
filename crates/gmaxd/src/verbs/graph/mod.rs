@@ -75,8 +75,8 @@ impl Decoded {
         }
     }
 
-    fn builder<'a>(&self, ctx: &Ctx<'a>) -> Builder<'a> {
-        Builder::new(ctx.store, Some(&self.scope.path_prefix), &self.scope.exclude_prefixes)
+    fn builder<'a>(&self, ctx: &Ctx<'a>) -> Result<Builder<'a>, VerbError> {
+        Ok(Builder::new(ctx.store.map_err(VerbError::new)?, Some(&self.scope.path_prefix), &self.scope.exclude_prefixes))
     }
 }
 
@@ -165,7 +165,13 @@ pub async fn dispatch(ctx: &Ctx<'_>, name: &str, payload: &Row) -> VerbResult {
 
 async fn resolve(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let d = decode_scope(ctx, payload)?;
-    let r = impact::resolve_target_symbols(ctx.store, &require_string(payload, "target")?, &d.project_root).await?;
+    let target = require_string(payload, "target")?;
+    // A symbol resolves to itself without the store, so a paused daemon
+    // with no table still answers it.
+    let r = match ctx.store {
+        Err(_) if !impact::names_a_file(&target) => impact::Resolved::symbol(target),
+        _ => impact::resolve_target_symbols(ctx.store()?, &target, &d.project_root).await?,
+    };
     let families = r
         .families
         .map(|f| Value::Array(f.into_iter().map(|(s, fam)| json!([s, fam])).collect()))
@@ -179,7 +185,7 @@ async fn tests(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let depth = clamp_int(payload.get("depth"), 1, MAX_DEPTH, 1);
     let families = decode_families(payload.get("families"));
     let hits = impact::find_tests(
-        ctx.store,
+        ctx.store()?,
         &symbols,
         &d.query_root(),
         depth,
@@ -205,7 +211,7 @@ async fn dependents(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     } as usize;
     let families = decode_families(payload.get("families"));
     let hits = impact::find_dependents_detailed(
-        ctx.store,
+        ctx.store()?,
         &symbols,
         &d.query_root(),
         exclude_paths.as_ref(),
@@ -223,7 +229,7 @@ async fn trace(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let symbol = require_string(payload, "target")?;
     let hops = clamp_int(payload.get("hops"), 1, MAX_DEPTH, 1);
     let requested = payload.get("requestedDepth").and_then(Value::as_f64).filter(|n| n.is_finite() && *n > 0.0);
-    let graph = d.builder(ctx).build_graph_multi_hop(&symbol, hops, Some(requested)).await?;
+    let graph = d.builder(ctx)?.build_graph_multi_hop(&symbol, hops, Some(requested)).await?;
     Ok(json!({"ok": true, "graph": graph}))
 }
 
@@ -234,12 +240,12 @@ async fn peek(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let include_tests = payload.get("includeTests") == Some(&Value::Bool(true));
     let defined_where =
         scope_where(&d.scope, Some(&format!("array_contains(defined_symbols, '{}')", super::escape_sql(&symbol))));
-    let def_rows = query(ctx.store, &["path", "start_line"], &defined_where, Some(20)).await?;
+    let def_rows = query(ctx.store()?, &["path", "start_line"], &defined_where, Some(20)).await?;
     let def_chunks: Vec<Value> =
         def_rows.iter().map(|r| json!({"path": rs(r, "path"), "startLine": rn(r, "start_line")})).collect();
-    let builder = d.builder(ctx);
+    let builder = d.builder(ctx)?;
     let graph = builder.build_graph(&symbol, None, None).await?;
-    let meta_rows = query(ctx.store, &["is_exported", "start_line", "end_line"], &defined_where, Some(1)).await?;
+    let meta_rows = query(ctx.store()?, &["is_exported", "start_line", "end_line"], &defined_where, Some(1)).await?;
     let meta = meta_rows
         .first()
         .map(|r| {
@@ -253,7 +259,7 @@ async fn peek(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let caller_graph = if depth > 1 { Some(builder.build_graph_multi_hop(&symbol, depth, None).await?) } else { None };
     let footer = if include_tests {
         let lookup = impact::find_tests(
-            ctx.store,
+            ctx.store()?,
             std::slice::from_ref(&symbol),
             &d.scope.path_prefix,
             1,
@@ -290,7 +296,7 @@ async fn dead(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let d = decode_scope(ctx, payload)?;
     let symbol = require_string(payload, "target")?;
     let filter = scope_where(&d.scope, Some(&format!("array_contains(defined_symbols, '{}')", super::escape_sql(&symbol))));
-    let rows = query(ctx.store, &["path", "start_line", "is_exported"], &filter, Some(1)).await?;
+    let rows = query(ctx.store()?, &["path", "start_line", "is_exported"], &filter, Some(1)).await?;
     let Some(def) = rows.first() else {
         return Ok(json!({"ok": true, "dead": {
             "found": false, "defPath": "", "defLine": 0, "isExported": false, "callerCount": 0, "topCallers": [],
@@ -298,7 +304,7 @@ async fn dead(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     };
     let def_path = rs(def, "path");
     let family = language_family_for_path(&def_path);
-    let callers = d.builder(ctx).get_callers(&symbol, family.as_deref(), None, None).await?;
+    let callers = d.builder(ctx)?.get_callers(&symbol, family.as_deref(), None, None).await?;
     let top: Vec<Value> =
         callers.iter().take(DEAD_TOP_CALLERS).map(|c| json!({"file": c.file, "line": c.line})).collect();
     Ok(json!({"ok": true, "dead": {
@@ -317,7 +323,7 @@ async fn neighbors(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let symbol = require_string(payload, "symbol")?;
     let direction = require_direction(payload)?;
     let max_hops = clamp_int(payload.get("maxHops"), 1, MAX_NEIGHBOR_HOPS, 2);
-    let hits = d.builder(ctx).get_neighbors(&symbol, direction, max_hops, &work).await?;
+    let hits = d.builder(ctx)?.get_neighbors(&symbol, direction, max_hops, &work).await?;
     Ok(json!({"ok": true, "hits": hits, "work": work.snapshot()}))
 }
 
@@ -328,7 +334,7 @@ async fn paths_verb(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let to = require_string(payload, "to")?;
     let direction = require_direction(payload)?;
     let max_hops = clamp_int(payload.get("maxHops"), 1, MAX_PATH_HOPS, 6);
-    let path = d.builder(ctx).find_paths(&from, &to, direction, max_hops, &work).await?;
+    let path = d.builder(ctx)?.find_paths(&from, &to, direction, max_hops, &work).await?;
     Ok(json!({"ok": true, "path": path, "work": work.snapshot()}))
 }
 
@@ -336,7 +342,7 @@ async fn subgraph(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let d = decode_scope(ctx, payload)?;
     let files = require_contained_files(&d.project_root, payload.get("files"))?;
     let files: Vec<String> = files.into_iter().take(MAX_SUBGRAPH_FILES).collect();
-    let sub = d.builder(ctx).subgraph_for_files(&files).await?;
+    let sub = d.builder(ctx)?.subgraph_for_files(&files).await?;
     Ok(json!({"ok": true, "subgraph": sub}))
 }
 
@@ -344,13 +350,14 @@ async fn risk(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let d = decode_scope(ctx, payload)?;
     let symbols = require_symbols(payload)?;
     let query_root = d.query_root();
-    let builder = d.builder(ctx);
+    let builder = d.builder(ctx)?;
+    let store = ctx.store()?;
     let (builder, query_root) = (&builder, &query_root);
     let facts: Vec<Value> = futures::stream::iter(symbols.into_iter().take(MAX_RISK_SYMBOLS))
         .map(|symbol| async move {
             let callers = builder.callers_of(&symbol, None).await.unwrap_or_default();
             let loc = builder.resolve_definition(&symbol, None, None).await.ok().flatten();
-            let tests = impact::find_tests(ctx.store, std::slice::from_ref(&symbol), query_root, 1, &[], None)
+            let tests = impact::find_tests(store, std::slice::from_ref(&symbol), query_root, 1, &[], None)
                 .await
                 .unwrap_or_default();
             let (file, line) = loc.map(|l| (l.file, l.line)).unwrap_or((String::new(), json!(0)));
@@ -374,7 +381,7 @@ async fn audit(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
     let d = decode_scope(ctx, payload)?;
     let top = clamp_int(payload.get("top"), 1, MAX_AUDIT_TOP, 10) as usize;
     let rows = query(
-        ctx.store,
+        ctx.store()?,
         &["path", "start_line", "defined_symbols", "referenced_symbols", "type_referenced_symbols", "is_exported"],
         &scope_where(&d.scope, None),
         Some(AUDIT_ROW_LIMIT),

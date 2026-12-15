@@ -102,6 +102,9 @@ pub struct IndexProcessor<W: Worker> {
     catchup_misses: usize,
     /// The daemon's registry, whose entry for the root `onReindex` rewrites.
     registry_home: Option<PathBuf>,
+    /// A per-project watcher's `onReindex` (`gmax watch`): set, the catch-up
+    /// is `startWatcher`'s, whose visit queues every walked file.
+    standalone: Option<Box<dyn Fn(usize, u64)>>,
 }
 
 impl<W: Worker> IndexProcessor<W> {
@@ -145,6 +148,7 @@ impl<W: Worker> IndexProcessor<W> {
             catchup_cached: Vec::new(),
             catchup_misses: 0,
             registry_home: None,
+            standalone: None,
         })
     }
 
@@ -157,6 +161,12 @@ impl<W: Worker> IndexProcessor<W> {
     /// time and the row count, as `WatcherManager`'s `onReindex` writes it.
     pub fn set_registry_home(&mut self, home: PathBuf) {
         self.registry_home = Some(home);
+    }
+
+    /// Runs as a per-project watcher's processor, `on_reindex` its
+    /// `onReindex`.
+    pub fn set_standalone(&mut self, on_reindex: Box<dyn Fn(usize, u64)>) {
+        self.standalone = Some(on_reindex);
     }
 
     pub fn meta(&self) -> &dyn MetaStore {
@@ -455,6 +465,25 @@ impl<W: Worker + 'static> FileProcessor for IndexProcessor<W> {
     }
 }
 
+impl<W: Worker + 'static> IndexProcessor<W> {
+    /// `startWatcher`'s visit: `reconcileMetaEntry` against the stored
+    /// paths, a stamp written at once, and every file queued, forced when it
+    /// must be reprocessed.
+    fn visit_standalone(&mut self, abs_path: &str) -> Visit {
+        let cached = self.meta.get(abs_path);
+        let present = self.catchup_vectors.contains(abs_path);
+        let force_reprocess = match reconcile_meta_entry(abs_path, cached.as_ref(), present, self.catchup_target.as_deref()) {
+            Reconciliation::Stamp(entry) => {
+                self.meta.put(abs_path, entry, false);
+                false
+            }
+            Reconciliation::Reprocess { .. } => true,
+            Reconciliation::Current => false,
+        };
+        Visit::Queue { force_reprocess, counted: true }
+    }
+}
+
 /// `reconcileProject` with `WatcherManager.catchupScan`'s visit, over this
 /// processor's MetaCache and store.
 impl<W: Worker + 'static> WatchProcessor for IndexProcessor<W> {
@@ -529,6 +558,9 @@ impl<W: Worker + 'static> WatchProcessor for IndexProcessor<W> {
     /// it. A failed write is logged as the daemon's `unhandledRejection`
     /// handler prints the rejected promise.
     fn reindexed(&self, files: usize, ms: u64) {
+        if let Some(f) = &self.standalone {
+            return f(files, ms);
+        }
         let Some(home) = &self.registry_home else { return };
         let root = self.root();
         let name = basename(root);
@@ -561,6 +593,9 @@ impl<W: Worker + 'static> WatchProcessor for IndexProcessor<W> {
     /// else is queued. An error after the classification protects the file,
     /// which stays present.
     fn visit(&mut self, abs_path: &str, rel_path: &str, state: &mut WalkState) -> Visit {
+        if self.standalone.is_some() {
+            return self.visit_standalone(abs_path);
+        }
         let stats = match self.policy.classify_file(abs_path) {
             FileStatus::Error { error, protected_path } => {
                 state.protected_paths.push(protected_path.clone());
@@ -622,7 +657,7 @@ impl<W: Worker + 'static> WatchProcessor for IndexProcessor<W> {
     }
 
     fn catchup_scan(&self) -> bool {
-        true
+        self.standalone.is_none()
     }
 
     /// The installed pool's limits for a worker it shares; else 1 file at a

@@ -160,7 +160,7 @@ fn main() -> Result<()> {
 
 impl Server {
     fn store(&self) -> Arc<store::Store> {
-        self.store.get().expect("the store opens before the socket listens")
+        self.store.get().expect("an active daemon opens its store before the socket listens")
     }
 }
 
@@ -174,9 +174,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // `lastActivity` starts with the daemon.
     daemon::control::idle::touch();
     let home = generation::default_home();
-    // `start()`: a quarantine or a critical reading refuses startup; a
-    // warning starts the daemon paused.
-    let start_paused = daemon::pressure::startup()?;
+    // `start({ readOnly })`: a critical reading refuses startup, and so
+    // does a quarantine unless `--read-only`; a read-only start or a warning
+    // starts the daemon paused.
+    let read_only = args.iter().any(|(k, v)| k == "read-only" && v != "0");
+    let start_paused = daemon::pressure::startup(read_only)?;
     // The watcher store, and `assertStandaloneWatchersStopped()` before any
     // resource opens.
     let watchers = Arc::new(daemon::watcher_store::WatcherStore::open(&home)?);
@@ -199,12 +201,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         None
     };
     // The models run as the pool's workers run them, on the pool's threads.
+    // A paused start, like Node's, opens no model.
     let onnx_threads = daemon::commands::projects::host::pool_onnx_threads(&home);
-    let embedder = Arc::new(embed::Embedder::with_threads(
-        Path::new(&one(args, "models")?),
-        Path::new(&one(args, "ort-lib")?),
-        onnx_threads,
-    )?);
+    let open_embedder = if start_paused.is_some() { embed::Embedder::deferred } else { embed::Embedder::with_threads };
+    let embedder =
+        Arc::new(open_embedder(Path::new(&one(args, "models")?), Path::new(&one(args, "ort-lib")?), onnx_threads)?);
     eprintln!("[gmaxd] onnx intra-op threads {onnx_threads}");
     // The pool's other session sets, made as files wait for them.
     index::pool::install(embedder.clone(), Path::new(&one(args, "models")?), index::pool::Limits::for_home(&home));
@@ -228,9 +229,12 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     daemon::migration::install(daemon::migration::for_daemon(projects.clone()));
     walk::watch::cli::install_stop_handler();
     // The daemon owns the store (`markIndexOwner`), and its maintenance loop
-    // starts by checking the path and id indexes.
-    write::index_check::own(&store_dir, || daemon::commands::indexing::ops::paused_reason().is_none());
-    write::index_check::start(&store_dir).await;
+    // starts by checking the path and id indexes; a paused start does
+    // neither.
+    if start_paused.is_none() {
+        write::index_check::own(&store_dir, || daemon::commands::indexing::ops::paused_reason().is_none());
+        write::index_check::start(&store_dir).await;
+    }
     // `serve --watch --root`: that root is watched for the daemon's life,
     // registered or not, before the store opens, since its watcher creates
     // the table in a store that has none.
@@ -243,23 +247,34 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     } else {
         None
     };
-    let opened = match daemon::commands::projects::startup::prepare(&home, &store_dir).await {
-        Ok(()) => slot.open().await,
-        Err(e) => Err(e),
+    // A paused start serves the table it finds and creates nothing; with
+    // none, each read answers why.
+    let opened = if start_paused.is_some() {
+        match daemon::commands::projects::startup::prepare_paused(&home, &store_dir) {
+            true => slot.open().await.map(Some).or_else(|e| {
+                eprintln!("[gmaxd] paused reader could not open the store: {e:#}");
+                Ok(None)
+            }),
+            false => Ok(None),
+        }
+    } else {
+        match daemon::commands::projects::startup::prepare(&home, &store_dir).await {
+            Ok(()) => slot.open().await.map(Some),
+            Err(e) => Err(e),
+        }
     };
-    let store = match opened {
-        Ok(s) => s,
+    match opened {
+        Ok(Some(store)) => eprintln!(
+            "[gmaxd] store version {} rows {} fts {} doc_status {} indices {:?}",
+            store.version, store.rows, store.fts_available, store.has_doc_status, store.indices
+        ),
+        Ok(None) => eprintln!("[gmaxd] paused with no store table: {}", daemon::commands::projects::startup::no_table(&store_dir)),
         Err(e) => {
             let p = projects.clone();
             let _ = tokio::task::spawn_blocking(move || p.stop_all()).await;
             return Err(e);
         }
-    };
-    eprintln!(
-        "[gmaxd] store version {} rows {} fts {} doc_status {} indices {:?}",
-        store.version, store.rows, store.fts_available, store.has_doc_status, store.indices
-    );
-    drop(store);
+    }
     let encoder = encode::Encoder::on(embedder);
     index::pool::set_dense(&generation::config::read_global_config(&home));
     // Startup step 6: the model server is made, not started.
@@ -281,7 +296,8 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     }
     eprintln!("[gmaxd] listening on {} after {} ms", socket.display(), started.elapsed().as_millis());
     // `recordMaintenanceContainment` as the maintenance loop starts.
-    let service = Arc::new(daemon::commands::projects::service::Service::new(&home, Path::new(&store_dir)));
+    let service =
+        Arc::new(daemon::commands::projects::service::Service::new(&home, Path::new(&store_dir), start_paused.is_some()));
     let server = Arc::new(Server {
         store: slot,
         encoder,

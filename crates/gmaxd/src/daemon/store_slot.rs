@@ -25,6 +25,11 @@ impl StoreSlot {
         StoreSlot { dir: dir.to_string(), current: RwLock::new(None), reopen: Mutex::new(()) }
     }
 
+    /// The store's folder.
+    pub fn dir(&self) -> &str {
+        &self.dir
+    }
+
     pub fn get(&self) -> Option<Arc<Store>> {
         self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
     }

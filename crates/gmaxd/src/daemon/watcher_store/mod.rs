@@ -23,6 +23,7 @@
 //! by `status`'s `degraded`), and there is no poll mode to register.
 
 mod decode;
+pub mod standalone;
 
 use crate::daemon::projects::health::ProjectHealth;
 use crate::meta::codec::{self, JsValue};

@@ -39,11 +39,11 @@ pub async fn similar(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
         None => format!(
             "array_contains(defined_symbols, '{}') AND {}",
             escape_sql(symbol.as_deref().unwrap_or("")),
-            path_starts_with(&format!("{root}/"))
+            path_starts_with(&crate::walk::node_path::with_sep(&root))
         ),
     };
     let source_rows =
-        select_rows(ctx.store, &["vector", "path", "defined_symbols", "start_line"], Some(&source_filter), Some(1)).await?;
+        select_rows(ctx.store()?, &["vector", "path", "defined_symbols", "start_line"], Some(&source_filter), Some(1)).await?;
     let Some(source) = source_rows.first() else {
         return Ok(json!({"ok": true, "status": "not-found"}));
     };
@@ -56,7 +56,7 @@ pub async fn similar(ctx: &Ctx<'_>, payload: &Row) -> VerbResult {
         .iter()
         .map(|c| (c.to_string(), c.to_string()))
         .collect();
-    let q = configure_ann(ctx.store.table.query().nearest_to(vector)?)
+    let q = configure_ann(ctx.store()?.table.query().nearest_to(vector)?)
         .select(Select::dynamic(&cols))
         .only_if(scope_where(&scope, None))
         .limit(limit + 5);

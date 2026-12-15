@@ -270,6 +270,46 @@ pub fn encode_record(fields: &[(String, JsValue)]) -> Vec<u8> {
     out
 }
 
+/// A field of a record whose values may be records of their own: the
+/// watcher store's per-project entries, whose `indexState` nests.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Packed {
+    Scalar(JsValue),
+    Record(Vec<(String, Packed)>),
+}
+
+/// [`encode_record`] for nested records, as 1 msgpackr `pack` writes them:
+/// each key list not seen before in the value takes the next record id from
+/// 0x40 with its definition inline (`d4 72 <id>`, the names), and one seen
+/// before is its id byte alone. A record of scalars only encodes as
+/// [`encode_record`] does.
+pub fn encode_nested(fields: &[(String, Packed)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256);
+    write_nested(fields, &mut Vec::new(), &mut out);
+    out
+}
+
+fn write_nested<'a>(fields: &'a [(String, Packed)], ids: &mut Vec<Vec<&'a str>>, out: &mut Vec<u8>) {
+    let names: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+    match ids.iter().position(|n| *n == names) {
+        Some(i) => out.push(0x40 + i as u8),
+        None => {
+            out.extend_from_slice(&[0xd4, 0x72, 0x40 + ids.len() as u8]);
+            write_array_header(names.len(), out);
+            for name in &names {
+                write_str(name, out);
+            }
+            ids.push(names);
+        }
+    }
+    for (_, value) in fields {
+        match value {
+            Packed::Scalar(v) => write_value(v, out),
+            Packed::Record(r) => write_nested(r, ids, out),
+        }
+    }
+}
+
 pub fn encode_scalar(value: &JsValue) -> Vec<u8> {
     let mut out = Vec::new();
     write_value(value, &mut out);

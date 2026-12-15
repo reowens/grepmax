@@ -97,12 +97,16 @@ pub struct Service {
 
 impl Service {
     /// Startup: the worker settings and `recordMaintenanceContainment`,
-    /// which leaves compaction skipped with its reason.
-    pub fn new(home: &Path, store_dir: &Path) -> Self {
-        let reason = host::record_maintenance_containment(store_dir);
+    /// which leaves compaction skipped with its reason. A paused start runs
+    /// no maintenance loop, so it records nothing and has no receipt.
+    pub fn new(home: &Path, store_dir: &Path, paused: bool) -> Self {
+        let compaction = (!paused).then(|| {
+            let reason = host::record_maintenance_containment(store_dir);
+            host::skipped_compaction(&reason, crate::maint::host::now_ms())
+        });
         Service {
             snapshot: Mutex::new(None),
-            compaction: Mutex::new(Some(host::skipped_compaction(&reason, crate::maint::host::now_ms()))),
+            compaction: Mutex::new(compaction),
             workers: host::workers(home),
         }
     }

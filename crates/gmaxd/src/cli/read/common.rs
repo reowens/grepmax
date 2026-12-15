@@ -355,7 +355,7 @@ pub fn verb_in_process(project_root: &str, verb: &str, payload: &Map<String, Val
 /// answer that is not `ok` is its error.
 pub fn store_verb(lancedb_dir: &str, verb: &str, payload: &Map<String, Value>) -> Result<Value, Failure> {
     let resp = with_local_store(lancedb_dir, async |store| {
-        let ctx = crate::verbs::Ctx { store, home: None };
+        let ctx = crate::verbs::Ctx { store: Ok(store), home: None };
         Ok(crate::verbs::dispatch(&ctx, verb, payload).await.unwrap_or(Value::Null))
     })?;
     if resp.get("ok") == Some(&Value::Bool(true)) {

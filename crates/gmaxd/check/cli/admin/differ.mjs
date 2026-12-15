@@ -206,7 +206,7 @@ function normalize(s) {
 
 // --- Daemon ---------------------------------------------------------------
 
-function ping(socket) {
+function ping(socket, cmd = { cmd: "ping" }, timeoutMs = 2000) {
   return new Promise((resolve) => {
     const s = net.createConnection({ path: socket });
     let buf = "";
@@ -214,8 +214,8 @@ function ping(socket) {
       s.destroy();
       resolve(v);
     };
-    s.setTimeout(2000, () => done(null));
-    s.on("connect", () => s.write('{"cmd":"ping"}\n'));
+    s.setTimeout(timeoutMs, () => done(null));
+    s.on("connect", () => s.write(`${JSON.stringify(cmd)}\n`));
     s.on("data", (d) => {
       buf += d;
       const nl = buf.indexOf("\n");
@@ -260,7 +260,12 @@ async function stopDaemon(child) {
 // on indexing after the command exits, so its log is left to go quiet first,
 // and the snapshot waits for it to exit: otherwise each side's snapshot
 // catches the log at a different line, and the daemon outlives the case.
-async function stopSpawnedDaemon() {
+// `waitMs` gives a detached daemon (a `daemonFiles` case's) that long to
+// write its pid file: Node's read-only daemon writes it after the command
+// returns, and would otherwise start in the next case's tree.
+async function stopSpawnedDaemon(waitMs = 0) {
+  const pidFile = path.join(ctx.data, "daemon.pid");
+  for (let waited = 0; waited < waitMs && !fs.existsSync(pidFile); waited += 100) await new Promise((res) => setTimeout(res, 100));
   let pid;
   try {
     pid = Number.parseInt(fs.readFileSync(path.join(ctx.data, "daemon.pid"), "utf8"), 10);
@@ -292,6 +297,7 @@ async function stopSpawnedDaemon() {
 // a client sees: ready, the ping's version, whether its PID is the
 // command's, the exit, and whether daemon.pid and the socket are left.
 async function runForeground(command, argv, c, env) {
+  if (c.ready) return runWatcher(command, argv, c, env);
   const home = c.unsetGmaxHome ? path.join(ctx.home, ".gmax") : ctx.data;
   const socket = path.join(home, "daemon.sock");
   const child = spawn(command, argv, { cwd: cwdOf(c), env, stdio: ["ignore", "pipe", "pipe"] });
@@ -309,15 +315,71 @@ async function runForeground(command, argv, c, env) {
     }
     await new Promise((res) => setTimeout(res, 250));
   }
+  // `ask`: [command, key] pairs sent once it is ready; each answer, or its
+  // `key` alone, is compared (paths under <W> masked).
+  const answers = [];
+  for (const [cmd, key] of pong ? (c.ask ?? []) : []) {
+    const payload = JSON.parse(JSON.stringify(cmd).replaceAll("<W>", W));
+    const r = await ping(socket, payload, 10_000);
+    answers.push(JSON.stringify(key ? r?.[key] : r).replaceAll(W, "<W>"));
+  }
   child.kill("SIGTERM");
   const kill = setTimeout(() => child.kill("SIGKILL"), 45_000);
   const { code, signal } = await exited;
   clearTimeout(kill);
   const seen = { ready: pong !== null, version: pong?.version ?? null, pidIsCommand: pong ? pong.pid === child.pid : null, code, signal };
+  if (c.ask) seen.answers = answers;
   seen.pidFileLeft = fs.existsSync(path.join(home, "daemon.pid"));
   seen.socketLeft = fs.existsSync(socket);
   fs.writeFileSync(path.join(OUT, `foreground-${env.GMAX_NODE ? "rust" : "node"}.log`), log);
   return { stdout: `${JSON.stringify(seen)}\n`, stderr: "", status: 0, signal: null };
+}
+
+// A foreground case with `ready` runs a per-project watcher, which makes no
+// socket: it is ready when its stdout shows that line. After a settle, Node's
+// `watch status` reads the watcher's entry (Node's CLI on both sides, so it
+// also reads what gmaxd wrote), `touch` (a path under <W>) is rewritten and
+// its reindex line waited for, then SIGTERM. Compared: the watcher's stdout,
+// the status while it ran and after it stopped, and the exit.
+async function runWatcher(command, argv, c, env) {
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+  const child = spawn(command, argv, { cwd: cwdOf(c), env, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  let log = "";
+  child.stdout.on("data", (d) => ((out += d), (log += d)));
+  child.stderr.on("data", (d) => (log += d));
+  let exit = null;
+  const exited = new Promise((res) => child.once("exit", (code, signal) => res((exit = { code, signal }))));
+  const waitFor = async (text, ms) => {
+    for (const deadline = Date.now() + ms; Date.now() < deadline && !exit && !out.includes(text); ) await sleep(100);
+    return out.includes(text);
+  };
+  const statusEnv = { ...env };
+  delete statusEnv.GMAX_NODE;
+  const status = () =>
+    spawnSync(process.execPath, [NODE_ENTRY, "watch", "status"], { cwd: cwdOf(c), env: statusEnv, encoding: "utf8", timeout: 60_000 }).stdout;
+  const ready = await waitFor(c.ready, 120_000);
+  await sleep(c.settleMs ?? 3000);
+  const during = ready ? status() : "";
+  let reindexed = null;
+  if (ready && c.touch) {
+    fs.appendFileSync(c.touch.replaceAll("<W>", W), "\n// changed\n");
+    reindexed = await waitFor("Reindexed", 60_000);
+  }
+  child.kill("SIGTERM");
+  const kill = setTimeout(() => child.kill("SIGKILL"), 45_000);
+  const { code, signal } = await exited;
+  clearTimeout(kill);
+  const after = status();
+  fs.writeFileSync(path.join(OUT, `foreground-${env.GMAX_NODE ? "rust" : "node"}.log`), log);
+  const mask = (t) =>
+    t
+      .replace(/PID: \d+/g, "PID: <pid>")
+      .replace(/Running: \d+m/g, "Running: <n>m")
+      .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "<time>")
+      .replace(/\(\d+\.\ds\)/g, "(<s>)");
+  const seen = { ready, reindexed, code, signal, stdout: mask(out), during: mask(during), after: mask(after) };
+  return { stdout: `${JSON.stringify(seen, null, 1)}\n`, stderr: "", status: 0, signal: null };
 }
 
 // --- The model ----------------------------------------------------------------
@@ -369,7 +431,7 @@ async function runSide(which, c) {
   if (llm) process.kill(llm, "SIGTERM");
   if (stub) process.kill(stub, "SIGTERM");
   await stopDaemon(daemon);
-  await stopSpawnedDaemon();
+  await stopSpawnedDaemon(c.daemonFiles ? 15_000 : 0);
   const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];
   const files = c.noFiles || c.foreground ? {} : daemonless(c, snapshot());
   // Node's model download loads ONNX Runtime, which keeps a device id

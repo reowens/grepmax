@@ -145,7 +145,7 @@ pub fn review_risk(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> Re
 fn risk_in_process(exec: &Exec, ctx: &StoreCtx, wire: &Map<String, Value>) -> Result<Value, Failure> {
     exec::local_stage(exec)?;
     let opened = with_local_store(&ctx.lancedb_dir, async |store| {
-        let verbs = crate::verbs::Ctx { store, home: None };
+        let verbs = crate::verbs::Ctx { store: Ok(store), home: None };
         Ok(crate::verbs::dispatch(&verbs, "graph.risk", wire).await.unwrap_or(Value::Null))
     });
     let resp = match opened {
