@@ -64,15 +64,20 @@ pub fn refusal_backoff_ms(count: u32) -> i64 {
     (2i64.pow((count - 2).min(5))).min(24) * 3_600_000
 }
 
-/// The helper folder: `--bounded-helper`, `GMAX_BOUNDED_HELPER_DIR`, or the
-/// grepmax install that holds `--ort-lib` (`<package>/node_modules/...`),
-/// whose `dist/vendor/maintenance` Node uses; only a folder with a manifest.
-pub fn helper_dir(explicit: Option<String>, ort_lib: &str) -> Option<PathBuf> {
-    let from_ort = || {
-        let p = Path::new(ort_lib);
-        p.ancestors().find(|a| a.file_name().is_some_and(|n| n == "node_modules")).and_then(Path::parent).map(|root| root.join("dist/vendor/maintenance"))
-    };
-    explicit.or_else(|| std::env::var("GMAX_BOUNDED_HELPER_DIR").ok()).map(PathBuf::from).or_else(from_ort).filter(|d| d.join("manifest.json").is_file())
+/// Overrides are authoritative even if the selected helper is unavailable.
+/// The runtime still checks the helper's own engine, proof and capabilities.
+pub fn helper_dir(explicit: Option<String>) -> Option<PathBuf> {
+    if let Some(dir) = explicit.map(PathBuf::from).or_else(|| std::env::var_os("GMAX_BOUNDED_HELPER_DIR").map(PathBuf::from)) {
+        if !dir.as_os_str().is_empty() && dir.join("manifest.json").is_file() {
+            return Some(dir);
+        }
+        eprintln!("[daemon] Bounded maintenance unavailable: invalid helper directory {}", dir.display());
+        return None;
+    }
+    crate::assets::current()?.maintenance().unwrap_or_else(|e| {
+        eprintln!("[daemon] Bounded maintenance unavailable: {e:#}");
+        None
+    })
 }
 
 pub fn install(dir: Option<PathBuf>) {
@@ -304,14 +309,13 @@ mod tests {
     }
 
     #[test]
-    fn the_helper_folder_comes_from_the_ort_lib_install() {
+    fn an_explicit_helper_needs_its_own_manifest() {
         let root = std::env::temp_dir().join(format!("gmaxd-bounded-{}", std::process::id()));
-        let vendor = root.join("pkg/dist/vendor/maintenance");
-        std::fs::create_dir_all(&vendor).unwrap();
-        std::fs::write(vendor.join("manifest.json"), "{}").unwrap();
-        let ort = root.join("pkg/node_modules/onnxruntime-node/bin/libonnxruntime.so.1");
-        assert_eq!(helper_dir(None, ort.to_str().unwrap()), Some(vendor.clone()));
-        assert_eq!(helper_dir(None, "/nowhere/lib.so"), None);
+        std::fs::create_dir_all(&root).unwrap();
+        let explicit = || Some(root.display().to_string());
+        assert_eq!(helper_dir(explicit()), None);
+        std::fs::write(root.join("manifest.json"), "{}").unwrap();
+        assert_eq!(helper_dir(explicit()), Some(root.clone()));
         let _ = std::fs::remove_dir_all(&root);
     }
 

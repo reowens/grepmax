@@ -1,54 +1,44 @@
 #!/usr/bin/env node
-// The client acceptance harness: runs each case through Node's CLI
-// (dist/bin.js, built from this checkout) and through the Rust binary called
-// as `gmax`, on a scratch home, with the daemon down and then up, and
-// compares stdout, stderr and the exit code byte for byte.
+// Compare a prebuilt, pinned TypeScript CLI with an explicit native installation.
+// node crates/gmaxd/check/cli/differ.mjs --reference <checkout> --rust <gmaxd> \
+//   --payload <platform-root> --out <new-dir> [--only <label substring>]
 //
-//   node crates/gmaxd/check/cli/differ.mjs --rust <gmaxd> --out <dir> [--only <substring>]
-//
-// The scratch store is a copy of the IPC fixture store
-// (scripts/record-ipc-fixtures.ts, /tmp/gmax-ipc-contract): its projects and
-// rows name /tmp/gmax-ipc-contract/{repo,scratch}, which are only read. The
-// daemon is the Rust one (`gmaxd serve`), as on the P3.
+// Both clients exercise the same Rust daemon implementation. The recorded
+// projects retain their absolute paths. Each client gets a fresh copy of
+// the store at the same path, including for store routing and legacy cases.
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+import { hashFile } from "../../../../scripts/gmax-assets.cjs";
+import { caseIds, copyStore, fixture as FIXTURE, inputs, installationExpectation, nodeIsolationFlag, outputDirectory, pin, requireReferenceLoaded } from "./inputs.mjs";
 
-const args = Object.fromEntries(
-  process.argv.slice(2).reduce((acc, a, i, all) => {
-    if (a.startsWith("--")) acc.push([a.slice(2), all[i + 1]]);
-    return acc;
-  }, []),
-);
-const GMAX = path.resolve(new URL("../../../..", import.meta.url).pathname);
-const RUST = path.resolve(args.rust ?? "");
-const OUT = path.resolve(args.out ?? "");
-const FIXTURE = "/tmp/gmax-ipc-contract";
-const ORT_LIB = `${process.env.HOME}/.local/lib/node_modules/grepmax/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1`;
-if (!fs.existsSync(RUST) || !args.out) {
-  console.error("usage: differ.mjs --rust <gmaxd> --out <dir> [--only <s>]");
+const { values: args } = parseArgs({
+  options: Object.fromEntries(["reference", "rust", "payload", "out", "only", "case-ids"].map(k => [k, { type: "string" }])),
+});
+if (!args.out || !args.reference || !args.rust || !args.payload || args.only === "") {
+  console.error("usage: differ.mjs --reference <checkout> --rust <gmaxd> --payload <platform-root> --out <new-dir> [--only <s>]");
   process.exit(2);
 }
-const NODE_ENTRY = path.join(GMAX, "dist", "bin.js");
-const VERSION = JSON.parse(fs.readFileSync(path.join(GMAX, "package.json"), "utf8")).version;
-
-// --- Scratch home -----------------------------------------------------------
-
-fs.rmSync(OUT, { recursive: true, force: true });
-const home = path.join(OUT, "home");
-const data = path.join(OUT, "data");
-const neutral = path.join(OUT, "neutral");
-const bin = path.join(OUT, "bin");
-for (const d of [home, path.join(home, ".gmax"), neutral, bin]) fs.mkdirSync(d, { recursive: true });
-fs.cpSync(path.join(FIXTURE, "data"), data, { recursive: true });
-for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(data, f), { force: true });
-fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(home, ".gmax", "models"));
-fs.symlinkSync(RUST, path.join(bin, "gmax"));
+const OUT = outputDirectory(args);
+const work = path.join(OUT, "work");
+const home = path.join(work, "home");
+const data = path.join(work, "data");
+const neutral = path.join(work, "neutral");
 const repo = path.join(FIXTURE, "repo");
 
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GMAX_|VITEST|NODE_ENV|COLUMNS)/.test(k)));
-Object.assign(env, {
+function resetScratch() {
+  fs.rmSync(work, { recursive: true, force: true });
+  for (const dir of [path.join(home, ".gmax"), neutral]) fs.mkdirSync(dir, { recursive: true });
+  copyStore(data);
+  fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(home, ".gmax", "models"));
+}
+
+const env = {
+  PATH: "/usr/bin:/bin",
+  LANG: "C.UTF-8",
+  TZ: "UTC",
   HOME: home,
   GMAX_HOME: data,
   GMAX_EMBED_MODE: "cpu",
@@ -57,9 +47,7 @@ Object.assign(env, {
   GMAX_LLM_BINARY: path.join(OUT, "no-llama-server"),
   GMAX_LLM_PORT: "9",
   GMAX_BOUNDED_FIRST_DELAY_MS: "3600000",
-  GMAX_NODE_ENTRY: NODE_ENTRY,
-  GMAX_PACKAGE_ROOT: GMAX,
-});
+};
 
 // --- Cases ------------------------------------------------------------------
 
@@ -86,14 +74,6 @@ const commands = [
   ["project", "--root", "nope"], ["project", "--root", repo, "--agent"],
   ["--store", path.join(FIXTURE, "scratch"), "project", "--agent"],
 ];
-const cases = [];
-for (const daemon of ["down", "up"]) {
-  for (const cwd of [repo, neutral]) {
-    const set = daemon === "down" ? [...help, ...errors, ...UNCAUGHT, ...commands] : commands;
-    for (const argv of set) cases.push({ daemon, cwd, argv });
-  }
-}
-
 // Edge states, set up on the scratch home after the daemon stops and undone
 // after their cases: store routing (with GMAX_HOME unset, so `selectHome`
 // runs), an offline secondary store, a legacy per-project index, a broken
@@ -156,13 +136,105 @@ function normalize(s) {
   return NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s);
 }
 
-function run(which, c) {
-  const command = which === "node" ? process.execPath : path.join(bin, "gmax");
-  const argv = which === "node" ? [NODE_ENTRY, ...c.argv] : c.argv;
-  const runEnv = { ...env };
-  if (c.unsetHome) delete runEnv.GMAX_HOME;
-  const r = spawnSync(command, argv, { cwd: c.cwd, env: runEnv, encoding: "utf8", timeout: 60_000 });
-  return { stdout: normalize(r.stdout ?? ""), stderr: normalize(r.stderr ?? ""), code: r.status, signal: r.signal };
+function guidanceKind(state, role, variant, argv) {
+  const command = argv.join(" ");
+  if ((state === "down" && variant === "help" && ["--help", "help", "-h", "mcp --help"].includes(command)) ||
+      (state === "legacy" && role === "neutral" && variant === "edge" && command === "--help")) return "help";
+  if (role !== "neutral") return null;
+  if ((["down", "up"].includes(state) && variant === "commands" && ["status", "status --agent", "status --current"].includes(command)) ||
+      (state === "stores" && variant === "edge" && ["status", "status --agent"].includes(command))) return "status";
+  return null;
+}
+
+function guidanceStdout(c, stdout, installation) {
+  if (c.guidance === "help") {
+    const start = c.argv[0] === "mcp" ? "Usage: mcp [options]\n" : "Usage: gmax [options] [command]\n";
+    const end = c.argv[0] === "mcp" ? "  -h, --help  display help for command\n" : "  help [command]                     display help for command\n";
+    if (!(c.state === "legacy" ? stdout.includes(`\n${start}`) : stdout.startsWith(start)) || !stdout.endsWith(end)) return null;
+    return `${stdout}\n${installation.help}\n`;
+  }
+  const root = `'${c.cwd.replaceAll("'", "'\\''")}'`;
+  const context = `Gmax current repo: ${JSON.stringify(c.cwd)}; index=not_registered; matchedRoot=null; daemon=unobserved.\n` +
+    'gmax has not indexed this repo. gmax searches code by meaning, which answers "where is X" or "how does Y happen" questions when you do not know the names to grep for. ' +
+    "Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). ";
+  const first = `${context}If they say yes, run gmax add ${root} (if the gmax command is missing, `;
+  const last = `). If they say no, run gmax decline ${root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg.\n`;
+  const old = `${first}install it first with npm install -g grepmax${last}`;
+  if (!stdout.includes(old) || stdout.indexOf(old) !== stdout.lastIndexOf(old)) return null;
+  return stdout.replace(old, () => `${first}${installation.pathHint}${last}`);
+}
+
+// LMDB's lock pages hold process-specific reader slots. Their existence and
+// modes are observable, but byte parity is only meaningful for the store data.
+const lmdbLocks = new Set([
+  "data/cache/meta.lmdb-lock", "data/cache/watchers.lmdb-lock", "home/.gmax/cache/watchers.lmdb-lock",
+]);
+function snapshotFiles() {
+  const files = new Map();
+  function visit(dir) {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const file = path.join(dir, name);
+      const key = path.relative(work, file);
+      const stat = fs.lstatSync(file);
+      const mode = (stat.mode & 0o7777).toString(8);
+      if (stat.isDirectory()) {
+        files.set(key, { kind: "directory", mode });
+        visit(file);
+      } else if (stat.isSymbolicLink()) {
+        files.set(key, { kind: "symlink", mode, target: fs.readlinkSync(file) });
+      } else if (stat.isFile()) {
+        files.set(key, { kind: "file", mode, sha256: lmdbLocks.has(key) ? undefined : hashFile(file) });
+      } else {
+        files.set(key, { kind: (stat.mode & 0o170000).toString(8), mode });
+      }
+    }
+  }
+  visit(work);
+  return files;
+}
+
+function changedFiles(before, after) {
+  const keys = [...new Set([...before.keys(), ...after.keys()])].sort();
+  return keys.filter(key => !isDeepStrictEqual(before.get(key), after.get(key)))
+    .map(file => ({ file, before: before.get(file) ?? null, after: after.get(file) ?? null }));
+}
+
+// Keep the original labels for --only. The variant disambiguates repeated
+// down-state list commands in the uncaught and normal command sets.
+const requested = caseIds(args, "core");
+const cases = [];
+function addCase(state, variant, cwd, argv, edge) {
+  const role = cwd === repo ? "repo" : "neutral";
+  const label = `[${edge ? state : "daemon " + state}] (${role}) gmax ${argv.join(" ")}`;
+  const id = JSON.stringify(["core", state, role, variant, argv]);
+  const selected = requested ? requested.has(id) : !args.only || label.includes(args.only);
+  cases.push({ id, label, state, cwd, argv, edge, selected, uncaught: uncaughtIn(edge?.name, argv),
+    guidance: guidanceKind(state, role, variant, argv) });
+}
+for (const state of ["down", "up"]) {
+  for (const cwd of [repo, neutral]) {
+    const sets = state === "down" ? { help, errors, uncaught: UNCAUGHT, commands } : { commands };
+    for (const [variant, rows] of Object.entries(sets)) {
+      for (const argv of rows) addCase(state, variant, cwd, argv);
+    }
+  }
+}
+for (const edge of EDGES) {
+  for (const [cwd, argv] of edge.runs) addCase(edge.name, "edge", cwd, argv, edge);
+}
+
+function run(client, c) {
+  const runEnv = { ...client.env };
+  if (c.edge?.unsetHome) delete runEnv.GMAX_HOME;
+  const before = c.guidance ? snapshotFiles() : null;
+  const r = spawnSync(client.command, [...client.prefix, ...c.argv], {
+    argv0: client.argv0, cwd: c.cwd, env: runEnv, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL",
+  });
+  if (r.error) throw new Error(`${c.label}: ${r.error.message}`, { cause: r.error });
+  if (client.command === process.execPath) requireReferenceLoaded(r.stderr, c.label);
+  const observation = { stdout: r.stdout ?? "", stderr: r.stderr ?? "", code: r.status, signal: r.signal };
+  if (before) return { ...observation, fileChanges: changedFiles(before, snapshotFiles()) };
+  return { ...observation, stdout: normalize(observation.stdout), stderr: normalize(observation.stderr) };
 }
 
 function ping(socket) {
@@ -178,82 +250,158 @@ function ping(socket) {
     s.on("data", (d) => {
       buf += d;
       const nl = buf.indexOf("\n");
-      if (nl >= 0) done(JSON.parse(buf.slice(0, nl)));
+      if (nl >= 0) {
+        try { done(JSON.parse(buf.slice(0, nl))); } catch { done(null); }
+      }
     });
     s.on("error", () => done(null));
+    s.on("end", () => done(null));
   });
 }
 
-async function startDaemon() {
-  const log = fs.openSync(path.join(OUT, "daemon.log"), "a");
-  const child = spawn(
-    RUST,
-    [
-      "serve", "--store", path.join(data, "lancedb"), "--socket", path.join(data, "daemon.sock"),
-      "--models", path.join(home, ".gmax", "models"), "--ort-lib", ORT_LIB,
-      "--meta", path.join(data, "cache", "meta.lmdb"), "--control", "1", "--daemon-version", VERSION,
-    ],
-    { cwd: OUT, env, stdio: ["ignore", log, log] },
-  );
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    const r = await ping(path.join(data, "daemon.sock"));
-    if (r?.ok && r.ready !== false) return child;
-    await new Promise((res) => setTimeout(res, 250));
-  }
-  child.kill("SIGTERM");
-  throw new Error(`daemon did not become ready; see ${path.join(OUT, "daemon.log")}`);
-}
-
-async function stopDaemon(child) {
-  if (!child) return;
-  const exited = new Promise((res) => child.once("exit", res));
-  child.kill("SIGTERM");
-  await Promise.race([exited, new Promise((res) => setTimeout(res, 20_000))]);
-}
-
-const results = [];
-function compare(c, label, edge, beforeEach) {
-  if (args.only && !label.includes(args.only)) return;
-  beforeEach?.();
-  const node = run("node", c);
-  beforeEach?.();
-  const rust = run("rust", c);
-  const uncaught = uncaughtIn(edge, c.argv);
-  const stderrSame = uncaught
-    ? rust.stderr.split("\n").filter(Boolean).every((line) => node.stderr.split("\n").includes(line))
-    : node.stderr === rust.stderr;
-  const same = node.stdout === rust.stdout && stderrSame && node.code === rust.code;
-  results.push({ label, same, node, rust });
-  console.log(`${same ? "same" : "DIFF"}  ${label}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
-}
-let daemon = null;
-try {
-  for (const state of ["down", "up"]) {
-    if (state === "up") daemon = await startDaemon();
-    for (const c of cases.filter((x) => x.daemon === state)) {
-      compare(c, `[daemon ${state}] (${c.cwd === repo ? "repo" : "neutral"}) gmax ${c.argv.join(" ")}`);
-    }
-  }
-} finally {
-  await stopDaemon(daemon);
-}
-for (const edge of EDGES) {
-  edge.setup();
+async function withDaemon(candidate, rustEnv, side, runCases) {
+  const file = path.join(OUT, `daemon-${side}.log`);
+  const log = fs.openSync(file, "a");
+  let child;
   try {
-    for (const [cwd, argv] of edge.runs) {
-      compare(
-        { cwd, argv, unsetHome: edge.unsetHome },
-        `[${edge.name}] (${cwd === repo ? "repo" : "neutral"}) gmax ${argv.join(" ")}`,
-        edge.name,
-        edge.beforeEach,
-      );
-    }
+    child = spawn(candidate.binary, [
+      "serve", "--store", path.join(data, "lancedb"), "--socket", path.join(data, "daemon.sock"),
+      "--models", path.join(home, ".gmax", "models"), "--ort-lib", candidate.ort,
+      "--meta", path.join(data, "cache", "meta.lmdb"), "--control", "1", "--daemon-version", candidate.version,
+    ], { argv0: "gmaxd", cwd: work, env: rustEnv, stdio: ["ignore", log, log] });
   } finally {
-    edge.teardown();
+    fs.closeSync(log);
+  }
+  let failure;
+  child.on("error", err => { failure = err; });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  const running = () => child.pid && child.exitCode === null && child.signalCode === null;
+  try {
+    const deadline = Date.now() + 60_000;
+    while (running() && Date.now() < deadline) {
+      const r = await ping(path.join(data, "daemon.sock"));
+      if (r?.ok && r.ready !== false) {
+        // Only the PID of the owned scratch daemon is variable. A stale
+        // or unrelated PID must still show up as a difference.
+        runCases(child.pid);
+        if ((await ping(path.join(data, "daemon.sock")))?.ok && running()) return;
+        break;
+      }
+      await new Promise(res => setTimeout(res, 250));
+    }
+    throw failure ?? new Error(`Daemon unavailable during ${side} cases, see ${file}`);
+  } finally {
+    if (running()) child.kill("SIGTERM");
+    const timeout = setTimeout(() => { if (running()) child.kill("SIGKILL"); }, 20_000);
+    await closed;
+    clearTimeout(timeout);
   }
 }
-fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
-const diff = results.filter((r) => !r.same).length;
-console.log(`\n${results.length - diff} of ${results.length} cases byte-equal; results in ${path.join(OUT, "results.json")}`);
-process.exit(diff ? 1 : 0);
+
+const selected = cases.filter(c => c.selected);
+const results = [];
+function compare(c, node, rust) {
+  if (c.argv.length === 1 && ["-V", "--version"].includes(c.argv[0])) {
+    const versionMatches = (observation, version) => observation.stdout === `${version}\n` &&
+      !observation.stderr && observation.code === 0 && !observation.signal;
+    const same = versionMatches(node, report.inputs.reference.version) && versionMatches(rust, report.inputs.candidate.version);
+    results.push({ id: c.id, label: c.label, same, intended: "Each client reports its own version", node, rust });
+    console.log(`${same ? "intended" : "DIFF"}  ${c.label}`);
+    return;
+  }
+  if (c.guidance) {
+    const misses = [];
+    const expected = guidanceStdout(c, node.stdout, installationExpectation(report.inputs.candidate.root));
+    if (expected === null || rust.stdout !== expected) misses.push("stdout");
+    for (const [side, observation] of Object.entries({ node, rust })) {
+      if (observation.stderr !== "") misses.push(`${side} stderr`);
+      if (observation.code !== 0 || observation.signal !== null) misses.push(`${side} exit`);
+      if ((c.guidance === "help" || c.argv[1] === "--current") && observation.fileChanges.length)
+        misses.push(`${side} files changed`);
+    }
+    if (!isDeepStrictEqual(node.fileChanges, rust.fileChanges)) misses.push("files or modes");
+    const same = misses.length === 0;
+    results.push({ id: c.id, label: c.label, same, ...(same && { intended: "Installation guidance" }), misses, node, rust });
+    console.log(`${same ? "intended" : "DIFF"}  ${c.label}${same ? "" : `  (${misses.join(", ")})`}`);
+    return;
+  }
+  const stderrSame = c.uncaught
+    ? rust.stderr.split("\n").filter(Boolean).every(line => node.stderr.split("\n").includes(line))
+    : node.stderr === rust.stderr;
+  const same = node.stdout === rust.stdout && stderrSame && node.code === rust.code && !node.signal && !rust.signal;
+  results.push({ id: c.id, label: c.label, same, node, rust });
+  console.log(`${same ? "same" : "DIFF"}  ${c.label}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
+}
+
+async function runSide(side, client, candidate, rustEnv) {
+  resetScratch();
+  function runCases(rows, daemonPid) {
+    for (const c of rows) {
+      c.edge?.beforeEach?.();
+      const observation = run(client, c);
+      if (daemonPid && c.argv[0] === "status" && c.argv.includes("--json")) {
+        observation.stdout = observation.stdout.replace(`"running":true,"pid":${daemonPid},`, '"running":true,"pid":<daemon>,');
+      }
+      if (side === "node") c.node = observation;
+      else compare(c, c.node, observation);
+    }
+  }
+  runCases(selected.filter(c => c.state === "down"));
+  const up = selected.filter(c => c.state === "up");
+  if (up.length) await withDaemon(candidate, rustEnv, side, pid => runCases(up, pid));
+  for (const edge of EDGES) {
+    const rows = selected.filter(c => c.edge === edge);
+    if (!rows.length) continue;
+    edge.setup();
+    try { runCases(rows); } finally { edge.teardown(); }
+  }
+}
+
+const report = {
+  group: "core", pin, caseIds: args["case-ids"], only: args.only ?? null, complete: false,
+  driver: { differSha256: hashFile(new URL(import.meta.url)), inputsSha256: hashFile(new URL("./inputs.mjs", import.meta.url)) },
+  normalization: NORMALIZE.map(([re, to]) => [String(re), to]),
+  uncaught: "Each nonempty Rust stderr line must occur in Node stderr",
+  inventory: cases.map(({ id, label, selected, uncaught }) => ({ id, label, selected, uncaught })),
+};
+function write(name, value) {
+  fs.writeFileSync(path.join(OUT, name), JSON.stringify(value, null, 1) + "\n");
+}
+try {
+  if (requested && selected.length !== requested.size) throw new Error("Unknown core case IDs");
+  if (!selected.length) throw new Error("No core cases matched --only");
+  const ids = new Set();
+  for (const { id } of cases) {
+    if (ids.has(id)) throw new Error(`Duplicate core case ID: ${id}`);
+    ids.add(id);
+  }
+  report.inputs = inputs(args, env, OUT);
+  const { reference, candidate } = report.inputs;
+  const rustEnv = { ...env, GMAX_PACKAGE_ROOT: candidate.root };
+  const nodeEnv = { ...env, GMAX_PACKAGE_ROOT: reference.root, GMAX_NODE_ENTRY: reference.entry };
+  await runSide("node", {
+    command: process.execPath, prefix: [nodeIsolationFlag, reference.entry], env: nodeEnv,
+  }, candidate, rustEnv);
+  await runSide("rust", {
+    command: candidate.binary, argv0: "gmax", prefix: [], env: rustEnv,
+  }, candidate, rustEnv);
+  report.complete = !requested && selected.length === cases.length;
+  const paired = results.filter(r => !r.intended);
+  const equal = paired.filter(r => r.same).length;
+  console.log(`\n${equal} of ${paired.length} comparisons matched, ${results.length - paired.length} intended checks, ${cases.length - selected.length} filtered. Results in ${OUT}`);
+  if (results.some(r => !r.same)) process.exitCode = 1;
+} catch (err) {
+  report.error = err.message;
+  console.error(err);
+  process.exitCode = 2;
+} finally {
+  const compared = new Map(results.map(r => [r.id, r]));
+  for (const row of report.inventory) {
+    const result = compared.get(row.id);
+    row.status = !row.selected ? "filtered" : !result ? "uncovered" : !result.same ? "failed" : result.intended ? "intended" : "equal";
+  }
+  report.uncovered = report.inventory.filter(c => c.status === "uncovered").map(c => c.id);
+  report.failed = results.filter(r => !r.same).map(r => r.id);
+  write("results.json", results);
+  write("inventory.json", report);
+}

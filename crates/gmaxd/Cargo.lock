@@ -2077,7 +2077,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gmaxd"
-version = "0.1.0"
+version = "0.26.128"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -3684,6 +3684,7 @@ name = "lmdb-js-sys"
 version = "3.5.12"
 dependencies = [
  "cc",
+ "sha2 0.11.3",
 ]
 
 [[package]]

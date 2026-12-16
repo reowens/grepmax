@@ -1,4 +1,7 @@
+import { assertOrdinaryStore } from "../utils/store-policy";
+import { assertOrdinarySources } from "../index/private-root";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import type { Schema as ArrowSchema } from "apache-arrow";
 
 import {
@@ -738,6 +741,7 @@ export class VectorDB {
     if (this.closed) {
       throw new Error("VectorDB connection is closed");
     }
+    assertOrdinaryStore(path.join(this.lancedbDir, "chunks.lance"));
     const creatingStore = !fs.existsSync(this.lancedbDir);
     if (creatingStore) {
       this.assertMutationAllowed();
@@ -1403,6 +1407,7 @@ export class VectorDB {
         const table = await this.ensureTableUnsafe();
         let failed = true;
         try {
+          assertOrdinarySources(records.map((r) => r.path));
           await table.add(records);
           this.markWriteCommitted();
           failed = false;
@@ -2628,8 +2633,10 @@ export class VectorDB {
    */
   async patchRowPositions(
     patches: Array<{ id: string } & RowPosition>,
+    sourcePaths: string[],
   ): Promise<boolean> {
     if (!patches.length) return true;
+    if (sourcePaths.length !== patches.length) throw new Error("Missing patch source path");
     return this.withWriteGate(async () => {
       const table = await this.openExistingTableUnsafe();
       if (!table) return false;
@@ -2651,6 +2658,7 @@ export class VectorDB {
         const source = lancedb.makeArrowTable(patches, {
           schema: new Schema(fields),
         });
+        assertOrdinarySources(sourcePaths);
         await table.mergeInsert("id").whenMatchedUpdateAll().execute(source);
         this.markWriteCommitted();
         failed = false;

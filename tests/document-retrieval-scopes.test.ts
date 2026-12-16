@@ -200,7 +200,7 @@ it("the scope CLI checkpoints both arms with pointer provenance and no source/qu
   const entry = path.join(root, "bridge.cjs");
   fs.writeFileSync(
     entry,
-    `
+    `#!${process.execPath}
     const fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path'),readline=require('node:readline');
     if(JSON.stringify(process.argv.slice(2))!=='["mcp","--existing-index-only"]')process.exit(2);
     const root=${JSON.stringify(root)},caps=${JSON.stringify(caps)},base={contractVersion:1,capabilities:caps,state:'ready',generation:1};
@@ -213,6 +213,7 @@ it("the scope CLI checkpoints both arms with pointer provenance and no source/qu
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');
     });
   `,
+    { mode: 0o700 },
   );
   const file = path.join(root, "fixture.json");
   fs.writeFileSync(file, JSON.stringify(fixture));

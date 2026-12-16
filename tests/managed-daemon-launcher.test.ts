@@ -7,6 +7,8 @@ const h = vi.hoisted(() => ({
   log: vi.fn(),
   denied: vi.fn(),
   gemma: vi.fn(),
+  project: vi.fn(),
+  send: vi.fn(async () => ({ ok: false, error: "ENOENT" })),
 }));
 vi.mock("node:child_process", () => ({ spawn: h.spawn }));
 vi.mock("../src/lib/utils/service-startup", () => ({
@@ -23,10 +25,10 @@ vi.mock("../src/lib/workers/embeddings/gemma2", () => ({
 }));
 vi.mock("../src/lib/utils/log-rotate", () => ({ openRotatedLog: h.log }));
 vi.mock("../src/lib/utils/daemon-client", () => ({
-  sendDaemonCommand: async () => ({ ok: false, error: "ENOENT" }),
+  sendDaemonCommand: h.send,
 }));
 vi.mock("../src/lib/utils/project-registry", () => ({
-  getProject: () => ({ root: "/project" }),
+  getProject: h.project,
 }));
 vi.mock("../src/lib/utils/store-access", async (original) => ({
   ...(await original<typeof import("../src/lib/utils/store-access")>()),
@@ -42,6 +44,7 @@ import { launchWatcher } from "../src/lib/utils/watcher-launcher";
 beforeEach(() => {
   vi.clearAllMocks();
   h.unit.mockReturnValue("gmax.service");
+  h.project.mockReturnValue({ root: "/project" });
   h.start.mockResolvedValue(42);
   h.denied.mockReturnValue(null);
   h.gemma.mockReturnValue(false);
@@ -49,6 +52,16 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("all daemon launcher entry points honor service ownership", () => {
+  it("refuses a registration-only watch lease before IPC or startup", async () => {
+    h.project.mockReturnValueOnce({ root: "/project", status: "registered" });
+    expect(await launchWatcher("/project", { holder: "mcp:1" })).toMatchObject({
+      ok: false,
+      reason: "watch-disabled",
+    });
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.start).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  });
   it("implicit CLI/MCP startup returns the managed PID without detaching", async () => {
     expect(await spawnDaemon()).toBe(42);
     expect(h.start).toHaveBeenCalledWith("gmax.service");

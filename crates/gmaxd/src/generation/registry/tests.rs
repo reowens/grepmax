@@ -30,6 +30,31 @@ fn stamp(root: &str) -> FullSyncStamp {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn registry_permissions_allow_only_owner_writes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = scratch("permissions");
+    let registry = registry_path(&home);
+    assert!(!crate::generation::project::rebuild_pending(&home));
+    assert_eq!(std::fs::metadata(&registry).unwrap().permissions().mode() & 0o077, 0);
+
+    let stale = home.join("stale");
+    let tmp = home.join("projects.json.tmp");
+    std::fs::write(&stale, "previous temporary contents").unwrap();
+    std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o666)).unwrap();
+    std::fs::hard_link(&stale, &tmp).unwrap();
+    std::fs::set_permissions(&registry, std::fs::Permissions::from_mode(0o664)).unwrap();
+
+    register_project(&home, &base("/registry-permissions-fixture")).unwrap();
+    assert_eq!(std::fs::metadata(&registry).unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(load_raw(&home).unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(&stale).unwrap(), "previous temporary contents");
+    assert!(!tmp.exists());
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 #[test]
 fn register_replaces_by_root_and_keeps_unmodelled_fields() {
     let home = scratch("register");

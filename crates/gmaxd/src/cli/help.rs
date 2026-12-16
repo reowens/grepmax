@@ -290,6 +290,16 @@ pub fn format(chain: &[&Cmd], help_width: usize) -> String {
         let lines = items.iter().map(|c| format_item(&c.0, term_width, &c.1, help_width)).collect();
         item_list(&mut out, heading, lines);
     }
+    if let Some(payload) = crate::assets::current() {
+        let channel = payload.installation();
+        if cmd.name == "repair" {
+            out.push(box_wrap(&format!("This command repairs index data. For damaged application files, use your installation channel. {}", channel.repair()), help_width));
+            out.push(String::new());
+        } else if chain.len() == 1 || matches!(cmd.name.as_str(), "setup" | "doctor" | "plugin") {
+            out.push(box_wrap(channel.guidance(), help_width));
+            out.push(String::new());
+        }
+    }
     out.join("\n")
 }
 

@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "../utils/store-policy";
 import { createHash, type Hash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -50,8 +51,10 @@ export interface CompactReport {
 }
 
 function localStore(input: string): string {
+  assertOrdinaryStore(input);
   const store = path.resolve(input);
   const table = path.join(store, `${TABLE_NAME}.lance`);
+  assertOrdinaryStore(table);
   for (const dir of [store, table]) {
     const stat = fs.lstatSync(dir, { throwIfNoEntry: false });
     if (!stat?.isDirectory() || stat.isSymbolicLink())

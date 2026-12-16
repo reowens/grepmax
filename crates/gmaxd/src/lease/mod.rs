@@ -208,6 +208,8 @@ struct Context {
 
 impl Context {
     fn new(options: Options) -> Result<Context> {
+        crate::storage::lance(&options.store_dir)?;
+        crate::storage::ordinary(lease_paths(&options.store_dir).root)?;
         let pid = options.pid.unwrap_or(std::process::id() as f64);
         let nonce = options.nonce.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         if nonce.is_empty() || !nonce.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-') {

@@ -28,6 +28,7 @@ import {
 import { migrationTarget } from "./embedding-status";
 import { ProjectFilePolicy } from "./file-policy";
 import { readGlobalConfig } from "./index-config";
+import { privateRootBlocked, PRIVATE_REFUSAL } from "./private-root";
 import { writeRows } from "./kept-rows";
 import { refreshMarkdownDocStatus } from "./markdown-status-refresh";
 import type { InitialSyncProgress, InitialSyncResult } from "./sync-helpers";
@@ -130,6 +131,7 @@ export async function initialSync(
   } = options;
   const route = options.backgroundEmbedding ?? { mode: "local" as const };
   backgroundEmbeddingClient.requireAvailable(route);
+  if (privateRootBlocked(projectRoot)) throw new Error(PRIVATE_REFUSAL);
   const paths = ensureProjectPaths(projectRoot);
   const resolvedRoot = path.resolve(projectRoot);
   const globalConfig = readGlobalConfig();
@@ -139,6 +141,7 @@ export async function initialSync(
   const existingProject = getProject(resolvedRoot);
   if (
     existingProject &&
+    existingProject.status !== "registered" &&
     compareEmbeddingGeneration(existingProject, generation).state === "stale"
   ) {
     throw new Error(

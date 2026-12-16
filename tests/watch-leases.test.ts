@@ -163,6 +163,8 @@ describe("session hook renewal throttling", () => {
       process: { env, pid: process.pid, kill: process.kill.bind(process) },
       require(name: string) {
         switch (name) {
+          case "./store-policy":
+            return { ordinaryStore: () => true };
           case "node:crypto":
             return crypto;
           case "node:fs":

@@ -71,6 +71,13 @@ it("isolates concurrent store contexts and inventories without opening indexes",
       "not mounted",
     );
     expect(fs.existsSync(offline.home)).toBe(false);
+
+    fs.writeFileSync(path.join(stores[0].home, ".gmax-protected-store"), "");
+    expect(storeInventory(stores).map((entry) => entry.home)).toEqual([stores[1].home]);
+    expect(() => withStoreContext(stores[0].prefix, async () => {})).toThrow(
+      "Ordinary access refused",
+    );
+    expect(fs.existsSync(path.join(stores[0].home, "lancedb"))).toBe(false);
   } finally {
     if (oldHome === undefined) delete process.env.HOME;
     else process.env.HOME = oldHome;

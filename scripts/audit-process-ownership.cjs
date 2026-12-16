@@ -1,10 +1,10 @@
-// Exact-package process-control regression. All process/filesystem dependencies
+// Pinned historical process-control regression. All process/filesystem dependencies
 // are simulated; no OS discovery, signals, daemon, model or native store is used.
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
-const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
+const root = require("./reference.cjs").reference().root;
 function load(relative, mocks, processMock) {
   const exports = {};
   const filename = path.join(root, relative);

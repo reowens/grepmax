@@ -42,6 +42,7 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
     let need = |k: &str| get(k).ok_or_else(|| anyhow!("--{k} is required\n{USAGE}"));
     let root = need("root")?;
     let store = crate::walk::node_path::resolve(&need("store")?);
+    crate::storage::lance(&store)?;
     let models = need("models")?;
     let ort_lib = need("ort-lib")?;
     let meta_path = need("meta")?;

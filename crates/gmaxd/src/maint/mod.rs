@@ -60,6 +60,7 @@ pub fn main(argv: &[String]) -> Result<()> {
         i += 2;
     }
     let store = store.ok_or_else(|| anyhow!("--store is required\n{USAGE}"))?;
+    crate::storage::lance(&store)?;
     let action = action.ok_or_else(|| anyhow!("an action is required\n{USAGE}"))?;
     if let Some(helper) = helper {
         let which = if action == "--bounded" { "run" } else { "recover" };

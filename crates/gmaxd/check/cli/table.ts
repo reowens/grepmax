@@ -1,10 +1,8 @@
-// Dumps Node's command tree (src/cli-program.ts) as the table `gmax` in Rust
-// parses and prints help from: every command, argument, option, default and
-// help text, in commander's order, and the `help-agent` cheatsheet. Run from the gmax root:
-//   node --import tsx crates/gmaxd/check/cli/table.ts > crates/gmaxd/src/cli/table.json
+// Historical exporter only. Maintain Rust table.json directly.
 import type { Argument, Command, Option } from "commander";
-import { program } from "../../../../src/cli-program";
-import { AGENT_CHEATSHEET } from "../../../../src/lib/help/agent-cheatsheet";
+const { root } = require("../../../../scripts/reference.cjs").reference();
+const { program } = require(root + "/dist/cli-program.js") as { program: Command };
+const { AGENT_CHEATSHEET } = require(root + "/dist/lib/help/agent-cheatsheet.js");
 
 type Any = Record<string, any>;
 
@@ -72,7 +70,8 @@ function command(c: Command): Any {
     allowUnknownOption: !!x._allowUnknownOption,
     allowExcessArguments: !!x._allowExcessArguments,
     defaultCommand: x._defaultCommandName ?? null,
-    version: x._version ?? null,
+    // The root version comes from Cargo, independent of the Node snapshot.
+    version: c === program ? null : x._version ?? null,
     arguments: c.registeredArguments.map(argument),
     options: c.options.map(option),
     helpText: helpText(c),

@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "./store-policy";
 /**
  * LMDB-backed watcher registry — replaces the JSON-based watcher-registry.ts.
  *
@@ -34,6 +35,7 @@ let _db: RootDatabase<WatcherInfo> | null = null;
 
 function getDb(): RootDatabase<WatcherInfo> {
   if (!_db) {
+    assertOrdinaryStore(STORE_PATH);
     fs.mkdirSync(path.dirname(STORE_PATH), { recursive: true });
     _db = open<WatcherInfo>({
       path: STORE_PATH,

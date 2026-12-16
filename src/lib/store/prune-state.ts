@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "../utils/store-policy";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -23,6 +24,7 @@ export function pruneStatePath(storeDir: string): string {
 /** A running receipt survives parent death. Readers must treat it as uncertain,
  * never as successful cleanup or permission to launch automatic maintenance. */
 export function readPruneState(storeDir: string): PruneState | null {
+  assertOrdinaryStore(storeDir);
   const identity = fs.realpathSync(storeDir);
   const target = pruneStatePath(identity);
   let stat: fs.Stats;

@@ -148,6 +148,9 @@ fn add(inv: &Invocation) -> Result<i32, String> {
         None => cwd(),
     };
     let root = find_project_root(&target);
+    if crate::walk::private::blocked(&target) || crate::walk::private::blocked(&root) {
+        return Err(crate::walk::private::REFUSAL.into());
+    }
     let name = basename(&root);
 
     if is_blocked_project_root(&root) {
@@ -182,6 +185,13 @@ fn add(inv: &Invocation) -> Result<i32, String> {
         return Ok(0);
     }
     let children: Vec<&RawEntry> = registry.iter().filter(|e| root_of(e) != root && root_of(e).starts_with(&resolved)).collect();
+    if children.iter().any(|e| crate::walk::private::blocked(root_of(e))) {
+        return Err(crate::walk::private::REFUSAL.into());
+    }
+    if children.iter().any(|e| e.get("status").and_then(Value::as_str) == Some("registered")) {
+        error("Cannot absorb a project registered without indexing. Index or remove it explicitly first.");
+        return Ok(1);
+    }
     if !children.is_empty() && !flag(inv, "force") {
         let listed: Vec<Value> = children.iter().map(|c| json!({"name": c.get("name"), "root": c.get("root")})).collect();
         log_blocked_attempt("would_absorb_children", &root, Some(("children", Value::Array(listed))));
@@ -228,7 +238,8 @@ fn add(inv: &Invocation) -> Result<i32, String> {
 
     create_marker(&root)?;
     let config = global_config();
-    register_project(&global_root(), &entry(&root, &name, &config, "pending")).map_err(|e| e.to_string())?;
+    let status = if index { "pending" } else { "registered" };
+    register_project(&global_root(), &entry(&root, &name, &config, status)).map_err(|e| e.to_string())?;
     if !index {
         log(&format!("Registered {name}. Run `gmax index` when ready to index."));
         return Ok(0);
@@ -312,7 +323,9 @@ pub enum Launch {
 /// daemon is asked to watch (and started once when nothing answers), and a
 /// daemon that cannot start leaves a per-project `gmax watch --path -b`.
 pub fn launch_watcher(root: &str) -> Launch {
-    if !matches!(crate::generation::registry::get_project_raw(&global_root(), root), Ok(Some(_))) {
+    if crate::walk::private::blocked(root)
+        || !matches!(crate::generation::registry::get_project(&global_root(), root), Ok(Some(p)) if p.status.as_deref() != Some("registered"))
+    {
         return Launch::Other;
     }
     if let Some(w) = watcher_for_project(root).or_else(|| watcher_covering(root))

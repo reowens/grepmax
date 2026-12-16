@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // R6-4c acceptance: each read command through Node's CLI (dist/bin.js, built
-// from this checkout) and through the Rust binary called as `gmax`, compared
+// from the pinned checkout) and through the Rust binary called as `gmax`, compared
 // byte for byte on stdout, stderr and the exit code.
 //
-//   node crates/gmaxd/check/cli/read/read.mjs --rust <gmaxd> --out <dir> [--commands a,b] [--only <substring>] [--live <project root>]
+//   node crates/gmaxd/check/cli/read/read.mjs --reference <checkout> --payload <platform-root> --rust <gmaxd> --out <dir> [--commands a,b] [--only <substring>] [--live <project root>]
 //
 // Scratch phases (a copy of /tmp/gmax-ipc-contract, as differ.mjs makes it):
 //   down    no daemon, autostart off so nothing starts one
@@ -24,52 +24,34 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 
-const args = Object.fromEntries(
-  process.argv.slice(2).reduce((acc, a, i, all) => {
-    if (a.startsWith("--")) acc.push([a.slice(2), all[i + 1]]);
-    return acc;
-  }, []),
-);
+import { comparison, copyStore, nodeIsolationFlag, requireReferenceLoaded, settleFixture, stopDaemon } from "../inputs.mjs";
+const { args, OUT, FIXTURE, RUST, ORT_LIB, VERSION, NODE_ENTRY, sideEnv, plan, finish } =
+  comparison("read", import.meta.url);
 const GMAX = path.resolve(new URL("../../../../..", import.meta.url).pathname);
-const RUST = path.resolve(args.rust ?? "");
-const OUT = path.resolve(args.out ?? "");
-const FIXTURE = "/tmp/gmax-ipc-contract";
-const ORT_LIB = `${process.env.HOME}/.local/lib/node_modules/grepmax/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1`;
 const LIVE_ROOT = args.live ? path.resolve(args.live) : "";
-if (!fs.existsSync(RUST) || !args.out) {
-  console.error("usage: read.mjs --rust <gmaxd> --out <dir> [--only <s>] [--live <project root>]");
-  process.exit(2);
-}
-const NODE_ENTRY = path.join(GMAX, "dist", "bin.js");
-const VERSION = JSON.parse(fs.readFileSync(path.join(GMAX, "package.json"), "utf8")).version;
 const REAL_HOME = process.env.HOME;
 
-// --- Scratch home -----------------------------------------------------------
-
-fs.rmSync(OUT, { recursive: true, force: true });
 const home = path.join(OUT, "home");
 const data = path.join(OUT, "data");
 const neutral = path.join(OUT, "neutral");
 const bin = path.join(OUT, "bin");
 for (const d of [home, path.join(home, ".gmax"), neutral, bin]) fs.mkdirSync(d, { recursive: true });
-fs.cpSync(path.join(FIXTURE, "data"), data, { recursive: true });
+copyStore(data);
 for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(data, f), { force: true });
 // Node's ensureSetup creates and downloads these on its first run; linked,
 // neither side prints that one-time setup.
 for (const d of ["models", "grammars"]) fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", d), path.join(home, ".gmax", d));
 fs.symlinkSync(RUST, path.join(bin, "gmax"));
 const repo = path.join(FIXTURE, "repo");
-// The Rust side's hand-offs run Node through this wrapper, which logs each
-// call: a case whose Rust run called Node is marked, and fails when the case
-// says `noNode`.
+// Record any attempted GMAX_NODE handoff. All native read cases reject one.
 const nodeCalls = path.join(OUT, "node-calls.log");
 fs.writeFileSync(
   path.join(bin, "node-logged"),
-  `#!/bin/sh\nprintf '%s\\n' "$*" >> '${nodeCalls}'\nexec '${process.execPath}' "$@"\n`,
+  `#!/bin/sh\nprintf '%s\\n' "$*" >> '${nodeCalls.replaceAll("'", "'\\''")}'\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`,
   { mode: 0o755 },
 );
 
-const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GMAX_|VITEST|NODE_ENV|COLUMNS|NO_COLOR|FORCE_COLOR)/.test(k)));
+const baseEnv = { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", TZ: "UTC" };
 const env = {
   ...baseEnv,
   HOME: home,
@@ -80,8 +62,7 @@ const env = {
   GMAX_LLM_BINARY: path.join(OUT, "no-llama-server"),
   GMAX_LLM_PORT: "9",
   GMAX_BOUNDED_FIRST_DELAY_MS: "3600000",
-  GMAX_NODE_ENTRY: NODE_ENTRY,
-  GMAX_PACKAGE_ROOT: GMAX,
+
 };
 
 // `log` reads git history, and the fixture repo has none. A scratch history
@@ -132,9 +113,7 @@ const gitEnv = { GIT_DIR: path.join(gitWork, ".git") };
 
 // --- Cases ------------------------------------------------------------------
 
-const which0 = Object.assign((k) => which0.list.includes(k), {
-  list: (args.commands ?? "search,peek,trace,impact,dead,audit,similar,surprises,extract,skeleton,symbols,log,test,related,context").split(","),
-});
+const commands = args.commands === undefined ? null : new Set(args.commands.split(","));
 // Each entry: argv after `gmax`. Run from the fixture repo unless `cwd` says.
 const searchCases = [
   ["search", "add two numbers"],
@@ -429,44 +408,32 @@ const contextCases = [
 // after, in the down and bypass phases with no daemon running; `up` cases
 // also run against the daemon.
 const freshCases = [
-  ...(which0("search")
-    ? [
-        { argv: ["search", "math", "--root", "scratch", "--agent"], up: true },
-        { argv: ["search", "math", "--root", "scratch"] },
-        { argv: ["search", "math", "--sync", "--agent"] },
-        { argv: ["search", "math", "--sync", "--exclude-projects", "scratch", "--agent"] },
-        { argv: ["search", "math", "--agent"], fresh: "no-table" },
-        { argv: ["search", "math", "--dry-run", "--agent"], fresh: "no-table" },
-      ]
-    : []),
-  ...(which0("skeleton")
-    ? [
-        { argv: ["skeleton", "src/math.ts", "--sync"], up: true },
-        { argv: ["skeleton", "math helpers", "--sync", "--agent"], up: true },
-        { cwd: "neutral", argv: ["skeleton", "src/math.ts", "--sync"] },
-        { argv: ["skeleton", "math helpers", "--agent"], fresh: "no-table" },
-      ]
-    : []),
-  ...(which0("context")
-    ? [
-        { argv: ["context", "add two numbers", "--agent"], fresh: "no-table" },
-        { argv: ["context", "multiply", "-m", "9".repeat(400)], fresh: "no-table" },
-      ]
-    : []),
+  { argv: ["search", "math", "--root", "scratch", "--agent"], up: true },
+  { argv: ["search", "math", "--root", "scratch"] },
+  { argv: ["search", "math", "--sync", "--agent"] },
+  { argv: ["search", "math", "--sync", "--exclude-projects", "scratch", "--agent"] },
+  { argv: ["search", "math", "--agent"], fresh: "no-table" },
+  { argv: ["search", "math", "--dry-run", "--agent"], fresh: "no-table" },
+  { argv: ["skeleton", "src/math.ts", "--sync"], up: true },
+  { argv: ["skeleton", "math helpers", "--sync", "--agent"], up: true },
+  { cwd: "neutral", argv: ["skeleton", "src/math.ts", "--sync"] },
+  { argv: ["skeleton", "math helpers", "--agent"], fresh: "no-table" },
+  { argv: ["context", "add two numbers", "--agent"], fresh: "no-table" },
+  { argv: ["context", "multiply", "-m", "9".repeat(400)], fresh: "no-table" },
 ].map((c) => ({ cwd: "repo", fresh: "copy", noNode: true, ...c }));
 const ALL = { search: searchCases, peek: peekCases, trace: traceCases, impact: impactCases, dead: deadCases, audit: auditCases, similar: similarCases, surprises: surprisesCases, extract: extractCases, skeleton: skeletonCases, symbols: symbolsCases, log: logCases, test: testCases, related: relatedCases, context: contextCases };
-const which = which0.list;
-const scratchCases = which.flatMap((k) => ALL[k] ?? []).map((c) => (Array.isArray(c) ? { cwd: "repo", argv: c } : c));
+if (commands && [...commands].some(command => !Object.hasOwn(ALL, command)))
+  throw new Error("Unknown --commands selection");
+const scratchCases = Object.entries(ALL).flatMap(([command, cases]) =>
+  cases.map(c => ({ command, ...(Array.isArray(c) ? { cwd: "repo", argv: c } : c) })));
 // The no-daemon search with autostart on. Each run may start a daemon or a
 // per-project watcher, so the set is kept small.
-const autostartCases = which.includes("search")
-  ? [
-      ["search", "add two numbers"],
-      ["search", "add two numbers", "--agent"],
-      ["search", "multiply", "-m", "3", "--agent"],
-      ["search", "calculator total", "--compact"],
-    ].map((argv) => ({ cwd: "repo", argv }))
-  : [];
+const autostartCases = [
+  ["search", "add two numbers"],
+  ["search", "add two numbers", "--agent"],
+  ["search", "multiply", "-m", "3", "--agent"],
+  ["search", "calculator total", "--compact"],
+].map((argv) => ({ cwd: "repo", argv }));
 
 // Read-only cases on the live daemon. Kept to the daemon-answered paths.
 const liveCases = [
@@ -506,7 +473,7 @@ const liveCases = [
   ["symbols", "createDb", "--root", LIVE_ROOT],
   ["symbols", "--root", LIVE_ROOT, "-p", "packages/api/src/lib", "-l", "10"],
   ["symbols", "Db", "--root", LIVE_ROOT, "-p", "packages/db", "--agent"],
-].filter((argv) => which.includes(argv[0]));
+];
 
 // The in-process query and sync paths with embedMode gpu, per stub mode
 // (`down` is a port nothing listens on). `slow` waits out the client's 10 s
@@ -518,15 +485,13 @@ const mlxQueries = [
   ["context", "add two numbers", "--agent"],
   ["skeleton", "math helpers", "--agent"],
 ];
-const mlxCases = which.includes("search")
-  ? [
-      ...mlxModes.flatMap((mode) => mlxQueries.map((argv) => ({ cwd: "repo", argv, mlx: mode }))),
-      { cwd: "repo", argv: ["search", "add two numbers", "--agent"], mlx: "slow" },
-      ...["up", "down", "error500", "error409", "bad-vectors"].map((mode) => ({ cwd: "repo", argv: ["search", "math", "--agent"], mlx: mode, fresh: "no-table" })),
-      { cwd: "repo", argv: ["search", "math", "--root", "scratch", "--agent"], mlx: "up", fresh: "copy" },
-      { cwd: "repo", argv: ["search", "math", "--sync", "--agent"], mlx: "down", fresh: "copy" },
-    ].map((c) => ({ noNode: true, ...c }))
-  : [];
+const mlxCases = [
+  ...mlxModes.flatMap((mode) => mlxQueries.map((argv) => ({ cwd: "repo", argv, mlx: mode }))),
+  { cwd: "repo", argv: ["search", "add two numbers", "--agent"], mlx: "slow" },
+  ...["up", "down", "error500", "error409", "bad-vectors"].map((mode) => ({ cwd: "repo", argv: ["search", "math", "--agent"], mlx: mode, fresh: "no-table" })),
+  { cwd: "repo", argv: ["search", "math", "--root", "scratch", "--agent"], mlx: "up", fresh: "copy" },
+  { cwd: "repo", argv: ["search", "math", "--sync", "--agent"], mlx: "down", fresh: "copy" },
+].map((c) => ({ noNode: true, ...c }));
 // The in-process query and sync paths on the standard and gemma2 tiers. The
 // tier home's models folder links the fixture's models and, under the
 // standard tier's dense model id, the small model's folder (`fake`), so both
@@ -541,44 +506,38 @@ const tierSyncs = [
   ["search", "math", "--sync", "--agent"],
   ["skeleton", "math helpers", "--sync", "--agent"],
 ];
-const tierCases = which.includes("search")
-  ? [
-      ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake" })),
-      { cwd: "repo", argv: ["search", "math", "--agent"], tier: "standard", mode: "cpu", models: "fake", fresh: "no-table" },
-      ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "none" })),
-      ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "gpu", models: "fake", mlx: m }))),
-      ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "gpu", models: "fake", mlx: m }))),
-      ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "cpu", models: "fake" })),
-      // The in-process sync on the standard tier, which no longer hands off.
-      // The fixture's projects are stamped small, so both sides refuse them
-      // as stale before syncing; the admin cases "add index standard
-      // bypassed" and "index standard bypassed" reach the sync itself.
-      ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "copy" })),
-      ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "no-table" })),
-      ...["up", "down"].map((m) => ({ cwd: "repo", argv: tierSyncs[0], tier: "standard", mode: "gpu", models: "fake", mlx: m, fresh: "no-table" })),
-      // A sync on the gemma2 tier no longer refuses. The fixture's projects
-      // are stamped small, so both sides refuse them as stale before
-      // syncing; the admin cases "... gemma2 tier no daemon" reach the sync.
-      ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "gpu", models: "fake", mlx: "up", fresh: "no-table" })),
-      { cwd: "repo", argv: tierSyncs[0], tier: "gemma2", mode: "cpu", models: "fake", fresh: "no-table" },
-    ].map((c) => ({ noNode: true, uncaught: c.tier === "gemma2", ...c }))
-  : [];
+const tierCases = [
+  ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake" })),
+  { cwd: "repo", argv: ["search", "math", "--agent"], tier: "standard", mode: "cpu", models: "fake", fresh: "no-table" },
+  ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "none" })),
+  ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "gpu", models: "fake", mlx: m }))),
+  ...["up", "down"].flatMap((m) => tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "gpu", models: "fake", mlx: m }))),
+  ...tierQueries.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "cpu", models: "fake" })),
+  // The in-process sync on the standard tier, which no longer hands off.
+  // The fixture's projects are stamped small, so both sides refuse them
+  // as stale before syncing; the admin cases "add index standard
+  // bypassed" and "index standard bypassed" reach the sync itself.
+  ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "copy" })),
+  ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "standard", mode: "cpu", models: "fake", fresh: "no-table" })),
+  ...["up", "down"].map((m) => ({ cwd: "repo", argv: tierSyncs[0], tier: "standard", mode: "gpu", models: "fake", mlx: m, fresh: "no-table" })),
+  // A sync on the gemma2 tier no longer refuses. The fixture's projects
+  // are stamped small, so both sides refuse them as stale before
+  // syncing; the admin cases "... gemma2 tier no daemon" reach the sync.
+  ...tierSyncs.map((argv) => ({ cwd: "repo", argv, tier: "gemma2", mode: "gpu", models: "fake", mlx: "up", fresh: "no-table" })),
+  { cwd: "repo", argv: tierSyncs[0], tier: "gemma2", mode: "cpu", models: "fake", fresh: "no-table" },
+].map((c) => ({ noNode: true, uncaught: c.tier === "gemma2", ...c }));
 // `context` and `skeleton` topics on a custom embedding generation (the
 // small tier with another MLX model, so ONNX fallback is off): on cpu, and
 // on gpu with the sidecar answering that model or down.
 const CUSTOM_MLX = { model: "custom-org/custom-embed", dim: 384 };
-const customCases = which.includes("context") || which.includes("skeleton") || which.includes("search")
-  ? ["cpu", "up", "down"].flatMap((mode) =>
-      [["context", "add two numbers", "--agent"], ["skeleton", "math helpers", "--agent"], ["search", "add two numbers", "--agent"]]
-        .filter((argv) => which.includes(argv[0]))
-        .map((argv) => ({ cwd: "repo", argv, custom: mode, noNode: true })),
-    ).concat(
-      // A generation that does not resolve: building the pool throws.
-      [["context", "add two numbers", "--agent"], ["skeleton", "math helpers", "--agent"]]
-        .filter((argv) => which.includes(argv[0]))
-        .map((argv) => ({ cwd: "repo", argv, custom: "invalid", noNode: true })),
-    )
-  : [];
+const customCases = ["cpu", "up", "down"].flatMap((mode) =>
+  [["context", "add two numbers", "--agent"], ["skeleton", "math helpers", "--agent"], ["search", "add two numbers", "--agent"]]
+    .map((argv) => ({ cwd: "repo", argv, custom: mode, noNode: true })),
+).concat(
+  // A generation that does not resolve: building the pool throws.
+  [["context", "add two numbers", "--agent"], ["skeleton", "math helpers", "--agent"]]
+    .map((argv) => ({ cwd: "repo", argv, custom: "invalid", noNode: true })),
+);
 const tierLabel = (c) => `tier:${c.tier}/${c.mode}/${c.models}${c.mlx ? `/mlx-${c.mlx}` : ""}${c.fresh ? `/${c.fresh}` : ""}`;
 function tierHome(models) {
   const h = path.join(OUT, `home-${models}`);
@@ -606,6 +565,10 @@ function startMlxStub(extra = []) {
   fs.rmSync(ready, { force: true });
   const child = spawn(process.execPath, [path.join(GMAX, "crates/gmaxd/check/cli/mlx-stub.mjs"), "--ready", ready, "--mode-file", mlxModeFile, "--log", mlxLog, ...extra], { stdio: "ignore" });
   for (const deadline = Date.now() + 10_000; !fs.existsSync(ready) && Date.now() < deadline; ) spawnSync("sleep", ["0.05"]);
+  if (!fs.existsSync(ready)) {
+    child.kill("SIGKILL");
+    throw new Error("MLX stub failed to start");
+  }
   return { child, port: fs.readFileSync(ready, "utf8").trim() };
 }
 const mlxConfig = path.join(data, "config.json");
@@ -615,19 +578,21 @@ const mlxConfig = path.join(data, "config.json");
 // A fresh copy of the fixture's data for a case that writes it.
 function resetData(variant) {
   fs.rmSync(data, { recursive: true, force: true });
-  fs.cpSync(path.join(FIXTURE, "data"), data, { recursive: true });
+  copyStore(data);
   for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(data, f), { force: true });
   if (variant === "no-table") fs.rmSync(path.join(data, "lancedb", "chunks.lance"), { recursive: true, force: true });
 }
 
 function run(binary, c, runEnv) {
   const command = binary === "node" ? process.execPath : path.join(bin, "gmax");
-  const argv = binary === "node" ? [NODE_ENTRY, ...c.argv] : c.argv;
+  const argv = binary === "node" ? [nodeIsolationFlag, NODE_ENTRY, ...c.argv] : c.argv;
   const cwd = c.cwd === "repo" ? repo : c.cwd === "neutral" ? neutral : c.cwd;
-  const caseEnv = { ...runEnv, ...(c.env ?? {}), ...(binary === "rust" ? { GMAX_NODE: path.join(bin, "node-logged") } : {}) };
+  const caseEnv = { ...runEnv, ...sideEnv(binary), ...(c.env ?? {}), ...(binary === "rust" ? { GMAX_NODE: path.join(bin, "node-logged") } : {}) };
   fs.rmSync(nodeCalls, { force: true });
   if (c.mlx) fs.writeFileSync(mlxLog, "");
   const r = spawnSync(command, argv, { cwd, env: caseEnv, encoding: "utf8", timeout: 120_000 });
+  if (r.error) throw r.error;
+  if (binary === "node") requireReferenceLoaded(r.stderr, c.argv.join(" "));
   const ranNode = fs.existsSync(nodeCalls);
   const requests = c.mlx ? fs.readFileSync(mlxLog, "utf8") : "";
   return { stdout: r.stdout ?? "", stderr: maskStderr(r.stderr ?? ""), code: r.status, signal: r.signal, ranNode, requests };
@@ -657,7 +622,7 @@ function ping(socket) {
     s.on("data", (d) => {
       buf += d;
       const nl = buf.indexOf("\n");
-      if (nl >= 0) done(JSON.parse(buf.slice(0, nl)));
+      if (nl >= 0) { try { done(JSON.parse(buf.slice(0, nl))); } catch { done(null); } }
     });
     s.on("error", () => done(null));
   });
@@ -672,50 +637,72 @@ async function startDaemon() {
       "--models", path.join(home, ".gmax", "models"), "--ort-lib", ORT_LIB,
       "--meta", path.join(data, "cache", "meta.lmdb"), "--control", "1", "--daemon-version", VERSION,
     ],
-    { cwd: OUT, env, stdio: ["ignore", log, log] },
+    { argv0: "gmaxd", cwd: OUT, env: { ...env, ...sideEnv("rust") }, stdio: ["ignore", log, log] },
   );
+  fs.closeSync(log);
+  let failure;
+  child.once("error", error => { failure = error; });
   const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
+  while (!failure && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
     const r = await ping(path.join(data, "daemon.sock"));
-    if (r?.ok && r.ready !== false) return child;
+    if (r?.ok && r.ready !== false) {
+      try {
+        await settleFixture(child, data, ["repo"]);
+        return child;
+      } catch (error) {
+        await stopDaemon(child);
+        throw error;
+      }
+    }
     await new Promise((res) => setTimeout(res, 250));
   }
-  child.kill("SIGTERM");
-  throw new Error(`daemon did not become ready; see ${path.join(OUT, "daemon.log")}`);
+  await stopDaemon(child);
+  throw failure ?? new Error(`daemon did not become ready; see ${path.join(OUT, "daemon.log")}`);
 }
 
-async function stopDaemon(child) {
-  if (!child) return;
-  const exited = new Promise((res) => child.once("exit", res));
-  child.kill("SIGTERM");
-  await Promise.race([exited, new Promise((res) => setTimeout(res, 20_000))]);
-}
+
 
 const results = [];
+const observations = new Map();
+let side, queue;
 function label(phase, c) {
   return `[${phase}] (${c.cwd === "repo" ? "repo" : c.cwd === "neutral" ? "neutral" : "live"}) gmax ${c.argv.join(" ")}`;
 }
 function compare(phase, c, runEnv, opts = {}) {
   const name = label(phase, c);
-  if (args.only && !name.includes(args.only)) return;
-  opts.before?.();
-  const node = run("node", c, runEnv);
-  opts.after?.();
-  if (opts.twice) {
-    const again = run("node", c, runEnv);
-    if (again.stdout !== node.stdout || again.stderr !== node.stderr || again.code !== node.code) {
-      results.push({ label: name, same: null, node, again });
-      console.log(`UNSTABLE  ${name}  (Node differs from itself)`);
-      return;
-    }
+  const row = queue.get(name)?.shift();
+  if (!row) throw new Error("Unplanned read case: " + name);
+  if (!row.selected) return;
+  function observe(which) {
+    opts.before?.();
+    try { return run(which, c, runEnv); }
+    finally { opts.after?.(); }
   }
-  opts.before?.();
-  const rust = run("rust", c, runEnv);
-  opts.after?.();
+  if (side === "node") {
+    const node = observe(side);
+    observations.set(row.id, node);
+    if (opts.twice) {
+      const again = observe(side);
+      if (again.stdout !== node.stdout || again.stderr !== node.stderr || again.code !== node.code || again.signal !== node.signal) {
+        row.status = "unstable";
+        results.push({ id: row.id, label: name, same: null, node, again });
+        console.log(`UNSTABLE  ${name}  (Node differs from itself)`);
+      }
+    }
+    return;
+  }
+  const node = observations.get(row.id);
+  observations.delete(row.id);
+  if (row.status === "unstable") return;
+  if (!node) throw new Error("Missing reference observation for " + row.id);
+  const rust = observe(side);
   // A worker that throws at start leaves Node's stack: each Rust line must be one of Node's.
   const stderrSame = c.uncaught ? rust.stderr.split("\n").filter(Boolean).every((line) => node.stderr.split("\n").includes(line)) : node.stderr === rust.stderr;
-  const same = node.stdout === rust.stdout && stderrSame && node.code === rust.code && node.requests === rust.requests && !(c.noNode && rust.ranNode);
-  results.push({ label: name, same, node, rust });
+  const same = node.stdout === rust.stdout && stderrSame && node.code === rust.code && !node.signal && !rust.signal && node.requests === rust.requests && !rust.ranNode;
+  row.status = same ? "equal" : "failed";
+  const result = { id: row.id, label: name, same, node, rust };
+  fs.appendFileSync(path.join(OUT, "observations.ndjson"), JSON.stringify(result) + "\n");
+  results.push(result);
   const tag = rust.ranNode ? " (rust ran node)" : "";
   console.log(`${same ? "same" : "DIFF"}${tag}  ${name}${same ? "" : `  (exit node=${node.code} rust=${rust.code})`}`);
 }
@@ -724,124 +711,167 @@ function compare(phase, c, runEnv, opts = {}) {
 // its GMAX_HOME), then clears the socket and pid file it left.
 function stopSpawned() {
   const mark = `\0GMAX_HOME=${data}\0`;
+  const owned = pid => {
+    try {
+      return `\0${fs.readFileSync(`/proc/${pid}/environ`, "utf8")}`.includes(mark);
+    } catch {
+      return false;
+    }
+  };
   const pids = [];
   for (const d of fs.readdirSync("/proc")) {
     if (!/^\d+$/.test(d) || Number(d) === process.pid) continue;
-    try {
-      if (`\0${fs.readFileSync(`/proc/${d}/environ`, "utf8")}`.includes(mark)) pids.push(Number(d));
-    } catch {}
+    if (owned(d)) pids.push(Number(d));
   }
   for (const pid of pids) {
     try {
-      process.kill(pid, "SIGTERM");
+      if (owned(pid)) process.kill(pid, "SIGTERM");
     } catch {}
   }
   const deadline = Date.now() + 20_000;
-  while (pids.some((pid) => fs.existsSync(`/proc/${pid}`)) && Date.now() < deadline) spawnSync("sleep", ["0.1"]);
-  for (const pid of pids.filter((p) => fs.existsSync(`/proc/${p}`))) {
+  while (pids.some(owned) && Date.now() < deadline) spawnSync("sleep", ["0.1"]);
+  for (const pid of pids) {
     try {
-      process.kill(pid, "SIGKILL");
+      if (owned(pid)) process.kill(pid, "SIGKILL");
     } catch {}
   }
+  const killDeadline = Date.now() + 5000;
+  while (pids.some(owned) && Date.now() < killDeadline) spawnSync("sleep", ["0.1"]);
+  if (pids.some(owned)) throw new Error("Scratch processes did not exit");
   fs.rmSync(path.join(data, "daemon.sock"), { force: true });
   fs.rmSync(path.join(data, "daemon.pid"), { force: true });
 }
 
+const planned = new Map();
+function register(phase, c) {
+  const name = label(phase, c);
+  if (!planned.has(name)) planned.set(name, []);
+  // The original --commands search group includes all tier and MLX probes.
+  const command = c.command ?? (/^(mlx:|tier:)/.test(phase) ? "search" : c.argv[0]);
+  const selected = (!commands || commands.has(command)) && (!args.only || name.includes(args.only));
+  planned.get(name).push(plan(name, { command, argv: c.argv, fresh: c.fresh, uncaught: c.uncaught }, selected));
+}
+for (const phase of ["down", "up", "bypass"]) {
+  if (phase !== "bypass") for (const c of scratchCases) register(phase, c);
+  for (const c of freshCases) if (phase !== "up" || c.up) register(phase, c);
+}
+for (const c of scratchCases) register("bypass", c);
+for (const c of mlxCases) register(`mlx:${c.mlx}`, c);
+for (const c of tierCases) register(tierLabel(c), c);
+for (const c of customCases) register(`custom:${c.custom}`, c);
+for (const c of autostartCases) register("autostart", c);
+if (args.live) for (const argv of liveCases) register("live", { cwd: neutral, argv });
 const socket = path.join(data, "daemon.sock");
-let daemon = null;
-try {
-  for (const c of scratchCases) compare("down", c, { ...env, GMAX_NO_AUTOSTART: "1" });
-  if (fs.existsSync(socket) || fs.existsSync(path.join(data, "daemon.pid"))) {
-    throw new Error("a daemon started during the down phase");
+// Repeat the entire schedule with a fresh store at identical paths.
+// Keep the same read-only project and Git history for both clients.
+for (side of ["node", "rust"]) {
+  queue = new Map([...planned].map(([key, rows]) => [key, [...rows]]));
+  if (side === "rust") {
+    resetData("copy");
+    for (const dir of [home, neutral, ...new Set(tierCases.map(c => path.join(OUT, "home-" + c.models)))])
+      fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(neutral);
+    fs.mkdirSync(path.join(home, ".gmax"), { recursive: true });
+    for (const d of ["models", "grammars"])
+      fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", d), path.join(home, ".gmax", d));
   }
-  for (const [phase, phaseEnv] of [["down", { ...env, GMAX_NO_AUTOSTART: "1" }], ["bypass", { ...env, GMAX_NO_DAEMON: "1" }]]) {
-    for (const c of freshCases) compare(phase, c, phaseEnv, { before: () => resetData(c.fresh), after: () => resetData("copy") });
-  }
-  if (mlxCases.some((c) => !args.only || label(`mlx:${c.mlx}`, c).includes(args.only))) {
-    const stub = startMlxStub();
-    try {
-      for (const c of mlxCases) {
-        const caseEnv = { ...env, GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.mlx === "down" ? "1" : stub.port };
-        const before = () => {
-          if (c.fresh) resetData(c.fresh);
-          fs.writeFileSync(mlxConfig, '{"modelTier":"small","vectorDim":384,"embedMode":"gpu"}\n');
-          fs.writeFileSync(mlxModeFile, c.mlx);
-        };
-        const after = () => (c.fresh ? resetData("copy") : fs.rmSync(mlxConfig, { force: true }));
-        compare(`mlx:${c.mlx}`, c, caseEnv, { before, after });
-      }
-    } finally {
-      stub.child.kill("SIGTERM");
-      fs.rmSync(mlxConfig, { force: true });
+  let daemon = null;
+  try {
+    for (const c of scratchCases) compare("down", c, { ...env, GMAX_NO_AUTOSTART: "1" });
+    if (fs.existsSync(socket) || fs.existsSync(path.join(data, "daemon.pid"))) {
+      throw new Error("a daemon started during the down phase");
     }
-  }
-  if (tierCases.some((c) => !args.only || label(tierLabel(c), c).includes(args.only))) {
-    for (const tier of Object.keys(TIER_MLX)) {
-      const stub = startMlxStub(["--model", TIER_MLX[tier].model, "--dim", String(TIER_MLX[tier].dim)]);
+    for (const [phase, phaseEnv] of [["down", { ...env, GMAX_NO_AUTOSTART: "1" }], ["bypass", { ...env, GMAX_NO_DAEMON: "1" }]]) {
+      for (const c of freshCases) compare(phase, c, phaseEnv, { before: () => resetData(c.fresh), after: () => resetData("copy") });
+    }
+    if (mlxCases.some(c => planned.get(label(`mlx:${c.mlx}`, c)).some(row => row.selected))) {
+      const stub = startMlxStub();
       try {
-        for (const c of tierCases.filter((t) => t.tier === tier)) {
-          const caseEnv = { ...env, HOME: tierHome(c.models), GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.mlx === "up" ? stub.port : "1" };
+        for (const c of mlxCases) {
+          const caseEnv = { ...env, GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.mlx === "down" ? "1" : stub.port };
           const before = () => {
             if (c.fresh) resetData(c.fresh);
-            fs.writeFileSync(mlxConfig, `${JSON.stringify({ modelTier: tier, vectorDim: 768, embedMode: c.mode })}\n`);
-            fs.writeFileSync(mlxModeFile, c.mlx ?? "up");
+            fs.writeFileSync(mlxConfig, '{"modelTier":"small","vectorDim":384,"embedMode":"gpu"}\n');
+            fs.writeFileSync(mlxModeFile, c.mlx);
           };
           const after = () => (c.fresh ? resetData("copy") : fs.rmSync(mlxConfig, { force: true }));
-          compare(tierLabel(c), { ...c, mlx: c.mlx ? c.mlx : undefined }, caseEnv, { before, after });
+          compare(`mlx:${c.mlx}`, c, caseEnv, { before, after });
         }
       } finally {
-        stub.child.kill("SIGTERM");
+        await stopDaemon(stub.child);
         fs.rmSync(mlxConfig, { force: true });
       }
     }
-  }
-  if (customCases.some((c) => !args.only || label(`custom:${c.custom}`, c).includes(args.only))) {
-    const stub = startMlxStub(["--model", CUSTOM_MLX.model, "--dim", String(CUSTOM_MLX.dim)]);
-    try {
-      for (const c of customCases) {
-        const caseEnv = { ...env, GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.custom === "up" ? stub.port : "1" };
-        const embedMode = c.custom === "cpu" ? "cpu" : "gpu";
-        const before = () => {
-          const config = c.custom === "invalid" ? { modelTier: "small", vectorDim: 768 } : { modelTier: "small", vectorDim: 384, mlxModel: CUSTOM_MLX.model, embedMode };
-          fs.writeFileSync(mlxConfig, `${JSON.stringify(config)}\n`);
-          fs.writeFileSync(mlxModeFile, "up");
-        };
-        const after = () => fs.rmSync(mlxConfig, { force: true });
-        compare(`custom:${c.custom}`, { ...c, mlx: c.custom === "up" || c.custom === "down" ? c.custom : undefined }, caseEnv, { before, after });
+    if (tierCases.some(c => planned.get(label(tierLabel(c), c)).some(row => row.selected))) {
+      for (const tier of Object.keys(TIER_MLX)) {
+        const stub = startMlxStub(["--model", TIER_MLX[tier].model, "--dim", String(TIER_MLX[tier].dim)]);
+        try {
+          for (const c of tierCases.filter((t) => t.tier === tier)) {
+            const caseEnv = { ...env, HOME: tierHome(c.models), GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.mlx === "up" ? stub.port : "1" };
+            const before = () => {
+              if (c.fresh) resetData(c.fresh);
+              fs.writeFileSync(mlxConfig, `${JSON.stringify({ modelTier: tier, vectorDim: 768, embedMode: c.mode })}\n`);
+              fs.writeFileSync(mlxModeFile, c.mlx ?? "up");
+            };
+            const after = () => (c.fresh ? resetData("copy") : fs.rmSync(mlxConfig, { force: true }));
+            compare(tierLabel(c), { ...c, mlx: c.mlx ? c.mlx : undefined }, caseEnv, { before, after });
+          }
+        } finally {
+          await stopDaemon(stub.child);
+          fs.rmSync(mlxConfig, { force: true });
+        }
       }
-    } finally {
-      stub.child.kill("SIGTERM");
-      fs.rmSync(mlxConfig, { force: true });
     }
-  }
-  try {
-    for (const c of autostartCases) compare("autostart", c, env, { after: stopSpawned });
+    if (customCases.some(c => planned.get(label(`custom:${c.custom}`, c)).some(row => row.selected))) {
+      const stub = startMlxStub(["--model", CUSTOM_MLX.model, "--dim", String(CUSTOM_MLX.dim)]);
+      try {
+        for (const c of customCases) {
+          const caseEnv = { ...env, GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: c.custom === "up" ? stub.port : "1" };
+          const embedMode = c.custom === "cpu" ? "cpu" : "gpu";
+          const before = () => {
+            const config = c.custom === "invalid" ? { modelTier: "small", vectorDim: 768 } : { modelTier: "small", vectorDim: 384, mlxModel: CUSTOM_MLX.model, embedMode };
+            fs.writeFileSync(mlxConfig, `${JSON.stringify(config)}\n`);
+            fs.writeFileSync(mlxModeFile, "up");
+          };
+          const after = () => fs.rmSync(mlxConfig, { force: true });
+          compare(`custom:${c.custom}`, { ...c, mlx: c.custom === "up" || c.custom === "down" ? c.custom : undefined }, caseEnv, { before, after });
+        }
+      } finally {
+        await stopDaemon(stub.child);
+        fs.rmSync(mlxConfig, { force: true });
+      }
+    }
+    try {
+      for (const c of autostartCases) compare("autostart", c, env, { after: stopSpawned });
+    } finally {
+      stopSpawned();
+    }
+    if ([...queue.values()].flat().some(r => r.selected && /^\[(up|bypass)\]/.test(r.label))) daemon = await startDaemon();
+    for (const c of scratchCases) compare("up", c, env);
+    for (const c of freshCases.filter((f) => f.up)) compare("up", c, env);
+    for (const c of scratchCases) compare("bypass", c, { ...env, GMAX_NO_DAEMON: "1" });
   } finally {
+    await stopDaemon(daemon);
     stopSpawned();
   }
-  daemon = await startDaemon();
-  for (const c of scratchCases) compare("up", c, env);
-  for (const c of freshCases.filter((f) => f.up)) compare("up", c, env);
-  for (const c of scratchCases) compare("bypass", c, { ...env, GMAX_NO_DAEMON: "1" });
-} finally {
-  await stopDaemon(daemon);
-}
 
-if (args.live && liveCases.length) {
-  const liveSocket = path.join(REAL_HOME, ".gmax", "daemon.sock");
-  const r = await ping(liveSocket);
-  if (!r?.ok || r.ready === false) {
-    console.error(`live daemon not ready at ${liveSocket}; live cases skipped`);
-    process.exitCode = 1;
-  } else {
-    const liveEnv = { ...baseEnv, HOME: REAL_HOME, GMAX_NODE_ENTRY: NODE_ENTRY, GMAX_PACKAGE_ROOT: GMAX };
-    for (const argv of liveCases) compare("live", { cwd: neutral, argv }, liveEnv, { twice: true });
+  if (args.live && liveCases.some(argv => planned.get(label("live", { cwd: neutral, argv })).some(row => row.selected))) {
+    const liveSocket = path.join(REAL_HOME, ".gmax", "daemon.sock");
+    const r = await ping(liveSocket);
+    if (!r?.ok || r.ready === false) {
+      console.error(`live daemon not ready at ${liveSocket}; live cases skipped`);
+      process.exitCode = 1;
+    } else {
+      const liveEnv = { ...baseEnv, HOME: REAL_HOME, GMAX_NO_AUTOSTART: "1" };
+      for (const argv of liveCases) compare("live", { cwd: neutral, argv }, liveEnv, { twice: true });
+    }
   }
-}
 
+}
 fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
 const unstable = results.filter((r) => r.same === null).length;
 const diff = results.filter((r) => r.same === false).length;
 const handedOff = results.filter((r) => r.rust?.ranNode).length;
 console.log(`\n${results.length - diff - unstable} of ${results.length} cases byte-equal, ${diff} differ, ${unstable} unstable; Rust ran Node in ${handedOff}; results in ${path.join(OUT, "results.json")}`);
-process.exit(diff ? 1 : 0);
+finish();
+process.exit(process.exitCode || (diff ? 1 : 0));

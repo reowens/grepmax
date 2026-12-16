@@ -84,6 +84,9 @@ pub async fn unwatch(ctx: &Ctx, root: String, cmd: &Cmd) -> Reply {
 /// `project-stats`: the registry check, then `projectStats` in a shared
 /// `project-stats` operation.
 pub async fn project_stats(ctx: &Ctx, root: &str) -> Reply {
+    if crate::walk::private::blocked(root) {
+        return Reply::Line(failed(crate::walk::private::READ_REFUSAL));
+    }
     match get_project(&ctx.home, root) {
         Ok(Some(_)) => {}
         Ok(None) => return Reply::Line(failed("project not registered")),

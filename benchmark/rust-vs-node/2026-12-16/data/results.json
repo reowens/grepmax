@@ -1,0 +1,716 @@
+[
+ {
+  "key": "daemon.cold",
+  "label": "Daemon start on an empty home",
+  "unit": "ms",
+  "area": "daemon",
+  "node": {
+   "n": 8,
+   "min": 308.332187,
+   "median": 311.7840709999998,
+   "p95": 517.4763370000001,
+   "max": 517.4763370000001
+  },
+  "rust": {
+   "n": 8,
+   "min": 361.60800600000016,
+   "median": 373.0252110000001,
+   "p95": 396.0833110000003,
+   "max": 396.0833110000003
+  },
+  "ratio": 0.835825734577494
+ },
+ {
+  "key": "restart.ready",
+  "label": "Indexed daemon launch to ready",
+  "unit": "ms",
+  "area": "daemon",
+  "node": {
+   "n": 8,
+   "min": 299.096481999999,
+   "median": 304.6615009999996,
+   "p95": 313.4204920000011,
+   "max": 313.4204920000011
+  },
+  "rust": {
+   "n": 8,
+   "min": 394.5668600000008,
+   "median": 411.63832600000023,
+   "p95": 455.7282300000006,
+   "max": 455.7282300000006
+  },
+  "ratio": 0.7401193760563476
+ },
+ {
+  "key": "restart.first",
+  "label": "First search after ready",
+  "unit": "ms",
+  "area": "daemon",
+  "node": {
+   "n": 8,
+   "min": 401.8414110000001,
+   "median": 410.8891979999994,
+   "p95": 416.36762199999976,
+   "max": 416.36762199999976
+  },
+  "rust": {
+   "n": 8,
+   "min": 47.202573999999004,
+   "median": 48.79943350000053,
+   "p95": 53.020017000000735,
+   "max": 53.020017000000735
+  },
+  "ratio": 8.41995835873781
+ },
+ {
+  "key": "restart.total",
+  "label": "Indexed launch to first successful search",
+  "unit": "ms",
+  "area": "daemon",
+  "node": {
+   "n": 8,
+   "min": 701.9799569999996,
+   "median": 717.3769410000004,
+   "p95": 721.4749849999989,
+   "max": 721.4749849999989
+  },
+  "rust": {
+   "n": 8,
+   "min": 443.65430500000184,
+   "median": 462.15754500000094,
+   "p95": 503.0465439999998,
+   "max": 503.0465439999998
+  },
+  "ratio": 1.5522346194737533
+ },
+ {
+  "key": "restart.stop",
+  "label": "Indexed daemon stop",
+  "unit": "ms",
+  "area": "daemon",
+  "node": {
+   "n": 8,
+   "min": 80.28312399999959,
+   "median": 94.00745050000023,
+   "p95": 120.97564199999943,
+   "max": 120.97564199999943
+  },
+  "rust": {
+   "n": 8,
+   "min": 293.1309659999988,
+   "median": 666.1052870000008,
+   "p95": 855.4787640000004,
+   "max": 855.4787640000004
+  },
+  "ratio": 0.14113001703287806
+ },
+ {
+  "key": "index.chunks",
+  "label": "Chunks indexed (gmax repo, express, lodash)",
+  "unit": "chunks",
+  "area": "info",
+  "node": {
+   "n": 1,
+   "min": 26355,
+   "median": 26355,
+   "p95": 26355,
+   "max": 26355
+  },
+  "rust": {
+   "n": 1,
+   "min": 26355,
+   "median": 26355,
+   "p95": 26355,
+   "max": 26355
+  },
+  "ratio": 1
+ },
+ {
+  "key": "index.wall",
+  "label": "Full index, wall time",
+  "unit": "s",
+  "area": "index",
+  "node": {
+   "n": 1,
+   "min": 408.898565064,
+   "median": 408.898565064,
+   "p95": 408.898565064,
+   "max": 408.898565064
+  },
+  "rust": {
+   "n": 1,
+   "min": 388.126821474,
+   "median": 388.126821474,
+   "p95": 388.126821474,
+   "max": 388.126821474
+  },
+  "ratio": 1.0535179287819239
+ },
+ {
+  "key": "index.cpu",
+  "label": "Full index, CPU time",
+  "unit": "CPU s",
+  "area": "index",
+  "node": {
+   "n": 1,
+   "min": 3408.4,
+   "median": 3408.4,
+   "p95": 3408.4,
+   "max": 3408.4
+  },
+  "rust": {
+   "n": 1,
+   "min": 3148.52,
+   "median": 3148.52,
+   "p95": 3148.52,
+   "max": 3148.52
+  },
+  "ratio": 1.0825403681729828
+ },
+ {
+  "key": "index.rss",
+  "label": "Full index, peak memory (process tree RSS)",
+  "unit": "MiB",
+  "area": "index",
+  "node": {
+   "n": 1,
+   "min": 2158.8515625,
+   "median": 2158.8515625,
+   "p95": 2158.8515625,
+   "max": 2158.8515625
+  },
+  "rust": {
+   "n": 1,
+   "min": 925.80078125,
+   "median": 925.80078125,
+   "p95": 925.80078125,
+   "max": 925.80078125
+  },
+  "ratio": 2.3318748549608657
+ },
+ {
+  "key": "search.p50",
+  "label": "Paired search p50 over 116 eval queries",
+  "unit": "ms",
+  "area": "search",
+  "node": {
+   "n": 1,
+   "min": 32.09534100000019,
+   "median": 32.09534100000019,
+   "p95": 32.09534100000019,
+   "max": 32.09534100000019
+  },
+  "rust": {
+   "n": 1,
+   "min": 24.506743500000084,
+   "median": 24.506743500000084,
+   "p95": 24.506743500000084,
+   "max": 24.506743500000084
+  },
+  "ratio": 1.3096534429390865
+ },
+ {
+  "key": "search.p95",
+  "label": "Paired search p95 over 116 eval queries",
+  "unit": "ms",
+  "area": "search",
+  "node": {
+   "n": 1,
+   "min": 37.3378580000026,
+   "median": 37.3378580000026,
+   "p95": 37.3378580000026,
+   "max": 37.3378580000026
+  },
+  "rust": {
+   "n": 1,
+   "min": 28.57209199999852,
+   "median": 28.57209199999852,
+   "p95": 28.57209199999852,
+   "max": 28.57209199999852
+  },
+  "ratio": 1.3067946862275444
+ },
+ {
+  "key": "search.cold.p50",
+  "label": "Paired search p50, first pass",
+  "unit": "ms",
+  "area": "search",
+  "node": {
+   "n": 1,
+   "min": 32.4031715000001,
+   "median": 32.4031715000001,
+   "p95": 32.4031715000001,
+   "max": 32.4031715000001
+  },
+  "rust": {
+   "n": 1,
+   "min": 23.811664999999266,
+   "median": 23.811664999999266,
+   "p95": 23.811664999999266,
+   "max": 23.811664999999266
+  },
+  "ratio": 1.3608108252825284
+ },
+ {
+  "key": "edit.all",
+  "label": "100-file edit until every file is searchable",
+  "unit": "s",
+  "area": "daemon",
+  "node": {
+   "n": 1,
+   "min": 11.63848295700003,
+   "median": 11.63848295700003,
+   "p95": 11.63848295700003,
+   "max": 11.63848295700003
+  },
+  "rust": {
+   "n": 1,
+   "min": 19.29999974599993,
+   "median": 19.29999974599993,
+   "p95": 19.29999974599993,
+   "max": 19.29999974599993
+  },
+  "ratio": 0.603030212962163
+ },
+ {
+  "key": "restart.cycle",
+  "label": "Stop running daemon, relaunch and get first result",
+  "unit": "ms",
+  "area": "daemon",
+  "node": {
+   "n": 1,
+   "min": 977.3114839998307,
+   "median": 977.3114839998307,
+   "p95": 977.3114839998307,
+   "max": 977.3114839998307
+  },
+  "rust": {
+   "n": 1,
+   "min": 1320.2572950000176,
+   "median": 1320.2572950000176,
+   "p95": 1320.2572950000176,
+   "max": 1320.2572950000176
+  },
+  "ratio": 0.7402431993377606
+ },
+ {
+  "key": "cli.version",
+  "label": "CLI start (gmax --version)",
+  "unit": "ms",
+  "area": "client",
+  "node": {
+   "n": 1,
+   "min": 256.2086930000223,
+   "median": 256.2086930000223,
+   "p95": 256.2086930000223,
+   "max": 256.2086930000223
+  },
+  "rust": {
+   "n": 1,
+   "min": 6.096858999924734,
+   "median": 6.096858999924734,
+   "p95": 6.096858999924734,
+   "max": 6.096858999924734
+  },
+  "ratio": 42.02306351568656
+ },
+ {
+  "key": "cli.search",
+  "label": "gmax search --agent, daemon ready",
+  "unit": "ms",
+  "area": "client",
+  "node": {
+   "n": 1,
+   "min": 287.59843000001274,
+   "median": 287.59843000001274,
+   "p95": 287.59843000001274,
+   "max": 287.59843000001274
+  },
+  "rust": {
+   "n": 1,
+   "min": 35.09677099995315,
+   "median": 35.09677099995315,
+   "p95": 35.09677099995315,
+   "max": 35.09677099995315
+  },
+  "ratio": 8.194441306306972
+ },
+ {
+  "key": "mcp.init",
+  "label": "MCP server start to initialize answer",
+  "unit": "ms",
+  "area": "client",
+  "node": {
+   "n": 1,
+   "min": 110.46914399997331,
+   "median": 110.46914399997331,
+   "p95": 110.46914399997331,
+   "max": 110.46914399997331
+  },
+  "rust": {
+   "n": 1,
+   "min": 7.406490000081249,
+   "median": 7.406490000081249,
+   "p95": 7.406490000081249,
+   "max": 7.406490000081249
+  },
+  "ratio": 14.915181685084496
+ },
+ {
+  "key": "mcp.semantic_search",
+  "label": "MCP semantic_search call",
+  "unit": "ms",
+  "area": "client",
+  "node": {
+   "n": 1,
+   "min": 36.984781999955885,
+   "median": 36.984781999955885,
+   "p95": 36.984781999955885,
+   "max": 36.984781999955885
+  },
+  "rust": {
+   "n": 1,
+   "min": 29.583086000056937,
+   "median": 29.583086000056937,
+   "p95": 29.583086000056937,
+   "max": 29.583086000056937
+  },
+  "ratio": 1.2502002664591754
+ },
+ {
+  "key": "mcp.trace_calls",
+  "label": "MCP trace_calls call",
+  "unit": "ms",
+  "area": "client",
+  "node": {
+   "n": 1,
+   "min": 81.51790700003039,
+   "median": 81.51790700003039,
+   "p95": 81.51790700003039,
+   "max": 81.51790700003039
+  },
+  "rust": {
+   "n": 1,
+   "min": 68.17694800009485,
+   "median": 68.17694800009485,
+   "p95": 68.17694800009485,
+   "max": 68.17694800009485
+  },
+  "ratio": 1.1956813760556864
+ },
+ {
+  "key": "mcp.code_skeleton",
+  "label": "MCP code_skeleton call",
+  "unit": "ms",
+  "area": "client",
+  "node": {
+   "n": 1,
+   "min": 11.83184900006745,
+   "median": 11.83184900006745,
+   "p95": 11.83184900006745,
+   "max": 11.83184900006745
+  },
+  "rust": {
+   "n": 1,
+   "min": 3.536610999959521,
+   "median": 3.536610999959521,
+   "p95": 3.536610999959521,
+   "max": 3.536610999959521
+  },
+  "ratio": 3.345533054159158
+ },
+ {
+  "key": "mcp.rss.init",
+  "label": "MCP server memory after initialize",
+  "unit": "MiB",
+  "area": "mcpmem",
+  "node": {
+   "n": 1,
+   "min": 86.484375,
+   "median": 86.484375,
+   "p95": 86.484375,
+   "max": 86.484375
+  },
+  "rust": {
+   "n": 1,
+   "min": 28.55859375,
+   "median": 28.55859375,
+   "p95": 28.55859375,
+   "max": 28.55859375
+  },
+  "ratio": 3.0283135002051704
+ },
+ {
+  "key": "mcp.rss.end",
+  "label": "MCP server peak memory after 3 tool calls",
+  "unit": "MiB",
+  "area": "mcpmem",
+  "node": {
+   "n": 1,
+   "min": 95.2421875,
+   "median": 95.2421875,
+   "p95": 95.2421875,
+   "max": 95.2421875
+  },
+  "rust": {
+   "n": 1,
+   "min": 32.515625,
+   "median": 32.515625,
+   "p95": 32.515625,
+   "max": 32.515625
+  },
+  "ratio": 2.9291206150888995
+ },
+ {
+  "key": "hook.start",
+  "label": "Hook start",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 28.1,
+   "median": 28.1,
+   "p95": 28.1,
+   "max": 28.1
+  },
+  "rust": {
+   "n": 1,
+   "min": 7.2,
+   "median": 7.2,
+   "p95": 7.2,
+   "max": 7.2
+  },
+  "ratio": 3.9027777777777777
+ },
+ {
+  "key": "hook.stop",
+  "label": "Hook stop",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 26.3,
+   "median": 26.3,
+   "p95": 26.3,
+   "max": 26.3
+  },
+  "rust": {
+   "n": 1,
+   "min": 6.5,
+   "median": 6.5,
+   "p95": 6.5,
+   "max": 6.5
+  },
+  "ratio": 4.046153846153846
+ },
+ {
+  "key": "hook.cwd-changed",
+  "label": "Hook cwd-changed",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 28.5,
+   "median": 28.5,
+   "p95": 28.5,
+   "max": 28.5
+  },
+  "rust": {
+   "n": 1,
+   "min": 7.2,
+   "median": 7.2,
+   "p95": 7.2,
+   "max": 7.2
+  },
+  "ratio": 3.958333333333333
+ },
+ {
+  "key": "hook.subagent-start",
+  "label": "Hook subagent-start",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 20.2,
+   "median": 20.2,
+   "p95": 20.2,
+   "max": 20.2
+  },
+  "rust": {
+   "n": 1,
+   "min": 6.2,
+   "median": 6.2,
+   "p95": 6.2,
+   "max": 6.2
+  },
+  "ratio": 3.258064516129032
+ },
+ {
+  "key": "hook.pre-grep",
+  "label": "Hook pre-grep",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 19.6,
+   "median": 19.6,
+   "p95": 19.6,
+   "max": 19.6
+  },
+  "rust": {
+   "n": 1,
+   "min": 6.4,
+   "median": 6.4,
+   "p95": 6.4,
+   "max": 6.4
+  },
+  "ratio": 3.0625
+ },
+ {
+  "key": "hook.pre-grep (bash)",
+  "label": "Hook pre-grep (bash)",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 20.8,
+   "median": 20.8,
+   "p95": 20.8,
+   "max": 20.8
+  },
+  "rust": {
+   "n": 1,
+   "min": 6,
+   "median": 6,
+   "p95": 6,
+   "max": 6
+  },
+  "ratio": 3.466666666666667
+ },
+ {
+  "key": "hook.activity",
+  "label": "Hook activity",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 26.4,
+   "median": 26.4,
+   "p95": 26.4,
+   "max": 26.4
+  },
+  "rust": {
+   "n": 1,
+   "min": 6.5,
+   "median": 6.5,
+   "p95": 6.5,
+   "max": 6.5
+  },
+  "ratio": 4.061538461538461
+ },
+ {
+  "key": "hook.activity (throttled)",
+  "label": "Hook activity (throttled)",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 25.6,
+   "median": 25.6,
+   "p95": 25.6,
+   "max": 25.6
+  },
+  "rust": {
+   "n": 1,
+   "min": 5.8,
+   "median": 5.8,
+   "p95": 5.8,
+   "max": 5.8
+  },
+  "ratio": 4.413793103448276
+ },
+ {
+  "key": "hook.repo-status",
+  "label": "Hook repo-status",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 20,
+   "median": 20,
+   "p95": 20,
+   "max": 20
+  },
+  "rust": {
+   "n": 1,
+   "min": 5.6,
+   "median": 5.6,
+   "p95": 5.6,
+   "max": 5.6
+  },
+  "ratio": 3.5714285714285716
+ },
+ {
+  "key": "hook.watch-lease",
+  "label": "Hook watch-lease",
+  "unit": "ms",
+  "area": "hook",
+  "node": {
+   "n": 1,
+   "min": 18.4,
+   "median": 18.4,
+   "p95": 18.4,
+   "max": 18.4
+  },
+  "rust": {
+   "n": 1,
+   "min": 5.6,
+   "median": 5.6,
+   "p95": 5.6,
+   "max": 5.6
+  },
+  "ratio": 3.2857142857142856
+ },
+ {
+  "key": "idle.cpu",
+  "label": "Idle CPU, average over the window",
+  "unit": "% of 1 core",
+  "area": "idle",
+  "node": {
+   "n": 1,
+   "min": 0.049586776859504175,
+   "median": 0.049586776859504175,
+   "p95": 0.049586776859504175,
+   "max": 0.049586776859504175
+  },
+  "rust": {
+   "n": 1,
+   "min": 0.0909090909090908,
+   "median": 0.0909090909090908,
+   "p95": 0.0909090909090908,
+   "max": 0.0909090909090908
+  },
+  "ratio": 0.5454545454545465
+ },
+ {
+  "key": "idle.rss",
+  "label": "Idle memory (process tree RSS), median",
+  "unit": "MiB",
+  "area": "idle",
+  "node": {
+   "n": 1,
+   "min": 279.87890625,
+   "median": 279.87890625,
+   "p95": 279.87890625,
+   "max": 279.87890625
+  },
+  "rust": {
+   "n": 1,
+   "min": 334.578125,
+   "median": 334.578125,
+   "p95": 334.578125,
+   "max": 334.578125
+  },
+  "ratio": 0.8365128660159716
+ }
+]

@@ -22,7 +22,7 @@ import { isDaemonBypassed } from "./store-access";
 export function autostartDisabledReason({
   quarantineOnly = false,
 }: { quarantineOnly?: boolean } = {}): "env" | "file" | "safety" | "profile" | null {
-  // A secondary store turns autostart off itself (src/bin.ts) so no daemon
+  // Routing to a secondary store turns autostart off so no daemon
   // holds its drive; that keeps daemons away but is not a quarantine of its
   // writes or of in-process work.
   const secondaryOwnsEnv =
@@ -84,7 +84,7 @@ export function autostartDisabledNotice(): string | null {
     return `Gmax is paused by a persistent host safety stop: ${safety}. Mutations remain blocked until containment is reviewed.`;
   if (autostartDisabledReason() === "profile")
     return "Gemma profile: running in-process, without a daemon or watcher. Run gmax index after source changes.";
-  // A secondary store (src/bin.ts) runs in-process by design, not because the
+  // A secondary store runs in-process by design, not because the
   // kill switch is on, so say that instead of naming an undo step. Callers use
   // a non-null notice as the gate, so this must stay non-null.
   if (process.env.GMAX_SECONDARY_STORE === "1") {

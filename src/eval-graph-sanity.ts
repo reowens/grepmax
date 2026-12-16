@@ -214,8 +214,6 @@ async function platformProbe() {
 // Caller-count guard (default mode)
 // ---------------------------------------------------------------------------
 
-const GMAX_ROOT = path.resolve(__dirname, "..");
-
 /**
  * Distinctive gmax symbols with a spread of real usage. All sit comfortably
  * below getCallers' internal `.limit(100)`, so the cap can never silently mask
@@ -251,11 +249,14 @@ const CALLER_LIMIT = 100;
  * `.ts` (repo-wide, so experiments/ and scripts/ count too — they're indexed).
  * `git grep` skips gitignored paths (dist/), matching the indexed corpus.
  */
-function grepTruth(symbol: string): { lines: number; files: number } {
+function grepTruth(
+  root: string,
+  symbol: string,
+): { lines: number; files: number } {
   let out: string;
   try {
     out = execFileSync("git", ["grep", "-Fwc", symbol, "--", "*.ts"], {
-      cwd: GMAX_ROOT,
+      cwd: root,
       encoding: "utf-8",
     });
   } catch {
@@ -277,13 +278,14 @@ function grepTruth(symbol: string): { lines: number; files: number } {
 }
 
 async function callerCountGuard(): Promise<boolean> {
+  const root: string = require("../scripts/reference.cjs").corpus();
   const db = new VectorDB(PATHS.lancedbDir);
   await db.ensureTable();
-  const builder = new GraphBuilder(db, GMAX_ROOT);
+  const builder = new GraphBuilder(db, root);
   const fileCache = new Map<string, string[]>();
 
   console.log(`Caller-count guard — getCallers vs grep-truth call sites`);
-  console.log(`root: ${GMAX_ROOT}`);
+  console.log(`root: ${root}`);
   console.log(
     `ceiling = ${CEILING_MULTIPLE}x grep lines · getCallers cap = ${CALLER_LIMIT}`,
   );
@@ -291,7 +293,7 @@ async function callerCountGuard(): Promise<boolean> {
 
   let allOK = true;
   for (const sym of GUARD_SYMBOLS) {
-    const { lines: grepLines, files: grepFiles } = grepTruth(sym);
+    const { lines: grepLines, files: grepFiles } = grepTruth(root, sym);
     const callers = await builder.getCallers(sym);
     const raw = callers.length;
     const deduped = resolveCallSites(

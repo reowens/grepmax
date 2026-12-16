@@ -31,6 +31,8 @@ struct State {
     gone: bool,
     /// The running queue's batch control, once the watcher has one.
     control: Option<Arc<BatchControl>>,
+    /// Wakes the watcher if it is waiting for a native delivery.
+    wake_on_stop: Option<Box<dyn FnOnce() + Send>>,
     /// The daemon is stopping the watcher.
     closed: bool,
 }
@@ -64,13 +66,20 @@ impl WriteHold {
         }
     }
 
-    /// `processor.close()`, before the watcher is told to stop: a running
-    /// batch is cancelled now and no batch starts after it.
-    pub fn close(&self) {
+    /// Cancel the running batch, prevent another, and wake the watcher to
+    /// observe its stop flag.
+    pub fn close(&self, stop: &AtomicBool) {
         let mut s = self.lock();
         s.closed = true;
         if let Some(control) = &s.control {
             control.close();
+        }
+        stop.store(true, Ordering::SeqCst);
+        let wake = s.wake_on_stop.take();
+        drop(s);
+        self.changed.notify_all();
+        if let Some(wake) = wake {
+            wake();
         }
     }
 
@@ -100,13 +109,15 @@ impl WriteHold {
     }
 
     /// The watcher thread's queue control; a hold already asked for pauses it.
-    pub fn attach(&self, control: Arc<BatchControl>) {
+    pub fn attach(&self, control: Arc<BatchControl>, wake_on_stop: impl FnOnce() + Send + 'static) {
         let mut s = self.lock();
         if let Some(grace) = s.requested {
             control.pause(grace);
         }
         if s.closed {
             control.close();
+        } else {
+            s.wake_on_stop = Some(Box::new(wake_on_stop));
         }
         s.control = Some(control);
     }
@@ -122,6 +133,7 @@ impl WriteHold {
         let mut s = self.lock();
         s.gone = true;
         s.control = None;
+        s.wake_on_stop = None;
         drop(s);
         self.changed.notify_all();
     }
@@ -136,7 +148,7 @@ mod tests {
     fn a_request_pauses_the_control_and_cancels_its_batch() {
         let hold = WriteHold::new(None);
         let control = BatchControl::new(system_clock());
-        hold.attach(control.clone());
+        hold.attach(control.clone(), || {});
         control.begin_batch(60_000);
         hold.request(0);
         assert_eq!(control.aborted(), Some(AbortReason::Cancelled));
@@ -147,17 +159,24 @@ mod tests {
     }
 
     #[test]
-    fn a_close_cancels_the_batch_before_or_after_attach() {
+    fn shutdown_closes_the_batch_and_wakes_a_waiting_watcher() {
         let hold = WriteHold::new(None);
         let control = BatchControl::new(system_clock());
-        hold.attach(control.clone());
+        let (wake, waiting) = std::sync::mpsc::channel();
+        let stop = AtomicBool::new(false);
+        hold.attach(control.clone(), move || wake.send(()).unwrap());
         control.begin_batch(60_000);
-        hold.close();
+        hold.close(&stop);
+        assert_eq!(waiting.try_recv(), Ok(()));
+        assert!(stop.load(Ordering::SeqCst));
         assert_eq!(control.aborted(), Some(AbortReason::Cancelled));
+
         let early = WriteHold::new(None);
-        early.close();
+        let stop = AtomicBool::new(false);
+        early.close(&stop);
         let control = BatchControl::new(system_clock());
-        early.attach(control.clone());
+        early.attach(control.clone(), || panic!("a closed watcher does not wait for events"));
+        assert!(stop.load(Ordering::SeqCst));
         assert!(control.is_closed());
     }
 
@@ -165,7 +184,7 @@ mod tests {
     fn a_hold_asked_for_before_the_queue_exists_pauses_it_on_attach() {
         let hold = WriteHold::new(Some(0));
         let control = BatchControl::new(system_clock());
-        hold.attach(control.clone());
+        hold.attach(control.clone(), || {});
         assert!(control.pause_reason().is_some());
     }
 

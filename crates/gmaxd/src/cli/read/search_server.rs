@@ -228,8 +228,9 @@ impl ServerSearch<'_> {
         if results.iter().any(Value::is_null) {
             return None;
         }
-        let data: Vec<Value> =
+        let mut data: Vec<Value> =
             results.iter().filter(|r| r.get("score").and_then(Value::as_f64).is_none_or(|s| s >= self.min_score)).cloned().collect();
+        super::common::retain_visible_chunks(&mut data);
         Some(self.draw(&data))
     }
 

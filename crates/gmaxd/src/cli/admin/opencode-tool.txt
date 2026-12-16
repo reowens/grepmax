@@ -1,0 +1,13 @@
+// OpenCode V1 custom tool.
+import { tool } from "@opencode-ai/plugin";
+
+export default tool({
+  description: skill(),
+  args: {
+    argv: tool.schema.array(tool.schema.string())
+      .describe("Arguments for gmax, e.g. ['search', 'user auth', '--agent']"),
+  },
+  execute({ argv }, context) {
+    return search(argv, context.directory, context.abort);
+  },
+});

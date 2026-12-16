@@ -242,6 +242,10 @@ fn serve(inv: &Invocation) -> i32 {
     let port = parse_int(&port_text);
     let here = cwd();
     let root = crate::cli::project::find_project_root(&here);
+    if crate::walk::private::blocked(&here) || crate::walk::private::blocked(&root) {
+        out::error(crate::walk::private::READ_REFUSAL);
+        return 1;
+    }
     if !(1.0..=65535.0).contains(&port) {
         out::error(&format!("Invalid port: {port_text}"));
         return 1;
@@ -1092,6 +1096,9 @@ fn response_ok(resp: &Value) -> Result<bool, (u16, Value)> {
 
 /// The routes after `/health`. `Err(())` when the request was aborted.
 fn route(srv: &Arc<Srv>, wire: &mut Wire, req: &Request, body: &mut BodyReader, abort: &Arc<AtomicBool>) -> Result<(u16, Value), ()> {
+    if crate::walk::private::blocked(&srv.root) {
+        return Ok(http_error(404, crate::walk::private::READ_REFUSAL));
+    }
     let fd = crate::sys::net::sock(&wire.stream);
     // Whether the client has closed its side (`res` `close` before finish).
     let aborted = || abort.load(Ordering::SeqCst) || peer_closed(fd);
@@ -1131,10 +1138,9 @@ fn route(srv: &Arc<Srv>, wire: &mut Wire, req: &Request, body: &mut BodyReader, 
                 Ok(false) => daemon_failure(&resp, "search_failed"),
                 Ok(true) => {
                     let mut out = Map::new();
-                    out.insert("results".into(), match resp.get("data") {
-                        None | Some(Value::Null) => json!([]),
-                        Some(d) => d.clone(),
-                    });
+                    let mut data = resp.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+                    crate::cli::read::common::retain_visible_chunks(&mut data);
+                    out.insert("results".into(), Value::Array(data));
                     let warnings = format_search_warnings(resp.get("warnings"));
                     if !warnings.is_empty() {
                         out.insert("warnings".into(), json!(warnings));

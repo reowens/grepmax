@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 describe("recovery CLI dispatch", () => {
   let root: string, table: string;
-  const bin = path.resolve(__dirname, "../src/bin.ts");
+  const bin = process.env.GMAX_BIN || path.resolve(__dirname, "../dist/gmax");
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-recover-cli-"));
     table = path.join(root, ".gmax/lancedb/chunks.lance");
@@ -21,8 +21,8 @@ describe("recovery CLI dispatch", () => {
       GMAX_HOME: "",
     };
     delete env.GMAX_STORE;
-    return spawnSync(process.execPath, ["--import", "tsx", bin, ...args], {
-      cwd: path.dirname(bin),
+    return spawnSync(bin, args, {
+      cwd: root,
       env,
       encoding: "utf8",
       timeout: 10000,

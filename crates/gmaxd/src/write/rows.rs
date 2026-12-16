@@ -231,12 +231,17 @@ pub struct WriteOutcome {
 /// the store cannot patch, the moved records are inserted as new rows and
 /// their stored rows deleted with the rest.
 pub async fn write_rows(db: &WriteTable, rows: RowWrite, deletes: &[String]) -> Result<WriteOutcome> {
+    // Queued records may predate a marker or an ancestor rename.
+    crate::walk::private::check_sources(rows.records.iter().chain(rows.patches.iter().map(|(_, r)| r))
+        .map(|r| r.path.as_str()))?;
+    let has_patches = !rows.patches.is_empty();
     let patched = if rows.patches.is_empty() {
         false
     } else {
         let positions: Vec<(String, RowPosition)> =
             rows.patches.iter().map(|(id, r)| (id.clone(), RowPosition::of(&r.row))).collect();
-        db.patch_row_positions(&positions).await?
+        let paths: Vec<_> = rows.patches.iter().map(|(_, r)| r.path.as_str()).collect();
+        db.patch_row_positions(&positions, &paths).await?
     };
     let mut keep_ids: Vec<String> = Vec::new();
     let mut records = rows.records;
@@ -251,6 +256,9 @@ pub async fn write_rows(db: &WriteTable, rows: RowWrite, deletes: &[String]) -> 
     keep_ids.extend(records.iter().map(|r| r.id.clone()));
     keep_ids.extend(rows.kept_ids);
     keep_ids.extend(patched_ids);
+    if has_patches {
+        crate::walk::private::check_sources(records.iter().map(|r| r.path.as_str()))?;
+    }
     db.insert_batch(&records).await?;
     if !deletes.is_empty() {
         if keep_ids.is_empty() {
@@ -309,6 +317,33 @@ mod tests {
             },
             embedding: Embedding::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn private_source_refuses_queued_changes_before_mutation() {
+        let base = std::env::temp_dir().join(format!("gmax-write-{}", uuid::Uuid::new_v4()));
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let db = WriteTable::connect(base.join("db").to_str().unwrap()).await.unwrap();
+        let mut row = record("ordinary", "ordinary", 1, 0);
+        row.path = src.join("file.ts").to_str().unwrap().to_owned();
+        row.embedding.vector = vec![0.5; crate::embed::VECTOR_DIM];
+        let write = |r| RowWrite { records: vec![r], ..Default::default() };
+        write_rows(&db, write(row.clone()), &[]).await.unwrap();
+        let version = db.open_existing().await.unwrap().unwrap().version().await.unwrap();
+        std::fs::write(src.join(".gmax-private"), "").unwrap();
+        let patches = vec![(row.id.clone(), row.clone())];
+        for request in [write(row.clone()), RowWrite { patches, ..Default::default() }] {
+            let result = write_rows(&db, request, std::slice::from_ref(&row.path)).await;
+            assert_eq!(result.unwrap_err().to_string(), crate::walk::private::REFUSAL);
+        }
+        assert!(db.insert_batch(&[row]).await.is_err());
+        let table = db.open_existing().await.unwrap().unwrap();
+        assert_eq!(table.version().await.unwrap(), version);
+        assert_eq!(table.count_rows(None).await.unwrap(), 1);
+        drop(table);
+        drop(db);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     fn stored(id: &str, r: &Record) -> StoredRow {

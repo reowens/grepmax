@@ -14,7 +14,7 @@ process.env.GMAX_WORKER_COUNT ??= "1";
 //     conservative FLOOR, not a best case.
 //
 //   gmax pointer: searcher.search(query, 20, {rerank}) rendered through
-//     formatMcpPointerSearchResults(..., { query }) — the REAL bytes the
+//     formatAgentSearchResults(..., { query }) — the REAL bytes the
 //     `semantic_search detail:pointer` view returns, not an idealized chunk.
 //
 //   gmax pointer+symbol: pointer bytes PLUS the top hit's symbol body, obtained
@@ -38,17 +38,32 @@ process.env.GMAX_WORKER_COUNT ??= "1";
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  formatMcpPointerSearchResults,
-  searchResultEndLine,
-  searchResultPath,
-  searchResultStartLine,
-} from "./commands/mcp";
+// The evaluator supplies no MCP min-score, per-file or name filters.
+import { formatAgentSearchResults } from "./lib/output/agent-search-formatter";
 import { cases } from "./eval";
 import { Searcher } from "./lib/search/searcher";
 import { VectorDB } from "./lib/store/vector-db";
 import { gracefulExit } from "./lib/utils/exit";
 import { ensureProjectPaths, findProjectRoot } from "./lib/utils/project-root";
+
+function searchResultPath(r: any): string {
+  return String(r?.path ?? r?.metadata?.path ?? "");
+}
+
+function searchResultStartLine(r: any): number {
+  return Number(
+    r?.startLine ?? r?.start_line ?? r?.generated_metadata?.start_line ?? 0,
+  );
+}
+
+function searchResultEndLine(r: any, fallbackStart = 0): number {
+  return Number(
+    r?.endLine ??
+      r?.end_line ??
+      r?.generated_metadata?.end_line ??
+      fallbackStart,
+  );
+}
 
 const topK = 20;
 
@@ -98,7 +113,7 @@ function aggregate(ratios: number[]) {
 }
 
 async function run() {
-  const root = process.cwd();
+  const root: string = require("../scripts/reference.cjs").corpus();
   const projectRoot = findProjectRoot(root) ?? root;
   const paths = ensureProjectPaths(projectRoot);
   const vectorDb = new VectorDB(paths.lancedbDir);
@@ -141,7 +156,7 @@ async function run() {
 
     // gmax pointer: the real rendered bytes of the detail:pointer view.
     const res = await searcher.search(c.query, topK, { rerank });
-    const pointerText = formatMcpPointerSearchResults(res.data, projectRoot, {
+    const pointerText = formatAgentSearchResults(res.data, projectRoot, {
       query: c.query,
     });
     const pointerTokens = estTokens(pointerText);

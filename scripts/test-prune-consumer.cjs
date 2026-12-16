@@ -1,16 +1,17 @@
-// Run only from audit-consumer's isolated installed project. No source imports.
+// The pinned readers supply historical fixtures. The installed package supplies native executables.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const baseline = require("./reference.cjs").reference().root;
 const packageRoot = path.dirname(require.resolve("grepmax/package.json", {paths: [process.cwd()]}));
 assert(packageRoot.startsWith(path.join(process.cwd(), "node_modules") + path.sep));
-const {prepareCleanupRuntime, pruneVersions, runCleanupProcess} = require(path.join(packageRoot, "dist/lib/store/lance-cleanup.js"));
+const {prepareCleanupRuntime, pruneVersions, runCleanupProcess} = require(path.join(baseline, "dist/lib/store/lance-cleanup.js"));
 const {spawnSync} = require("node:child_process");
-const {StoreLease} = require(path.join(packageRoot, "dist/lib/store/store-lease.js"));
-const {readPruneState} = require(path.join(packageRoot, "dist/lib/store/prune-state.js"));
+const {StoreLease} = require(path.join(baseline, "dist/lib/store/store-lease.js"));
+const {readPruneState} = require(path.join(baseline, "dist/lib/store/prune-state.js"));
 const fixtureAdmission = () => ({start() {}, approve() {}, check() {}, close() {}});
-const lance = require(path.join(packageRoot, "dist/lib/store/lance-sdk.js"));
+const lance = require(path.join(baseline, "dist/lib/store/lance-sdk.js"));
 const sourceRoot = path.resolve(__dirname, "..");
 
 const prepare = `
@@ -47,12 +48,12 @@ print(json.dumps({"version": ds.version, "tagged": tagged, "rows": ds.count_rows
   let connection;
   try {
     const runtime = await prepareCleanupRuntime();
-    assert.equal(runtime.script, path.join(packageRoot, "lance-maintenance/prune.py"));
+    assert.equal(runtime.script, path.join(baseline, "lance-maintenance/prune.py"));
     for (const file of ["prune.py", "pyproject.toml", "uv.lock"]) {
       const digest = root => crypto.createHash("sha256").update(fs.readFileSync(path.join(root, "lance-maintenance", file))).digest("hex");
-      assert.equal(digest(packageRoot), digest(sourceRoot), `Packed ${file} changed`);
+      assert.equal(digest(baseline), digest(sourceRoot), `Reference ${file} changed`);
     }
-    const cacheCheck = await runCleanupProcess(process.execPath, ["-e", `require(${JSON.stringify(path.join(packageRoot,"dist/lib/store/lance-cleanup.js"))}).prepareCleanupRuntime().catch(e=>{console.error(e);process.exitCode=1})`]);
+    const cacheCheck = await runCleanupProcess(process.execPath, ["-e", `require(${JSON.stringify(path.join(baseline,"dist/lib/store/lance-cleanup.js"))}).prepareCleanupRuntime().catch(e=>{console.error(e);process.exitCode=1})`]);
     assert.equal(cacheCheck, "");
     const table = path.join(store, "chunks.lance");
     // Lance 12 halves transaction I/O concurrency; one slot stalls overwrites.
@@ -61,18 +62,18 @@ print(json.dumps({"version": ds.version, "tagged": tagged, "rows": ds.count_rows
       env: {LANCE_IO_THREADS: "2"},
     }));
     const cliStatus = () => {
-      const run = spawnSync(path.join(packageRoot,"dist/launcher.js"),["recover","--table",table,"--json"],{encoding:"utf8",timeout:10000});
+      const run = spawnSync(path.join(packageRoot,"dist/gmax"),["recover","--table",table,"--json"],{encoding:"utf8",timeout:10000});
       assert.equal(run.status,0,run.stderr);
       return JSON.parse(run.stdout);
     };
     assert.equal(cliStatus().state,null);
     const packageVersion = JSON.parse(fs.readFileSync(path.join(packageRoot,"package.json"))).version;
-    const versionRun = spawnSync(path.join(packageRoot,"dist/launcher.js"),["--version"],{encoding:"utf8",timeout:10000});
+    const versionRun = spawnSync(path.join(packageRoot,"dist/gmax"),["--version"],{encoding:"utf8",timeout:10000});
     assert.equal(versionRun.status,0,versionRun.stderr);
     assert.equal(versionRun.stdout.trim(),packageVersion);
     for (const prefix of [[],["--store",store],[`--store=${store}`],["--store","recover"]]) {
     for (const versionArgs of [["--version",String(prepared.version)],[`--version=${prepared.version}`]]) {
-      const run = spawnSync(path.join(packageRoot,"dist/launcher.js"),[...prefix,"recover","--table",table,"--prune",...versionArgs,"--cutoff",new Date(prepared.cutoffMs).toISOString(),"--json"],{encoding:"utf8",timeout:10000});
+      const run = spawnSync(path.join(packageRoot,"dist/gmax"),[...prefix,"recover","--table",table,"--prune",...versionArgs,"--cutoff",new Date(prepared.cutoffMs).toISOString(),"--json"],{encoding:"utf8",timeout:10000});
       assert.equal(run.status,1,`Recovery must reach admission, not print the package version: ${run.stdout}`);
       const refusal = JSON.parse(run.stderr);
       assert.equal(refusal.outcome,"refused");

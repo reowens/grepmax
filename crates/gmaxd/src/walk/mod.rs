@@ -9,6 +9,7 @@ pub mod gitignore;
 pub mod node_path;
 pub mod patterns;
 pub mod policy;
+pub mod private;
 pub mod walker;
 pub mod watch;
 

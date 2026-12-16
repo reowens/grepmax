@@ -59,13 +59,25 @@ pub fn cache_mb() -> usize {
 impl Store {
     /// Opens `<dir>/chunks.lance` and pins its current version.
     pub async fn open(dir: &str) -> Result<Self> {
+        crate::storage::lance(dir)?;
+        Self::read_on(dir, Self::new_session()).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn open_encrypted(permit: &crate::storage::DatabasePermit<'_>) -> Result<Self> {
+        let dir = permit.lance()?;
+        let reader = Self::read_on(&dir, Self::new_session()).await?;
+        permit.check()?;
+        Ok(reader)
+    }
+
+    fn new_session() -> Arc<lance::session::Session> {
         let mb = |n: usize| n * 1024 * 1024;
-        let session = Arc::new(lance::session::Session::new(
+        Arc::new(lance::session::Session::new(
             mb(env_mb("GMAX_LANCE_INDEX_CACHE_MB", INDEX_CACHE_MB)),
             mb(env_mb("GMAX_LANCE_METADATA_CACHE_MB", METADATA_CACHE_MB)),
             Default::default(),
-        ));
-        Self::open_on(dir, session).await
+        ))
     }
 
     /// `cacheSizeBytes()`: what the Lance session's caches hold.
@@ -75,10 +87,11 @@ impl Store {
 
     /// Opens the store again at its newest version, on this store's session.
     pub async fn reopen(&self, dir: &str) -> Result<Self> {
-        Self::open_on(dir, self.session.clone()).await
+        crate::storage::lance(dir)?;
+        Self::read_on(dir, self.session.clone()).await
     }
 
-    async fn open_on(dir: &str, session: Arc<lance::session::Session>) -> Result<Self> {
+    async fn read_on(dir: &str, session: Arc<lance::session::Session>) -> Result<Self> {
         let db = lancedb::connect(dir).session(session.clone()).execute().await.context("connect")?;
         let table = db.open_table(TABLE_NAME).execute().await.context("open table")?;
         let version = table.version().await?;

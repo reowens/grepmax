@@ -14,11 +14,11 @@
 set -u
 E=$1
 G=$(cd "$(dirname "$0")/../../../.." && pwd)
+. "$G/crates/gmaxd/check/reference-inputs.sh" || exit 2
 C=$G/crates/gmaxd/check
 CAP="systemd-run --user --scope --quiet -p CPUQuota=400% -p MemoryMax=8G nice -n 10"
 ENVS="HOME=$SCRATCH/home GMAX_HOME=$SCRATCH/gmax-home GMAX_NO_DAEMON=1 GMAX_SECONDARY_STORE=1 GMAX_WORKER_THREADS=1"
 TSX=$G/node_modules/.bin/tsx
-ORT=$G/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1
 D=$SCRATCH/md; rm -rf "$D" "$E"; mkdir -p "$D/run" "$E" "$SCRATCH/tmp" "$SCRATCH/gmax-home"
 R=$D/run
 cd "$G"

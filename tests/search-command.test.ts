@@ -708,6 +708,26 @@ describe("first-run auto-index scoping", () => {
     mockVectorDb.hasAnyRows.mockResolvedValue(false);
   });
 
+  it.each([false, true])("refuses registration-only projects before auto-sync (sync=%s)", async (sync) => {
+    const { getProject } = await import("../src/lib/utils/project-registry");
+    vi.mocked(getProject).mockReturnValueOnce({
+      ...getProject("/tmp/project")!,
+      status: "registered",
+      chunkCount: 0,
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await (search as Command).parseAsync(sync ? ["query", "--sync"] : ["query"], { from: "user" });
+      expect(process.exitCode).toBe(1);
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/registered without indexing/i));
+      expect(initialSync).not.toHaveBeenCalled();
+      expect(mockSearcher.search).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      process.exitCode = undefined;
+    }
+  });
+
   it("triggers initial sync when the searched project has no rows even if siblings do", async () => {
     // The store is centralized: a sibling project's rows (hasAnyRows -> true)
     // must NOT suppress this project's first-run index. The decision is scoped

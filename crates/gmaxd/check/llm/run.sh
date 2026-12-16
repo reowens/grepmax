@@ -10,9 +10,9 @@
 set -u
 W=$1; E=$2
 G=$(cd "$(dirname "$0")/../../../.." && pwd)
+. "$G/crates/gmaxd/check/reference-inputs.sh" || exit 2
 C=$G/crates/gmaxd/check/llm
 CAP="systemd-run --user --scope --quiet -p CPUQuota=400% -p MemoryMax=8G nice -n 10"
-ORT=$G/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1
 PORT=$((20000 + RANDOM % 20000))
 rm -rf "$W" "$E"; mkdir -p "$W/home" "$W/gmax-home" "$W/tmp" "$E"
 for v in $(compgen -e | grep -E '^(GMAX_|VITEST)'); do unset "$v"; done

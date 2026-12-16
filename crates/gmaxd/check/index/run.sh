@@ -13,12 +13,12 @@
 set -u
 L=$1; SRC=$2; E=$3
 G=$(cd "$(dirname "$0")/../../../.." && pwd)
+. "$G/crates/gmaxd/check/reference-inputs.sh" || exit 2
 CAP="systemd-run --user --scope --quiet -p CPUQuota=400% -p MemoryMax=8G nice -n 10"
 ENVS="HOME=$SCRATCH/home GMAX_HOME=$SCRATCH/gmax-home GMAX_NO_DAEMON=1 GMAX_SECONDARY_STORE=1 GMAX_WORKER_THREADS=1"
 D=$SCRATCH/index/$L; rm -rf "$D" "$E"; mkdir -p "$D" "$E" "$SCRATCH/tmp"
 cp -a "$SRC" "$D/root"
 rm -rf "$D/root/.git"
-ORT=$G/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1
 cd "$G"
 env $ENVS $CAP /usr/bin/time -v node_modules/.bin/tsx crates/gmaxd/check/index/node-index.ts "$D/root" "$D/node-store" "$D/node-meta/meta.lmdb" "$E/node-result.json" "$E/node-meta.jsonl" > "$E/node.log" 2>&1
 echo "node exit=$?"

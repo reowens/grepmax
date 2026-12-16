@@ -3,7 +3,7 @@
 //! (`daemon.ts`), `migrationTarget` as `ProjectBatchProcessor` re-reads it,
 //! the migrating projects `ping` lists, and `hasUnfinishedProjectRebuild`.
 
-use super::registry::{ProjectEntry, load_registry, project_entry};
+use super::registry::{ProjectEntry, ensure_registry, load_registry, project_entry};
 use super::{
     CHUNKER_VERSION, GEMMA2, Generation, State, compare_generation, embedder_generation, generation_mark,
     migration_target,
@@ -49,11 +49,11 @@ impl ProjectGeneration {
     }
 
     /// `initialSync`'s opening: a registered project whose generation is
-    /// stale is refused, whatever its status, and a comparison that fails is
+    /// stale is refused unless it has never been indexed, and a comparison that fails is
     /// an error; then the migration target.
     pub fn sync_target(&self, root: &str) -> Result<Option<String>> {
         let project = get_project(&self.home, root)?;
-        if let Some(p) = &project {
+        if let Some(p) = &project && p.status.as_deref() != Some("registered") {
             let (_, state) = compare_generation(p, &self.generation, CHUNKER_VERSION as f64, &GEMMA2)?;
             if state == State::Stale {
                 bail!(STALE_REFUSAL);
@@ -156,14 +156,8 @@ fn parse_rebuild_journal(path: &Path) -> Result<()> {
 /// promotes the valid one; gmaxd does neither, and a held lock is not seen.
 pub fn rebuild_pending(home: &Path) -> bool {
     let registry = home.join("projects.json");
-    if !registry.exists() {
-        use std::io::Write;
-        let created = std::fs::create_dir_all(home)
-            .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(&registry))
-            .and_then(|mut f| f.write_all(b"[]\n"));
-        if created.is_err_and(|e| e.kind() != std::io::ErrorKind::AlreadyExists) {
-            return true;
-        }
+    if !registry.exists() && ensure_registry(home).is_err() {
+        return true;
     }
     let prefix = format!("{REBUILD_JOURNAL}.");
     let temps: Vec<PathBuf> = match std::fs::read_dir(home) {

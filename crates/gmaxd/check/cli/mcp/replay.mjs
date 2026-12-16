@@ -3,7 +3,7 @@
 // sent to Node's server (dist/bin.js mcp) and to the Rust one (gmaxd called
 // as gmax), comparing every stdout line byte for byte.
 //
-//   node crates/gmaxd/check/cli/mcp/replay.mjs --rust <gmaxd> --out <dir> [--live] [--only <label text>]
+//   node crates/gmaxd/check/cli/mcp/replay.mjs --reference <checkout> --payload <platform-root> --rust <gmaxd> --out <dir> [--live] [--only <label text>]
 //     [--symbol <name>] [--target <path>] [--query <text>]   (the tools session's arguments)
 //
 // Default: a scratch home copied from the IPC fixture (/tmp/gmax-ipc-contract),
@@ -16,33 +16,20 @@ import * as net from "node:net";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { STUB_MODEL, startLlmStub } from "./llm-stub.mjs";
+import { serverInfoBatch } from "./server-info.mjs";
 
-const args = Object.fromEntries(
-  process.argv.slice(2).reduce((acc, a, i, all) => {
-    if (a.startsWith("--")) acc.push([a.slice(2), all[i + 1]?.startsWith("--") ? true : (all[i + 1] ?? true)]);
-    return acc;
-  }, []),
-);
+import { comparison, copyStore, installationExpectation, nodeIsolationFlag, requireReferenceLoaded, settleFixture, stopDaemon } from "../inputs.mjs";
+const { args, OUT, FIXTURE, RUST, ORT_LIB, VERSION, NODE_ENTRY, reference, candidate, sideEnv, plan, finish } =
+  comparison("replay", import.meta.url);
 const GMAX = path.resolve(new URL("../../../../..", import.meta.url).pathname);
-const RUST = path.resolve(String(args.rust ?? ""));
-const OUT = path.resolve(String(args.out ?? ""));
 const LIVE = args.live === true;
-const FIXTURE = "/tmp/gmax-ipc-contract";
-const ORT_LIB = `${process.env.HOME}/.local/lib/node_modules/grepmax/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1`;
-if (!fs.existsSync(RUST) || !args.out) {
-  console.error("usage: replay.mjs --rust <gmaxd> --out <dir> [--live]");
-  process.exit(2);
-}
-const NODE_ENTRY = path.join(GMAX, "dist", "bin.js");
-const VERSION = JSON.parse(fs.readFileSync(path.join(GMAX, "package.json"), "utf8")).version;
 
-fs.rmSync(OUT, { recursive: true, force: true });
 const bin = path.join(OUT, "bin");
 fs.mkdirSync(bin, { recursive: true });
 fs.symlinkSync(RUST, path.join(bin, "gmax"));
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GMAX_|VITEST|NODE_ENV|COLUMNS)/.test(k)));
-env.GMAX_NODE_ENTRY = NODE_ENTRY;
-env.GMAX_PACKAGE_ROOT = GMAX;
+const env = { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, LANG: process.env.LANG ?? "C.UTF-8",
+  ...(LIVE ? { HOME: process.env.HOME, GMAX_NO_AUTOSTART: "1" } : {}) };
+
 let home, data, repo;
 if (LIVE) {
   repo = GMAX;
@@ -50,11 +37,13 @@ if (LIVE) {
   home = path.join(OUT, "home");
   data = path.join(OUT, "data");
   fs.mkdirSync(path.join(home, ".gmax"), { recursive: true });
-  fs.cpSync(path.join(FIXTURE, "data"), data, { recursive: true });
+  copyStore(data);
   for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(data, f), { force: true });
   fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(home, ".gmax", "models"));
   repo = path.join(FIXTURE, "repo");
-  Object.assign(env, { HOME: home, GMAX_HOME: data, GMAX_EMBED_MODE: "cpu", GMAX_WORKER_THREADS: "1", GMAX_BOUNDED_FIRST_DELAY_MS: "3600000" });
+  Object.assign(env, { HOME: home, GMAX_HOME: data, GMAX_EMBED_MODE: "cpu", GMAX_WORKER_THREADS: "1",
+    GMAX_BOUNDED_FIRST_DELAY_MS: "3600000", GMAX_LLM_PORT: "9", GMAX_LLM_MODEL: `/nonexistent/${STUB_MODEL}`,
+    GMAX_LLM_BINARY: "/nonexistent/llama-server" });
 }
 const neutral = path.join(OUT, "neutral");
 fs.mkdirSync(neutral, { recursive: true });
@@ -304,6 +293,10 @@ function mlxPort() {
     const ready = path.join(mlxDir, "port");
     const child = spawn(process.execPath, [path.join(GMAX, "crates/gmaxd/check/cli/mlx-stub.mjs"), "--ready", ready, "--mode-file", mlxModeFile, "--log", mlxLog], { stdio: "ignore" });
     for (const deadline = Date.now() + 10_000; !fs.existsSync(ready) && Date.now() < deadline; ) spawnSyncTop("sleep", ["0.05"]);
+    if (!fs.existsSync(ready)) {
+      child.kill("SIGKILL");
+      throw new Error("MLX stub failed to start");
+    }
     mlxStub = { child, port: fs.readFileSync(ready, "utf8").trim() };
   }
   return mlxStub.port;
@@ -575,7 +568,7 @@ const fake = {
   ],
 };
 if (!LIVE) {
-  fs.cpSync(path.join(FIXTURE, "data"), fakeHome, { recursive: true });
+  copyStore(fakeHome);
   for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(fakeHome, f), { force: true });
   const at = sessions.findIndex((s) => s.state === "up");
   sessions.splice(at, 0, ...Object.entries(fake).map(([name, steps]) => ({
@@ -599,17 +592,36 @@ function logReader(files) {
   return () => files.map((f, i) => {
     const text = fs.existsSync(f) ? fs.readFileSync(f).subarray(at[i]).toString() : "";
     at[i] += Buffer.byteLength(text);
-    const got = text.split("\n").filter(Boolean).map((l) => normalize(LOG_MASK.reduce((t, [re, to]) => t.replace(re, to), l)));
-    return i === 0 ? got : got.sort();
+    return text.split("\n").filter(Boolean);
   });
 }
+const normalizeLogLine = (line) => normalize(LOG_MASK.reduce((text, [re, to]) => text.replace(re, to), line));
+const normalizeLogs = (logs) => logs.map((files) => files.map((lines, i) => {
+  const normalized = lines.map(normalizeLogLine);
+  return i === 0 ? normalized : normalized.sort();
+}));
 function compareLogs(s, node, rust) {
+  const watch = s.watchDuringEmbed ? compareEmbedWatch(s, node, rust) : undefined;
   node.logs.forEach((log, i) => {
-    if (!log.flat().length && !rust.logs[i]?.flat().length) return;
+    const other = rust.logs[i];
+    const model = s.steps === modelEdges && i === 6;
+    if (!model && !log.flat().length && !other.flat().length) return;
     messages++;
-    if (JSON.stringify(log) === JSON.stringify(rust.logs[i])) return void same++;
+    if (model) {
+      const expected = expectedStoreRefusal(log[2]);
+      if (expected && JSON.stringify([log[0], log[1], expected]) === JSON.stringify(other)) {
+        recordIntended(s, "Redact the unreadable store diagnostic in model tool results", {
+          step: i, log: { node: node.raw.logs[i], rust: rust.raw.logs[i] },
+          review: { step: 8, node: node.raw.steps[8], rust: rust.raw.steps[8] },
+        });
+        return;
+      }
+    } else {
+      if (JSON.stringify(log) === JSON.stringify(other)) return void same++;
+      if (watch?.includes(i)) return;
+    }
     console.log(`DIFF  ${s.label} ${i < s.steps.length ? `step ${i}` : "after-eof"} query log / daemon commands`);
-    results.push({ label: s.label, step: i, log: { node: log, rust: rust.logs[i] } });
+    results.push({ label: s.label, step: i, log: { node: log, rust: other } });
   });
 }
 const repoLink = path.join(OUT, "repo-link");
@@ -833,8 +845,7 @@ if (!LIVE) {
 // real one (the LLM off) the model tools refuse, and with the fake daemon
 // answering llm-start the stub's scripted turns are compared as the
 // requests each side sent it. Each side starts from the same review report.
-const llmStub = LIVE ? null : await startLlmStub({ log: LLM_STUB_LOG });
-if (llmStub) Object.assign(env, { GMAX_LLM_PORT: String(llmStub.port), GMAX_LLM_MODEL: `/nonexistent/${STUB_MODEL}`, GMAX_LLM_BINARY: "/nonexistent/llama-server" });
+let llmStub;
 const reportFile = (home) => path.join(home, "cache", `review-${createHash("sha256").update(path.join(FIXTURE, "repo")).digest("hex").slice(0, 16)}.json`);
 const finding = (severity, message, evidence, suggestion) => ({ file: "src/math.ts", line: 2, severity, category: "logic_error", symbol: "add", message, evidence, suggestion });
 const REPORT = {
@@ -904,7 +915,7 @@ if (!LIVE) {
     { label: label("fake", "repo", " model"), state: "down", cwd: repo, fake: "llm", env: fakeEnv, steps: fakeLlm },
     { label: label("fake", "repo", " model modern"), state: "down", cwd: repo, fake: "llm", env: fakeEnv, steps: fakeLlm26 },
     { label: label("fake", "repo", " model url"), state: "down", cwd: repo, fake: "llm", steps: fakeLlmUrl,
-      env: { ...fakeEnv, GMAX_LLM_URL: `http://127.0.0.1:${llmStub.port}/v1`, GMAX_LLM_MODEL: STUB_MODEL } },
+      env: { ...fakeEnv, GMAX_LLM_MODEL: STUB_MODEL }, remoteLlm: true },
     { label: "[down] (repo) profile=core review tools", state: "down", cwd: repo, env: { GMAX_NO_AUTOSTART: "1", GMAX_MCP_TOOL_PROFILE: "core" },
       steps: [init(), call("review_report", {}), call("investigate", { question: "x" }), call("review_risk", {})] },
   );
@@ -1173,6 +1184,7 @@ if (!LIVE) {
     ...[[100, "during the embed"], [2000, "at the lease"]].map(([wait, when]) => ({
       label: `[fake] (repo) profile=full semantic no-daemon local read cancelled ${when}`, state: "down", cwd: repo, fake: true,
       env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, GMAX_NO_DAEMON: "1" }, steps: semanticHeld(wait),
+      watchDuringEmbed: wait === 100,
     })),
     { label: "[fake] (repo) profile=full semantic no-daemon missing table", state: "down", cwd: repo, fake: true,
       env: { GMAX_MCP_TOOL_PROFILE: "full", GMAX_HOME: fakeHome, GMAX_NO_DAEMON: "1", ...gitEnv }, steps: semanticNoTable },
@@ -1185,22 +1197,118 @@ if (!LIVE) {
   sessions.push(...mine.filter((s) => s.state === "up"));
 }
 // --only <text>: replay just the sessions whose label contains it.
-if (args.only) sessions.splice(0, sessions.length, ...sessions.filter((s) => s.label.includes(String(args.only))));
+for (const s of sessions) {
+  const steps = s.steps.map(({ act, ...step }) => act ? { ...step, fixtureAction: true } : step);
+  s.row = plan(s.label, { argv: ["mcp", ...(s.args ?? [])], state: s.state, fake: s.fake, steps });
+}
+sessions.splice(0, sessions.length, ...sessions.filter(s => s.row.selected));
 
 // --- Running ----------------------------------------------------------------
 
 // LanceDB's IO errors name a lance-io source file, under the registry of
 // whichever machine built the binding: Node's prebuilt one or this crate.
 const NORMALIZE = [
-  [/"(at|since|ts|ms)":\d+(\.\d+)?/g, '"$1":<n>'],
+  [/(Last indexed: |Last compaction: skipped at |"lastIndexed":")\d{4}-\d\d-\d\dT[\d:.]+Z/g, "$1<time>"],
+  [/"(at|since|ts|ms|lastReconciledAt|catchupMs)":\d+(\.\d+)?/g, '"$1":<n>'],
+  // Each scratch watcher performs its own scan. Keep its ID, counts,
+  // outcome and recovery state, and leave unrelated timestamps intact.
+  [/("(?:lastScan|lastCompleteScan)":\{[^{}]*?"startedAt":)\d+/g, "$1<n>"],
+  [/("(?:lastScan|lastCompleteScan)":\{[^{}]*?"finishedAt":)\d+/g, "$1<n>"],
   [/(file: \\+")[^"\\]*\/registry\/src\/index\.crates\.io-[0-9a-f]+\/(lance-io-)/g, "$1<registry>/$2"],
 ];
 const normalize = (s) => NORMALIZE.reduce((t, [re, to]) => t.replace(re, to), s);
 
+function checksInstallationGuidance(s, step) {
+  if (LIVE) return false;
+  const { name, arguments: a } = step.params ?? {};
+  if (name === "repo_status" && (s.steps === protocol || s.steps === reads)) {
+    return (a.cwd ?? s.cwd) === neutral;
+  }
+  return s.steps === status && name === "index_status" && s.cwd === neutral && a.root === undefined;
+}
+
+function expectedInstallationGuidance(lines) {
+  const before = "(if the gmax command is missing, install it first with npm install -g grepmax)";
+  const after = `(if the gmax command is missing, ${installationExpectation(candidate.root).pathHint})`;
+  const matching = lines.filter(line => line.startsWith('{"result":{"content":[{"type":"text","text":"Gmax current repo: ') && line.includes(before));
+  if (matching.length !== 1 || matching[0].split(before).length !== 2) return;
+  return lines.map(line => line === matching[0] ? line.replace(before, after) : line);
+}
+
+// The pinned SDK reports the fixture's permission error in detail. Rust's
+// ordinary store policy must send only its public refusal for the seven
+// tools that reach this store. Keep all other bytes of every request.
+function expectedStoreRefusal(requests) {
+  const manifest = JSON.stringify(path.join(STORE, "__manifest", "_versions"));
+  const original = "(error: Invalid input, Failed to connect to namespace: IO { source: Generic { store: \"LocalFileSystem\", " +
+    `source: UnableToWalkDir { source: Error { depth: 0, inner: Io { path: Some(${manifest}), ` +
+    'err: Os { code: 13, kind: PermissionDenied, message: "Permission denied" } } } } }, ' +
+    'location: Location { file: "<registry>/lance-io-15.0.0/src/object_store.rs", line: 2235, column: 42 }, backtrace: MaybeBacktrace })';
+  const refusal = "(error: Protected or unavailable Gmax store. Ordinary access refused.)";
+  const toolMessage = (id, content) => JSON.stringify({ role: "tool", tool_call_id: `call_${id}`, content });
+  const first = toolMessage("a", original);
+  const matching = requests.filter(line => line.startsWith("POST /v1/chat/completions ") && line.includes(first));
+  if (matching.length !== 1) return;
+  let expected = matching[0];
+  for (const id of "abcdefg") {
+    const before = toolMessage(id, original);
+    if (expected.split(before).length !== 2) return;
+    expected = expected.replace(before, toolMessage(id, refusal));
+  }
+  return requests.map(line => line === matching[0] ? expected : line);
+}
+
+function compareEmbedWatch(s, node, rust) {
+  // The background lease launched by the first search may be observed
+  // during the 100 ms embed window or while the following cancel settles.
+  const steps = [3, 4];
+  const lease = run => JSON.stringify({ cmd: "watch", root: s.cwd, holder: `mcp:${run.pid}`, pid: run.pid, ttlMs: 900000 });
+  const received = run => steps.flatMap(step => run.raw.logs[step][1].flatMap(line => {
+    try {
+      const command = JSON.parse(line);
+      return command?.cmd === "watch" && command.root === s.cwd ? [{ step, line }] : [];
+    } catch {
+      return [];
+    }
+  }));
+  const a = received(node);
+  const b = received(rust);
+  const evidence = { steps, log: { node: steps.map(i => node.raw.logs[i]), rust: steps.map(i => rust.raw.logs[i]) } };
+  if (a.length !== 1 || b.length !== 1 || a[0].line !== lease(node) || b[0].line !== lease(rust)) {
+    console.log(`DIFF  ${s.label} expected one watch lease during steps 3 and 4`);
+    results.push({ label: s.label, watchLease: { node: a, rust: b }, ...evidence });
+    return;
+  }
+  if (a[0].step !== b[0].step) {
+    const withoutLease = (run, match, step) => {
+      const [query, commands] = run.logs[step];
+      return step === match.step ? [query, commands.filter(line => line !== normalizeLogLine(match.line))] : run.logs[step];
+    };
+    if (steps.some(step => JSON.stringify(withoutLease(node, a[0], step)) !== JSON.stringify(withoutLease(rust, b[0], step)))) return;
+    recordIntended(s, "One background watch lease may arrive on either side of the cancellation boundary", evidence);
+    return steps;
+  }
+}
+
+function maskReviewDuration(lines) {
+  // This step returns a JSON report as text. Only its top-level duration,
+  // the last field before the report closes, varies with wall time.
+  const duration = /(\\n  \\"duration\\": )(?:0|[1-9]\d*)(?:\.\d+)?(\\n}"\}\]\},"jsonrpc":)/;
+  return lines.map(line => line.startsWith('{"result":{"content":[{"type":"text","text":"{\\n  \\"commit\\": ')
+    ? line.replace(duration, "$1<duration>$2") : line);
+}
+
+function maskWorkerStderr(stderr) {
+  return stderr
+    .replace(/^(\[pool\] spawn PID:)[1-9]\d*( \(\d+\/\d+\))$/gm, "$1<pid>$2")
+    .replace(/^\[pool\] encodeQuery waited \d+ms, encoded \d+ms$/gm, "[pool] encodeQuery waited <ms>, encoded <ms>");
+}
+
 async function runSession(which, s) {
-  const runEnv = { ...env, ...s.env };
+  const runEnv = { ...env, ...s.env, ...sideEnv(which),
+    ...(s.remoteLlm && { GMAX_LLM_URL: `http://127.0.0.1:${llmStub.port}/v1` }) };
   const child = which === "node"
-    ? spawn(process.execPath, [NODE_ENTRY, "mcp", ...(s.args ?? [])], { cwd: s.cwd, env: runEnv })
+    ? spawn(process.execPath, [nodeIsolationFlag, NODE_ENTRY, "mcp", ...(s.args ?? [])], { cwd: s.cwd, env: runEnv })
     : spawn(path.join(bin, "gmax"), ["mcp", ...(s.args ?? [])], { cwd: s.cwd, env: runEnv });
   let buf = "";
   let stderr = "";
@@ -1216,49 +1324,93 @@ async function runSession(which, s) {
   child.stderr.on("data", (d) => (stderr += d));
   child.stdin.on("error", () => {});
   let closed = false;
+  let spawnError;
+  child.once("error", error => { spawnError = error; });
   child.once("close", () => (closed = true));
-  const exited = new Promise((r) => child.once("exit", (code, signal) => r(code ?? signal)));
+  const exited = new Promise((r) => child.once("close", (code, signal) => r(code ?? signal)));
   const steps = [];
   const logs = [];
-  const readLogs = logReader(sideLogs(s));
-  let id = 0;
-  for (const step of s.steps) {
-    const start = lines.length;
-    step.act?.();
-    let wantId;
-    if (step.raw) child.stdin.write(`${step.raw}\n`);
-    else if (step.notify) child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: step.notify, ...("params" in step && { params: step.params }) })}\n`);
-    else if ("cancel" in step) {
-      const params = { requestId: step.cancel, ...step.params };
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params })}\n`);
-    } else if (step.method) {
-      const rid = "id" in step ? step.id : ++id;
-      if (!step.nowait) wantId = rid;
-      const m = { jsonrpc: "2.0", id: rid, method: step.method };
-      if ("params" in step) m.params = step.params;
-      child.stdin.write(`${JSON.stringify(m)}\n`);
-    } else if (step.signal) child.kill(step.signal);
-    else if ("stream" in step) {
-      // The wait starts once the server has read it all or stopped reading.
-      await Promise.race([new Promise((r) => child.stdin.write("x".repeat(step.stream), r)), new Promise((r) => setTimeout(r, 10_000))]);
+  const unanswered = [];
+  let timeout;
+  try {
+    const readLogs = logReader(sideLogs(s));
+    let id = 0;
+    for (const [index, step] of s.steps.entries()) {
+      if (spawnError) throw spawnError;
+      const start = lines.length;
+      step.act?.();
+      let wantId;
+      if (step.raw) child.stdin.write(`${step.raw}\n`);
+      else if (step.notify) child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: step.notify, ...("params" in step && { params: step.params }) })}\n`);
+      else if ("cancel" in step) {
+        const params = { requestId: step.cancel, ...step.params };
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params })}\n`);
+      } else if (step.method) {
+        const rid = "id" in step ? step.id : ++id;
+        if (!step.nowait) wantId = rid;
+        const m = { jsonrpc: "2.0", id: rid, method: step.method };
+        if ("params" in step) m.params = step.params;
+        child.stdin.write(`${JSON.stringify(m)}\n`);
+      } else if (step.signal) child.kill(step.signal);
+      else if ("stream" in step) {
+        // The wait starts once the server has read it all or stopped reading.
+        await Promise.race([new Promise((r) => child.stdin.write("x".repeat(step.stream), r)), new Promise((r) => setTimeout(r, 10_000))]);
+      }
+      // A request waits for its reply; anything else (a notification, a cancel,
+      // a request sent with nowait, a wait step) records what arrives meanwhile.
+      const deadline = Date.now() + (wantId !== undefined ? 60_000 : (step.wait ?? 500));
+      const answered = line => {
+        try {
+          const message = JSON.parse(line);
+          return message?.id === wantId ||
+            (step.method === "subscriptions/listen" &&
+             message?.params?._meta?.["io.modelcontextprotocol/subscriptionId"] === wantId);
+        } catch {
+          return false;
+        }
+      };
+      while (Date.now() < deadline) {
+        if (wantId !== undefined && lines.slice(start).some(answered)) break;
+        if (closed || spawnError) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const expectedEarlyExit = closed && s.env?.GMAX_MCP_TOOL_PROFILE === "x";
+      if (!expectedEarlyExit && wantId !== undefined && !lines.slice(start).some(answered)) unanswered.push(index);
+      steps.push(lines.slice(start));
+      logs.push(readLogs());
     }
-    // A request waits for its reply; anything else (a notification, a cancel,
-    // a request sent with nowait, a wait step) records what arrives meanwhile.
-    const deadline = Date.now() + (wantId !== undefined ? 60_000 : (step.wait ?? 500));
-    while (Date.now() < deadline) {
-      const answered = (l) => l.includes(`"id":${JSON.stringify(wantId)}`) || l.includes(`/subscriptionId":${JSON.stringify(wantId)}`);
-      if (wantId !== undefined && lines.slice(start).some(answered)) break;
-      if (step.signal || "stream" in step ? closed : child.exitCode !== null) break;
-      await new Promise((r) => setTimeout(r, 20));
-    }
-    steps.push(lines.slice(start).map(normalize));
+    const end = lines.length;
+    child.stdin.end();
+    const code = await Promise.race([exited, new Promise(resolve => {
+      timeout = setTimeout(() => resolve("killed"), 5000);
+    })]);
+    if (code === "killed") await stopDaemon(child);
+    if (spawnError) throw spawnError;
+    if (which === "node") requireReferenceLoaded(stderr, s.label);
     logs.push(readLogs());
+    // Validate the wire before replacing numeric fields with placeholders.
+    const stray = [...lines, ...(buf ? [buf] : [])].filter(line => {
+      try { JSON.parse(line); return false; } catch { return true; }
+    });
+    const version = which === "node" ? reference.version : candidate.version;
+    const identities = [];
+    const replies = (batch, step) => {
+      try {
+        const checked = serverInfoBatch(batch, version);
+        if (checked.fields.length) identities.push({ step, fields: checked.fields });
+        return checked.lines.map(normalize);
+      } catch (error) {
+        identities.push({ step, error: error.message, batch });
+        return batch.map(normalize);
+      }
+    };
+    return { steps: steps.map(replies), identities, logs: normalizeLogs(logs), unanswered, stray,
+      stderr: normalize(stderr), code, pid: child.pid, raw: { steps, logs, stderr },
+      tail: replies([...lines.slice(end), ...(buf ? [buf] : [])], "tail") };
+  } finally {
+    clearTimeout(timeout);
+    await stopDaemon(child);
   }
-  const end = lines.length;
-  child.stdin.end();
-  const code = await Promise.race([exited, new Promise((r) => setTimeout(() => (child.kill("SIGTERM"), r("killed")), 5000))]);
-  logs.push(readLogs());
-  return { steps, logs, stderr: normalize(stderr), code, tail: lines.slice(end).map(normalize) };
 }
 
 function ping(socket) {
@@ -1270,7 +1422,9 @@ function ping(socket) {
     s.on("connect", () => s.write('{"cmd":"ping"}\n'));
     s.on("data", (d) => {
       b += d;
-      if (b.includes("\n")) done(JSON.parse(b.slice(0, b.indexOf("\n"))));
+      if (b.includes("\n")) {
+        try { done(JSON.parse(b.slice(0, b.indexOf("\n")))); } catch { done(null); }
+      }
     });
     s.on("error", () => done(null));
   });
@@ -1280,83 +1434,152 @@ async function startDaemon() {
   const log = fs.openSync(path.join(OUT, "daemon.log"), "a");
   const child = spawn(RUST, ["serve", "--store", path.join(data, "lancedb"), "--socket", path.join(data, "daemon.sock"),
     "--models", path.join(home, ".gmax", "models"), "--ort-lib", ORT_LIB, "--meta", path.join(data, "cache", "meta.lmdb"),
-    "--control", "1", "--daemon-version", VERSION], { cwd: OUT, env, stdio: ["ignore", log, log] });
-  for (const deadline = Date.now() + 60_000; Date.now() < deadline; await new Promise((r) => setTimeout(r, 250))) {
+    "--control", "1", "--daemon-version", VERSION], { argv0: "gmaxd", cwd: OUT, env: { ...env, ...sideEnv("rust") }, stdio: ["ignore", log, log] });
+  fs.closeSync(log);
+  let failure;
+  child.once("error", error => { failure = error; });
+  for (const deadline = Date.now() + 60_000;
+    !failure && child.exitCode === null && child.signalCode === null && Date.now() < deadline;
+    await new Promise((r) => setTimeout(r, 250))) {
     const r = await ping(path.join(data, "daemon.sock"));
-    if (r?.ok && r.ready !== false) return child;
+    if (r?.ok && r.ready !== false) {
+      try {
+        await settleFixture(child, data, ["repo", "scratch"]);
+        return child;
+      } catch (error) {
+        await stopDaemon(child);
+        throw error;
+      }
+    }
   }
-  child.kill("SIGTERM");
-  throw new Error("daemon did not become ready");
+  await stopDaemon(child);
+  throw failure ?? new Error("daemon did not become ready");
 }
 
 const results = [];
+const intended = [];
+function recordIntended(s, reason, evidence) {
+  intended.push({ id: s.row.id, label: s.label, reason, ...evidence });
+}
 let messages = 0;
 let same = 0;
 let daemon = null;
 let strayStdout = 0;
+// Compare at identical paths without exposing changes to the other side.
+const fakeSeed = LIVE ? null : fs.readFileSync(fakeConfig);
+const observations = new Map();
 try {
-  for (const s of sessions) {
-    if (s.state === "up" && !daemon) daemon = await startDaemon();
-    const fakeDaemon = s.fake ? await startFakeDaemon(s.fake) : null;
-    s.before?.(s);
-    const node = await runSession("node", s);
-    s.after?.(s);
-    const nodeRequests = s.mlx ? fs.readFileSync(mlxLog, "utf8") : "";
-    s.before?.(s);
-    const rust = await runSession("rust", s);
-    s.after?.(s);
-    // stdout is the JSON-RPC stream: a log line there breaks the client on
-    // both sides alike, so it is checked on its own, not against Node.
-    for (const [side, run] of s.mlx ? [["node", node], ["rust", rust]] : []) {
-      const stray = run.steps.flat().concat(run.tail).filter((l) => {
-        try {
-          JSON.parse(l);
-          return false;
-        } catch {
-          return true;
+  if (!sessions.length) finish();
+  if (LIVE) {
+    if (!env.HOME || !path.isAbsolute(env.HOME)) throw new Error("--live requires an absolute HOME");
+    const live = await ping(path.join(env.HOME, ".gmax", "daemon.sock"));
+    if (!live?.ok || live.ready === false) throw new Error("Live daemon is unavailable");
+  } else if (sessions.some(s => s.fake === "llm")) {
+    llmStub = await startLlmStub({ log: LLM_STUB_LOG });
+    env.GMAX_LLM_PORT = String(llmStub.port);
+  }
+  for (const side of ["node", "rust"]) {
+    if (side === "rust" && !LIVE) {
+      for (const dir of [data, home, fakeHome, neutral]) fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(neutral);
+      fs.mkdirSync(path.join(home, ".gmax"), { recursive: true });
+      fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", "models"), path.join(home, ".gmax", "models"));
+      copyStore(data);
+      copyStore(fakeHome);
+      fs.writeFileSync(fakeConfig, fakeSeed);
+      if (llmStub) llmStub.review = "findings";
+    }
+    for (const s of sessions) {
+      if (s.state === "up" && !daemon) daemon = await startDaemon();
+      const first = results.length;
+      const firstIntended = intended.length;
+      const fakeDaemon = s.fake ? await startFakeDaemon(s.fake) : null;
+      let observed;
+      try {
+        s.before?.(s);
+        observed = await runSession(side, s);
+        if (s.mlx) observed.requests = fs.readFileSync(mlxLog, "utf8");
+      } finally {
+        try { s.after?.(s); } finally { await fakeDaemon?.close(); }
+      }
+      if (side === "node") {
+        observations.set(s.row.id, observed);
+        continue;
+      }
+      const node = observations.get(s.row.id);
+      observations.delete(s.row.id);
+      const rust = observed;
+      // stdout is the JSON-RPC stream: a log line there breaks the client on
+      // both sides alike, so it is checked on its own, not against Node.
+      for (const [side, run] of [["node", node], ["rust", rust]]) {
+        if (run.identities.length) {
+          (s.row.serverInfo ??= {})[side] = run.identities;
+          for (const identity of run.identities.filter(item => item.error)) {
+            console.log(`DIFF  ${s.label} ${side} step ${identity.step} ${identity.error}`);
+            results.push({ label: s.label, side, serverInfoError: identity });
+          }
+        }
+        const { stray } = run;
+        if (stray.length) {
+          strayStdout++;
+          console.log(`BAD   ${s.label} ${side} stdout line not JSON-RPC: ${stray[0]}`);
+          results.push({ label: s.label, side, strayStdout: stray });
+        }
+      }
+      if (s.mlx && rust.requests !== node.requests) {
+        console.log(`DIFF  ${s.label} mlx requests`);
+        results.push({ label: s.label, requests: { node: node.requests, rust: rust.requests } });
+      }
+      const unanswered = new Set([...node.unanswered, ...rust.unanswered]);
+      s.steps.forEach((step, i) => {
+        const answers = (got) => (step.unordered && Array.isArray(got) ? [...got].sort() : got);
+        const guidance = checksInstallationGuidance(s, step);
+        const mask = s.steps === modelEdges && i === 8 ? maskReviewDuration : (lines => lines);
+        const a = JSON.stringify(answers(mask(node.steps[i])));
+        const b = JSON.stringify(answers(mask(rust.steps[i])));
+        messages++;
+        if (!unanswered.has(i) && guidance && JSON.stringify(expectedInstallationGuidance(node.steps[i])) === b) {
+          recordIntended(s, "Installation-specific recovery guidance", { step: i, sent: step, node: node.raw.steps[i], rust: rust.raw.steps[i] });
+        } else if (!unanswered.has(i) && !guidance && a === b) {
+          same++;
+        } else {
+          const what = step.raw ?? step.notify ?? step.signal ?? ("stream" in step ? `stream ${step.stream}` : null) ?? ("cancel" in step ? `cancel ${JSON.stringify(step.cancel)}` : step.wait ? `wait ${step.wait}` : `${step.method} ${JSON.stringify(step.params?.name ?? "")}`);
+          console.log(`DIFF  ${s.label} step ${i} ${what}`);
+          results.push({ label: s.label, step: i, sent: step, node: node.steps[i], rust: rust.steps[i],
+            ...(unanswered.has(i) && { missingReply: { node: node.unanswered.includes(i), rust: rust.unanswered.includes(i) } }) });
         }
       });
-      if (stray.length) {
-        strayStdout++;
-        console.log(`BAD   ${s.label} ${side} stdout line not JSON-RPC: ${stray[0]}`);
-        results.push({ label: s.label, side, strayStdout: stray });
+      compareLogs(s, node, rust);
+      const workerTiming = s.watchDuringEmbed || s.steps === modelEdges;
+      const stderrSame = node.stderr === rust.stderr ||
+        (workerTiming && maskWorkerStderr(node.stderr) === maskWorkerStderr(rust.stderr));
+      const codeSame = node.code !== "killed" && node.code === rust.code;
+      const tailSame = JSON.stringify(node.tail) === JSON.stringify(rust.tail);
+      if (!stderrSame || !codeSame || !tailSame) {
+        console.log(`DIFF  ${s.label} ${stderrSame ? "" : "stderr "}${tailSame ? "" : "after-eof "}${codeSame ? "" : `exit node=${node.code} rust=${rust.code}`}`);
+        results.push({ label: s.label, stderr: { node: node.stderr, rust: rust.stderr }, code: { node: node.code, rust: rust.code }, tail: { node: node.tail, rust: rust.tail } });
       }
-    }
-    if (s.mlx && fs.readFileSync(mlxLog, "utf8") !== nodeRequests) {
-      console.log(`DIFF  ${s.label} mlx requests`);
-      results.push({ label: s.label, requests: { node: nodeRequests, rust: fs.readFileSync(mlxLog, "utf8") } });
-    }
-    await fakeDaemon?.close();
-    s.steps.forEach((step, i) => {
-      const answers = (got) => (step.unordered && Array.isArray(got) ? [...got].sort() : got);
-      const a = JSON.stringify(answers(node.steps[i]));
-      const b = JSON.stringify(answers(rust.steps[i]));
-      messages++;
-      if (a === b) same++;
-      else {
-        const what = step.raw ?? step.notify ?? step.signal ?? ("stream" in step ? `stream ${step.stream}` : null) ?? ("cancel" in step ? `cancel ${JSON.stringify(step.cancel)}` : step.wait ? `wait ${step.wait}` : `${step.method} ${JSON.stringify(step.params?.name ?? "")}`);
-        console.log(`DIFF  ${s.label} step ${i} ${what}`);
-        results.push({ label: s.label, step: i, sent: step, node: node.steps[i], rust: rust.steps[i] });
+      if (first !== results.length) s.row.status = "failed";
+      else if (firstIntended !== intended.length) {
+        s.row.status = "intended";
+        for (const finding of intended.slice(firstIntended)) console.log(`intended  ${s.label} (${finding.reason})`);
+      } else s.row.status = "equal";
+      if (workerTiming && stderrSame && node.stderr !== rust.stderr) {
+        s.row.normalizedStderr = { node: node.raw.stderr, rust: rust.raw.stderr };
       }
-    });
-    compareLogs(s, node, rust);
-    const stderrSame = node.stderr === rust.stderr;
-    const codeSame = node.code === rust.code;
-    const tailSame = JSON.stringify(node.tail) === JSON.stringify(rust.tail);
-    if (!stderrSame || !codeSame || !tailSame) {
-      console.log(`DIFF  ${s.label} ${stderrSame ? "" : "stderr "}${tailSame ? "" : "after-eof "}${codeSame ? "" : `exit node=${node.code} rust=${rust.code}`}`);
-      results.push({ label: s.label, stderr: { node: node.stderr, rust: rust.stderr }, code: { node: node.code, rust: rust.code }, tail: { node: node.tail, rust: rust.tail } });
+      for (const difference of results.slice(first)) difference.id = s.row.id;
     }
+    await stopDaemon(daemon);
+    daemon = null;
   }
 } finally {
-  mlxStub?.child.kill("SIGTERM");
+  await stopDaemon(mlxStub?.child);
   await llmStub?.close();
-  if (daemon) {
-    const exited = new Promise((r) => daemon.once("exit", r));
-    daemon.kill("SIGTERM");
-    await Promise.race([exited, new Promise((r) => setTimeout(r, 20_000))]);
-  }
+  await stopDaemon(daemon);
 }
 fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
-console.log(`\n${same} of ${messages} replayed messages byte-equal over ${sessions.length} sessions; differences in ${path.join(OUT, "results.json")}`);
-process.exit(same === messages && strayStdout === 0 ? 0 : 1);
+fs.writeFileSync(path.join(OUT, "intended.json"), `${JSON.stringify(intended, null, 1)}\n`);
+console.log(`\n${same} of ${messages} replayed messages match after normalization over ${sessions.length} sessions; ` +
+  `${sessions.filter(s => s.row.status === "intended").length} sessions with validated intended differences; unexpected differences in ${path.join(OUT, "results.json")}`);
+finish();
+process.exit(!strayStdout && !results.length ? 0 : 1);

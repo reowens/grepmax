@@ -142,11 +142,7 @@ pub fn agent_cheatsheet() -> &'static str {
     &table().agent_cheatsheet
 }
 
-/// The package version, as `program.version()` reads it from `package.json`.
-pub fn version() -> &'static str {
-    static V: OnceLock<String> = OnceLock::new();
-    V.get_or_init(|| {
-        let pkg: Value = serde_json::from_str(include_str!("../../../../package.json")).expect("package.json parses");
-        pkg["version"].as_str().unwrap_or_default().to_string()
-    })
+/// Product version shared by the CLI, MCP and daemon launcher.
+pub const fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }

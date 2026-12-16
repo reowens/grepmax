@@ -51,8 +51,8 @@ describe("MCP protocol", () => {
       const root = process.cwd();
       const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-mcp-protocol-"));
       const child = spawn(
-        path.join(root, "node_modules", ".bin", "tsx"),
-        [path.join(root, "src", "index.ts"), "mcp"],
+        process.env.GMAX_BIN || path.join(root, "dist", "gmax"),
+        ["mcp"],
         {
           cwd,
           env: {

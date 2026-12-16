@@ -3,7 +3,7 @@
 //!
 //! - root validation (`eligibleProjects` in `ipc-handler.ts`,
 //!   `assertReadableProject` and `isDaemonReadableProject`): a registry entry
-//!   whose status is not `error`;
+//!   excluding failed and registration-only projects;
 //! - "project not watched" (`handleDaemonSearch`): only for a root with no
 //!   watcher whose status is neither `indexed` nor `pending` (gmaxd has no
 //!   full index in flight, Node's `indexProgress`).
@@ -18,9 +18,9 @@ use anyhow::Result;
 pub const STALE_EMBEDDING_HINT: &str =
     "embedding generation mismatch; run gmax repair --rebuild to rebuild the whole corpus";
 
-/// `listProjects().filter((p) => p.status !== "error")`'s roots.
+/// Searchable project roots.
 pub fn readable(entries: &[ProjectEntry]) -> Vec<&str> {
-    entries.iter().filter(|p| p.status.as_deref() != Some("error")).map(|p| p.root.as_str()).collect()
+    entries.iter().filter(|p| p.readable() && !crate::walk::private::blocked(&p.root)).map(|p| p.root.as_str()).collect()
 }
 
 /// `getProject(root)?.status`.
@@ -78,9 +78,9 @@ mod tests {
     }
 
     #[test]
-    fn root_validation_takes_every_entry_but_error() {
+    fn root_validation_excludes_failed_and_registration_only_projects() {
         let g = embedder_generation();
-        let all = [entry("/a", Some("indexed"), &g), entry("/b", Some("error"), &g), entry("/c", Some("pending"), &g), entry("/d", None, &g)];
+        let all = [entry("/a", Some("indexed"), &g), entry("/b", Some("error"), &g), entry("/c", Some("pending"), &g), entry("/d", None, &g), entry("/e", Some("registered"), &g)];
         assert_eq!(readable(&all), ["/a", "/c", "/d"]);
         assert_eq!(status(&all, "/b"), Some("error"));
         assert_eq!(status(&all, "/z"), None);

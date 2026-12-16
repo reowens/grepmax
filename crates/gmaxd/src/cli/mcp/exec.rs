@@ -4,7 +4,7 @@
 //! (`ensureWatcher`) and the query log (`logQuery`).
 
 use crate::cli::read::common::{daemon_readable, store_verb};
-use crate::cli::home::{global_root, shared_root};
+use crate::cli::home::global_root;
 use crate::cli::store_access::{self, Failure, StoreRead, js_string};
 use crate::cli::{ipc, out};
 use crate::generation::registry::{self, ProjectEntry, RawEntry};
@@ -38,6 +38,7 @@ pub fn list_projects(home: &Path) -> Result<Vec<Project>, String> {
     Ok(raw
         .into_iter()
         .filter_map(|raw| Some(Project { entry: registry::project_entry(&Value::Object(raw.clone()))?, raw }))
+        .filter(|p| !crate::walk::private::blocked(p.root()))
         .collect())
 }
 
@@ -131,57 +132,7 @@ impl Drop for Exec {
 
 // ---------- stores.ts ----------
 
-struct StoreEntry {
-    prefix: String,
-    home: String,
-}
-
-fn read_stores() -> Vec<StoreEntry> {
-    let Ok(raw) = std::fs::read_to_string(shared_root().join("stores.json")) else { return vec![] };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return vec![] };
-    v.get("stores")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| Some(StoreEntry { prefix: s.get("prefix")?.as_str()?.into(), home: s.get("home")?.as_str()?.into() }))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn volume_of(p: &str) -> Option<String> {
-    let r = node_path::resolve(p);
-    let parts: Vec<&str> = r.split('/').collect();
-    (parts.get(1) == Some(&"Volumes") && parts.get(2).is_some_and(|s| !s.is_empty())).then(|| format!("/Volumes/{}", parts[2]))
-}
-
-enum Match {
-    Primary,
-    Store(StoreEntry),
-    Offline(StoreEntry, String),
-}
-
-/// `matchStore(target)`.
-fn match_store(target: &str) -> Match {
-    use crate::daemon::commands::documents::contract::{candidates, within};
-    let mut stores = read_stores();
-    if stores.is_empty() {
-        return Match::Primary;
-    }
-    stores.sort_by_key(|s| std::cmp::Reverse(node_path::resolve(&s.prefix).encode_utf16().count()));
-    for cand in candidates(target) {
-        if let Some(i) = stores.iter().position(|s| within(&cand, &node_path::resolve(&s.prefix))) {
-            let store = stores.swap_remove(i);
-            if let Some(v) = volume_of(&store.home).or_else(|| volume_of(&store.prefix))
-                && !Path::new(&v).exists()
-            {
-                return Match::Offline(store, v);
-            }
-            return Match::Store(store);
-        }
-    }
-    Match::Primary
-}
+use crate::cli::home::{Match, match_store, read_stores, volume_of};
 
 pub struct Inventory {
     pub home: String,
@@ -191,9 +142,10 @@ pub struct Inventory {
 }
 
 /// `storeInventory()`: metadata only, an offline store is never opened.
-pub fn store_inventory() -> Vec<Inventory> {
+pub fn store_inventory() -> Result<Vec<Inventory>, String> {
     let mut homes: Vec<Inventory> = vec![];
-    for store in read_stores() {
+    for store in read_stores().map_err(|e| e.to_string())? {
+        if crate::storage::ordinary(&store.home).is_err() { continue; }
         let home = node_path::resolve(&store.home);
         if homes.iter().any(|h| h.home == home) {
             continue;
@@ -215,7 +167,7 @@ pub fn store_inventory() -> Vec<Inventory> {
         }
         homes.push(item);
     }
-    homes
+    Ok(homes)
 }
 
 /// `StoreContext`: the store a call reads, chosen by its target root.
@@ -230,7 +182,10 @@ pub struct StoreCtx {
 
 /// `withStoreContext(root, ...)`'s context; `Err` is what it throws.
 pub fn store_context(root: &str) -> Result<StoreCtx, String> {
-    let (home, secondary) = match match_store(root) {
+    if crate::walk::private::blocked(root) {
+        return Err(crate::walk::private::READ_REFUSAL.into());
+    }
+    let (home, secondary) = match match_store(root).map_err(|e| e.to_string())? {
         Match::Offline(store, volume) => {
             return Err(format!(
                 "gmax: this project's index lives on {volume}, which is not mounted (store {}). Connect the drive and run the command again.",
@@ -240,6 +195,7 @@ pub fn store_context(root: &str) -> Result<StoreCtx, String> {
         Match::Store(store) => (node_path::resolve(&store.home), true),
         Match::Primary => (global_root().to_string_lossy().into_owned(), std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1")),
     };
+    crate::storage::ordinary(&home).map_err(|e| e.to_string())?;
     let projects = list_projects(Path::new(&home))?;
     let config = crate::generation::config::read_global_config(Path::new(&home));
     let lancedb_dir = node_path::join(&home, "lancedb");
@@ -262,7 +218,11 @@ pub fn resolve_mcp_project<'a>(requested: Option<&Value>, current_root: &str, pr
             0 => {}
             _ => return None,
         }
-        let resolved = physical(&node_path::resolve(value));
+        let resolved = node_path::resolve(value);
+        if crate::walk::private::blocked(&resolved) {
+            return None;
+        }
+        let resolved = physical(&resolved);
         return projects.iter().find(|p| physical(p.root()) == resolved);
     }
     let current = physical(&node_path::resolve(current_root));
@@ -611,7 +571,7 @@ pub fn ensure_watcher(ctx: &StoreCtx, root: Option<&str>) {
         None => resolve_mcp_project(None, &ctx.root, &ctx.projects).map(|p| p.root().to_string()),
     };
     let Some(watch_root) = watch_root else { return };
-    if ctx.secondary || !matches!(match_store(&watch_root), Match::Primary) {
+    if ctx.secondary || !matches!(match_store(&watch_root), Ok(Match::Primary)) {
         return;
     }
     std::thread::spawn(move || watch(&watch_root));
@@ -645,8 +605,9 @@ fn watch(root: &str) {
 /// `launchWatcher(root, lease)` for a lease holder: `Some((pid, reused))`
 /// when the daemon accepted the watch.
 fn launch_watcher(root: &str) -> Option<(i64, bool)> {
-    let registered = crate::cli::project::list_projects().ok()?.iter().any(|p| p.root == root);
-    if !registered {
+    let projects = crate::cli::project::list_projects().ok()?;
+    let project = projects.iter().find(|p| p.root == root)?;
+    if project.status.as_deref() == Some("registered") || crate::walk::private::blocked(root) {
         return None;
     }
     let pid = std::process::id();
@@ -703,6 +664,7 @@ fn log_query_text(name: &str, args: &Map<String, Value>) -> String {
 /// `logToolCall` -> `logQuery`: one line in `logs/queries.jsonl` when the
 /// global config turns `queryLog` on; best effort.
 pub fn log_tool_call(name: &str, args: &Map<String, Value>, start: std::time::Instant, result: &Value, root: &str) {
+    if crate::storage::ordinary(global_root().join("logs")).is_err() { return; }
     let config = crate::generation::config::read_global_config(&global_root());
     if !crate::cli::footer::truthy(config.get("queryLog")) {
         return;

@@ -21,7 +21,8 @@ set -euo pipefail
 # Results go to $GMAX_QUALIFY_DIR/runs/<native source digest> (default
 # ~/.cache/gmax-bounded-qualify); the cargo target and Python environment stay
 # in $GMAX_QUALIFY_DIR and are reused by later releases. Requirements on each
-# machine: rustup, protoc, uv with Python 3.13, node, and on Linux udisksctl
+# machine: rustup, protoc, uv with Python 3.13, node, and on Linux Zig 0.14,
+# cargo-zigbuild and udisksctl
 # (the small ext4 fixture volume is mounted through udisks, without root) and
 # on macOS hdiutil and tmux.
 
@@ -164,6 +165,14 @@ platform_run() {
   export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_RELEASE_DEBUG=0
   export CARGO_TARGET_DIR="$CACHE/target-$platform"
   target="$CARGO_TARGET_DIR/release"
+  local -a build=(build)
+  if [ "$platform" = linux-x64 ]; then
+    # Use the same glibc floor as gmaxd for both executables under acceptance.
+    command -v zig >/dev/null || fail "zig is required for the glibc 2.28 target"
+    command -v cargo-zigbuild >/dev/null || fail "cargo-zigbuild is required"
+    build=(zigbuild --target x86_64-unknown-linux-gnu.2.28)
+    target="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
+  fi
   binary="$target/gmax-bounded-maintenance"
 
   [ -f lance-maintenance/uv.lock ] || fail "the exported tree has no lance-maintenance lock"
@@ -179,12 +188,12 @@ platform_run() {
   say "cargo test (engine, qualification)"
   cargo test --profile release --locked --manifest-path "$manifest" --features engine,qualification --no-fail-fast
   say "build qualification executable"
-  cargo build --profile release --locked --manifest-path "$manifest" --features engine,qualification
+  cargo "${build[@]}" --profile release --locked --manifest-path "$manifest" --features engine,qualification
   say "fault acceptance"
   GMAX_BOUNDED_NATIVE_EXECUTABLE="$binary" GMAX_BOUNDED_FAULT_EVIDENCE="$out/fault-acceptance.json" \
     "$env_python" -I tests/native/bounded_native_fault_acceptance.py
   say "build shipping executable"
-  cargo build --profile release --locked --manifest-path "$manifest" --features engine
+  cargo "${build[@]}" --profile release --locked --manifest-path "$manifest" --features engine
   cp "$binary" "$out/gmax-bounded-maintenance"
   "$binary" --capabilities > "$out/capabilities.json"
   echo release > "$out/build-profile.txt"

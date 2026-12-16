@@ -66,60 +66,57 @@ fn command_target(argv: &[String], cwd: &str) -> String {
     cwd.to_string()
 }
 
-struct Store {
-    prefix: String,
-    home: String,
+use crate::storage::Route as Store;
+
+pub fn read_stores() -> anyhow::Result<Vec<Store>> {
+    crate::storage::routes(&shared_root().join("stores.json"))
 }
 
-fn read_stores() -> Vec<Store> {
-    let Ok(raw) = std::fs::read_to_string(shared_root().join("stores.json")) else { return vec![] };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return vec![] };
-    v.get("stores")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|s| Some(Store { prefix: s.get("prefix")?.as_str()?.into(), home: s.get("home")?.as_str()?.into() }))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn volume_of(p: &str) -> Option<String> {
+pub fn volume_of(p: &str) -> Option<String> {
     let r = node_path::resolve(p);
     let parts: Vec<&str> = r.split('/').collect();
     (parts.get(1) == Some(&"Volumes") && parts.get(2).is_some_and(|s| !s.is_empty())).then(|| format!("/Volumes/{}", parts[2]))
 }
 
-enum Match {
+pub enum Match {
     Primary,
     Store(Store),
     Offline(Store, String),
 }
 
 /// `matchStore`.
-fn match_store(target: &str) -> Match {
-    let mut stores = read_stores();
+pub fn match_store(target: &str) -> anyhow::Result<Match> {
+    let mut stores = read_stores()?;
     if stores.is_empty() {
-        return Match::Primary;
+        return Ok(Match::Primary);
     }
     stores.sort_by_key(|s| std::cmp::Reverse(node_path::resolve(&s.prefix).encode_utf16().count()));
     for cand in candidates(target) {
         if let Some(i) = stores.iter().position(|s| within(&cand, &node_path::resolve(&s.prefix))) {
             let store = stores.swap_remove(i);
+            crate::storage::ordinary(&store.home)?;
             let volume = volume_of(&store.home).or_else(|| volume_of(&store.prefix));
             if let Some(v) = volume
                 && !Path::new(&v).exists()
             {
-                return Match::Offline(store, v);
+                return Ok(Match::Offline(store, v));
             }
-            return Match::Store(store);
+            return Ok(Match::Store(store));
         }
     }
-    Match::Primary
+    Ok(Match::Primary)
 }
 
 /// `selectHome()`. `Err` is the exit code after the offline-drive refusal.
 pub fn select(argv: &[String]) -> Result<(), i32> {
+    let refuse = |e: anyhow::Error| {
+        super::out::stderr(&format!("gmax: {e}\n"));
+        2
+    };
+    crate::storage::ordinary(global_root()).map_err(refuse)?;
+    if let Some(store) = option_value(argv, &["--store"]).or_else(|| std::env::var("GMAX_STORE").ok().filter(|v| !v.is_empty())) {
+        crate::storage::ordinary(store).map_err(refuse)?;
+    }
     if std::env::var_os("GMAX_HOME").is_some_and(|v| !v.is_empty()) {
         return Ok(());
     }
@@ -128,7 +125,7 @@ pub fn select(argv: &[String]) -> Result<(), i32> {
     if matches!(first, Some("mcp" | "status")) || matches!(explicit.as_deref(), Some("recover" | "fts-refresh" | "compact")) {
         return Ok(());
     }
-    match match_store(&command_target(argv, &physical_cwd())) {
+    match match_store(&command_target(argv, &physical_cwd())).map_err(refuse)? {
         Match::Primary => Ok(()),
         Match::Offline(store, volume) => {
             super::out::stderr(&format!(

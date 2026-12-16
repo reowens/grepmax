@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// After `npm version` has pushed v<version>: rebuild the archive the way
-// release.yml rebuilds it, pack the 5 native gmax platform packages that
-// scripts/assemble-gmaxd.mjs --release assembled, write the source receipt,
-// attach all of them to a draft GitHub release and print the release.yml
-// dispatch.
+// Prepare one npm package and five versioned GitHub downloads. The same
+// download records go into the wrapper and the approved release receipt.
+const { archiveName } = require('./native-download.cjs');
 const crypto = require('node:crypto');
+const { MANIFEST, EXECUTABLE, hashFile: sha256File, regularFile, verifyAssets } = require('./gmax-assets.cjs');
+const { PLATFORMS } = require('./gmaxd-acceptance.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -14,7 +14,7 @@ const { spawnSync } = require('node:child_process');
 const REPO = 'reowens/grepmax';
 const NATIVE_FILES = ['manifest.json', 'acceptance.json', 'THIRD-PARTY-NOTICES.txt',
   'gmax-bounded-maintenance-darwin-arm64', 'gmax-bounded-maintenance-linux-x64'];
-const GMAXD_PLATFORMS = ['darwin-arm64', 'linux-x64-gnu', 'linux-arm64-gnu', 'linux-x64-musl', 'linux-arm64-musl'];
+const GMAXD_PLATFORMS = Object.keys(PLATFORMS);
 const USAGE = 'Usage: node scripts/release-draft.cjs [--dry-run] [--dispatch] [--native <dir>] [--gmaxd <dir>] [--out <dir>] [--notes-file <file>]';
 
 function parseArgs(argv) {
@@ -71,13 +71,13 @@ function nativeRefusal(nativeDir) {
 }
 
 // What assemble-gmaxd.mjs writes: the manifest, the acceptance and 1
-// package folder per platform. Their contents are checked by
+// payload folder per platform. Their contents are checked by
 // prepare-gmaxd-manifest.cjs --required in the build.
 function gmaxdRefusal(gmaxdDir) {
   const isFile = file => fs.statSync(file, { throwIfNoEntry: false })?.isFile();
   const missing = ['manifest.json', 'acceptance.json'].filter(name => !isFile(path.join(gmaxdDir, name)))
-    .concat(GMAXD_PLATFORMS.filter(key => !isFile(path.join(gmaxdDir, key, 'package.json'))).map(key => `${key}/`));
-  return missing.length ? `Assembled native gmax packages missing in ${gmaxdDir}: ${missing.join(', ')}; run scripts/assemble-gmaxd.mjs --release` : null;
+    .concat(GMAXD_PLATFORMS.filter(key => !isFile(path.join(gmaxdDir, key, MANIFEST))).map(key => `${key}/`));
+  return missing.length ? `Assembled native gmax payloads missing in ${gmaxdDir}: ${missing.join(', ')}; run scripts/assemble-gmaxd.mjs --release` : null;
 }
 
 // npm 11 prints a list of packed packages; npm 12 prints them keyed by name.
@@ -120,11 +120,13 @@ function remoteRefusal({ tag, commit, git, gh }) {
   return null;
 }
 
-// `platforms` names each native package's archive and SHA-256; release.yml
-// verifies and publishes them before the main package.
+function downloadTable(platforms) {
+  return Object.fromEntries(platforms.map(({ key, archive, size, sha256 }) => [key, { archive, size, sha256 }]));
+}
+
 function receiptText({ version, commit, archive, sha256, platforms }) {
   const receipt = { version, sourceCommit: commit, gitTag: `v${version}`, archive, sha256 };
-  if (platforms) receipt.platforms = Object.fromEntries(platforms.map(p => [p.name, { archive: p.archive, sha256: p.sha256 }]));
+  if (platforms) receipt.downloads = downloadTable(platforms);
   return `${JSON.stringify(receipt, null, 2)}\n`;
 }
 
@@ -133,23 +135,13 @@ function releaseCreateArgs({ tag, version, archivePath, receiptPath, notesFile, 
     ...(notesFile ? ['--notes-file', notesFile] : ['--notes', '']), archivePath, ...platforms.map(p => p.archivePath), receiptPath];
 }
 
-function dispatchArgs({ version, commit, sha256 }) {
+function dispatchArgs({ version, commit, sha256, receiptSha256 }) {
   return ['workflow', 'run', 'release.yml', '--repo', REPO, '--ref', 'main',
-    '-f', `version=${version}`, '-f', `source_commit=${commit}`, '-f', `archive_sha256=${sha256}`];
+    '-f', `version=${version}`, '-f', `source_commit=${commit}`, '-f', `archive_sha256=${sha256}`, '-f', `receipt_sha256=${receiptSha256}`];
 }
 
 function shellLine(args) {
   return ['gh', ...args].map(arg => /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`).join(' ');
-}
-
-function sha256File(file) {
-  const digest = crypto.createHash('sha256');
-  const descriptor = fs.openSync(file, 'r');
-  try {
-    const buffer = Buffer.alloc(8 * 1024 ** 2);
-    for (let read; (read = fs.readSync(descriptor, buffer)) > 0;) digest.update(buffer.subarray(0, read));
-  } finally { fs.closeSync(descriptor); }
-  return digest.digest('hex');
 }
 
 function tarSha256(file) {
@@ -175,48 +167,80 @@ function buildRelease({ root, commit, version, nativeDir, gmaxdDir, outDir, pnpm
     const inSource = { cwd: source, stdio: ['ignore', 'pipe', 'pipe'] };
     log('Installing locked build tools');
     must(pnpm[0], [...pnpm.slice(1), 'install', '--frozen-lockfile', '--ignore-scripts'], inSource);
-    log('Building');
-    must('node', ['scripts/prepare-lance-runtime.cjs'], inSource);
-    must(pnpm[0], [...pnpm.slice(1), 'exec', 'tsc'], inSource);
-    for (const name of ['dist/bin.js', 'dist/index.js', 'dist/launcher.js']) fs.chmodSync(path.join(source, name), 0o755);
-    must('node', ['scripts/prepare-bounded-runtime.cjs', native, 'dist/vendor/maintenance', '--required'], inSource);
+    log('Preparing native wrapper');
+    must('node', ['scripts/prepare-bounded-runtime.cjs', native, path.join(work, 'helpers'), '--required'], inSource);
     must('node', ['scripts/prepare-gmaxd-manifest.cjs', path.join(gmaxd, 'manifest.json'), '--required'], inSource);
-    log('Packing');
     fs.mkdirSync(outDir, { recursive: true });
+    const platforms = packPlatforms({ gmaxdDir, version, outDir, log, helpers: path.join(work, 'helpers') });
+    const table = path.join(work, 'downloads.json');
+    fs.writeFileSync(table, JSON.stringify(downloadTable(platforms)));
+    must('node', ['scripts/prepare-npm-entry.cjs', table], inSource);
+    log('Packing grepmax');
     const metadata = packMetadata(must('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], inSource));
     const archive = `grepmax-${version}.tgz`;
     if (metadata.filename !== archive || metadata.name !== 'grepmax' || metadata.version !== version) {
       throw new Error(`npm pack produced ${metadata.filename}, expected ${archive}`);
     }
     const packed = new Set(metadata.files.map(file => file.path));
-    const absent = NATIVE_FILES.filter(name => !packed.has(`dist/vendor/maintenance/${name}`));
-    absent.push(...['manifest.json', 'acceptance.json'].filter(name => !packed.has(`dist/vendor/gmaxd/${name}`)).map(name => `dist/vendor/gmaxd/${name}`));
-    if (absent.length) throw new Error(`Archive lacks native payloads: ${absent.join(', ')}`);
+    const required = ['dist/gmax', 'scripts/postinstall.js', 'scripts/native-download.cjs', 'scripts/gmax-assets.cjs',
+      ...['manifest.json', 'acceptance.json', 'downloads.json'].map(name => `dist/vendor/gmaxd/${name}`)];
+    for (const name of required) if (!packed.has(name)) throw new Error(`Missing npm file: ${name}`);
+    for (const name of packed) {
+      if ((name.startsWith('dist/') && !required.includes(name)) || name.startsWith('native/'))
+        throw new Error(`Unexpected npm payload: ${name}`);
+    }
     const archivePath = path.join(outDir, archive);
-    const platforms = packPlatforms({ gmaxdDir, version, outDir, log });
     return { archive, archivePath, sha256: sha256File(archivePath), tarSha256: tarSha256(archivePath), platforms };
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 }
 
-// Packs each assembled platform package after checking its binary against
-// the manifest the main archive carries, so the 8 archives describe 1 build.
-function packPlatforms({ gmaxdDir, version, outDir, log = () => {} }) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(gmaxdDir, 'manifest.json'), 'utf8'));
+function checkHelperGlibc(file, exec = run) {
+  // Existing helper receipts pin bytes but predate the application's glibc floor.
+  const tool = process.platform === 'darwin' ? 'greadelf' : 'readelf';
+  const info = must(tool, ['--version-info', '--wide', file], { env: { ...process.env, LC_ALL: 'C' } }, exec);
+  const versions = [...info.matchAll(/\bName:\s+GLIBC_(\S+)/g)].map(m => m[1]);
+  if (!versions.length) throw Error('Cannot determine the Linux x64 maintenance helper glibc requirements');
+  // Report the highest requirement even when the ELF lists older ones first.
+  for (const version of versions.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))) {
+    const [major, minor, patch = 0] = version.split('.').map(Number);
+    if (!/^\d+\.\d+(?:\.\d+)?$/.test(version) || major !== 2 || minor > 28 || (minor === 28 && patch > 0))
+      throw Error(`Linux x64 maintenance helper requires GLIBC_${version}. Rebuild for glibc 2.28 before packing.`);
+  }
+}
+
+// Only inventory-listed regular files go into a GitHub archive. Match the
+// helper for this host to the separately qualified maintenance artifacts.
+function packPlatforms({ gmaxdDir, version, outDir, log = () => {}, helpers }) {
+  const manifest = JSON.parse(fs.readFileSync(regularFile(gmaxdDir, 'manifest.json')));
+  if (manifest.version !== version) throw new Error('Native manifest version mismatch');
   const checked = GMAXD_PLATFORMS.map(key => {
     const dir = path.join(gmaxdDir, key);
     const entry = manifest.binaries?.[key];
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-    if (!entry || pkg.name !== entry.package || pkg.version !== version) throw new Error(`${dir} is not ${entry?.package ?? key}@${version}`);
-    if (sha256File(path.join(dir, entry.file)) !== entry.sha256) throw new Error(`${dir}/${entry.file} does not match the manifest`);
-    return { dir, pkg };
+    if (entry?.file !== EXECUTABLE || sha256File(regularFile(dir, EXECUTABLE)) !== entry.sha256)
+      throw new Error(`${dir}/${EXECUTABLE} does not match the manifest`);
+    return { key, dir };
   });
-  return checked.map(({ dir, pkg }) => {
-    log(`Packing ${pkg.name}`);
-    const metadata = packMetadata(must('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', outDir], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }));
-    const archive = `${pkg.name}-${version}.tgz`;
-    if (metadata.filename !== archive) throw new Error(`npm pack produced ${metadata.filename}, expected ${archive}`);
-    const archivePath = path.join(outDir, archive);
-    return { name: pkg.name, archive, archivePath, sha256: sha256File(archivePath) };
+  return checked.map(({ key, dir }) => {
+    const assets = verifyAssets(dir, manifest, key);
+    if (key === 'linux-x64-gnu')
+      checkHelperGlibc(regularFile(dir, 'dist/vendor/maintenance/gmax-bounded-maintenance-linux-x64'));
+    const helper = { 'linux-x64-gnu': 'linux-x64', 'darwin-arm64': 'darwin-arm64' }[key];
+    if (helper && helpers) {
+      for (const name of NATIVE_FILES.filter(n => !n.startsWith('gmax-bounded-') || n.endsWith(helper))) {
+        const record = assets.files.find(f => f.path === 'dist/vendor/maintenance/' + name);
+        if (record?.sha256 !== sha256File(regularFile(helpers, name)))
+          throw new Error(`Missing or mismatched qualified helper for ${key}: ${name}`);
+      }
+    }
+    const archive = archiveName(version, key);
+    const archivePath = path.resolve(outDir, archive);
+    const files = [MANIFEST, ...assets.files.map(f => f.path)];
+    if (files.some(f => f.startsWith('-'))) throw new Error('Invalid archive path');
+    log(`Packing GitHub asset ${archive}`);
+    must('tar', ['-czf', archivePath, '--', ...files], {
+      cwd: dir, env: { PATH: '/usr/bin:/bin', COPYFILE_DISABLE: '1' },
+    });
+    return { key, archive, archivePath, size: fs.statSync(archivePath).size, sha256: sha256File(archivePath) };
   });
 }
 
@@ -258,19 +282,20 @@ function main(argv, { root = path.resolve(__dirname, '..'), exec = run, build = 
   const built = build({ root, ...checked, nativeDir, gmaxdDir, outDir, pnpm, log: line => print(`==> ${line}`) });
   const receiptPath = path.join(outDir, 'release-SOURCE-ARTIFACT.json');
   fs.writeFileSync(receiptPath, receiptText({ ...checked, ...built }));
+  const receiptSha256 = sha256File(receiptPath);
   print(`==> Archive ${built.archivePath}\n    sha256 ${built.sha256}\n    uncompressed tar sha256 ${built.tarSha256}`);
   for (const p of built.platforms ?? []) print(`==> Archive ${p.archivePath}\n    sha256 ${p.sha256}`);
   print(`==> Receipt ${receiptPath}`);
 
   const create = releaseCreateArgs({ ...checked, ...built, receiptPath, notesFile: options.notesFile });
-  const dispatch = dispatchArgs({ ...checked, ...built });
+  const dispatch = dispatchArgs({ ...checked, ...built, receiptSha256 });
   if (options.dryRun) {
     print(`==> Dry run: no GitHub writes. Would run:\n    ${shellLine(create)}`);
   } else {
     required('gh', create);
     const view = JSON.parse(required('gh', ['release', 'view', checked.tag, '--repo', REPO, '--json', 'isDraft,assets']));
     const digests = Object.fromEntries(view.assets.map(asset => [asset.name, asset.digest]));
-    if (!view.isDraft || digests[built.archive] !== `sha256:${built.sha256}` || digests['release-SOURCE-ARTIFACT.json'] !== `sha256:${sha256File(receiptPath)}` ||
+    if (!view.isDraft || digests[built.archive] !== `sha256:${built.sha256}` || digests['release-SOURCE-ARTIFACT.json'] !== `sha256:${receiptSha256}` ||
         (built.platforms ?? []).some(p => digests[p.archive] !== `sha256:${p.sha256}`)) {
       throw new Error(`Draft ${checked.tag} does not hold the built archives and receipt; inspect it before dispatching`);
     }
@@ -286,7 +311,7 @@ function main(argv, { root = path.resolve(__dirname, '..'), exec = run, build = 
 
 module.exports = { parseArgs, releaseToolchain, toolchainRefusal, nativeRefusal, gmaxdRefusal, checkPreconditions, remoteRefusal,
   versionNotice, packMetadata, receiptText, releaseCreateArgs, dispatchArgs, shellLine, buildRelease, packPlatforms, tarSha256, main,
-  NATIVE_FILES, GMAXD_PLATFORMS, REPO };
+  checkHelperGlibc, NATIVE_FILES, GMAXD_PLATFORMS, REPO };
 if (require.main === module) {
   try { main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

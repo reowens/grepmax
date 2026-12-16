@@ -9,6 +9,7 @@ import {
   isOnnxFallbackCompatible,
 } from "../index/embedding-generation";
 import { embeddingReuseKey } from "../index/embedding-reuse";
+import { assertOrdinarySources } from "../index/private-root";
 import {
   chunkSourceWithSkeleton,
   prepareChunks,
@@ -320,6 +321,7 @@ export class WorkerOrchestrator {
       toEmbed.push(idx);
     });
 
+    assertOrdinarySources([absolutePath]);
     const embedStart = performance.now();
     const embedded: HybridResult[] = input.remoteEmbedding
       ? []

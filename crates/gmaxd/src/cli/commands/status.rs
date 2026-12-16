@@ -4,7 +4,7 @@
 use super::style::{bold, cyan, dim, green, red, yellow};
 use super::{ago, date_parse, embed_mode, flag, iso, legacy_notice, now_ms, opt_str, shorten_path, uncaught};
 use crate::cli::footer::{format_index_state_footer, format_watch_queue, truthy};
-use crate::cli::home::{cwd, global_root, shared_root};
+use crate::cli::home::{cwd, global_root};
 use crate::cli::ipc;
 use crate::cli::out::{json_stringify, log, to_fixed, warn};
 use crate::cli::parse::Invocation;
@@ -68,21 +68,12 @@ pub(crate) fn is_locked() -> bool {
 }
 
 /// `storeInventory()`.
-fn store_inventory() -> Vec<Value> {
-    let Ok(raw) = std::fs::read_to_string(shared_root().join("stores.json")) else { return vec![] };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return vec![] };
-    let stores: Vec<(String, String)> = v
-        .get("stores")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|s| Some((s.get("prefix")?.as_str()?.to_string(), s.get("home")?.as_str()?.to_string()))).collect())
-        .unwrap_or_default();
-    let volume_of = |p: &str| {
-        let r = crate::walk::node_path::resolve(p);
-        let parts: Vec<&str> = r.split('/').collect();
-        (parts.get(1) == Some(&"Volumes") && parts.get(2).is_some_and(|s| !s.is_empty())).then(|| format!("/Volumes/{}", parts[2]))
-    };
+fn store_inventory() -> anyhow::Result<Vec<Value>> {
+    let stores = crate::cli::home::read_stores()?;
+    use crate::cli::home::volume_of;
     let mut homes: Vec<Obj> = vec![];
-    for (prefix, home) in stores {
+    for crate::storage::Route { prefix, home } in stores {
+        if crate::storage::ordinary(&home).is_err() { continue; }
         let home = crate::walk::node_path::resolve(&home);
         if let Some(prior) = homes.iter_mut().find(|h| h["home"] == json!(home)) {
             if let Some(Value::Array(p)) = prior.get_mut("prefixes") {
@@ -114,7 +105,7 @@ fn store_inventory() -> Vec<Value> {
         }
         homes.push(item);
     }
-    homes.into_iter().map(Value::Object).collect()
+    Ok(homes.into_iter().map(Value::Object).collect())
 }
 
 fn worker_threads_setting(v: Option<&Value>) -> Value {
@@ -378,6 +369,7 @@ fn saved_worker_notice(view: &View, saved: Option<&Value>) -> Option<String> {
 /// `projectState(project, watcher)`.
 fn project_state(p: &Project, watcher: Option<&String>) -> &'static str {
     match p.entry.status.as_deref().unwrap_or("indexed") {
+        "registered" => "registered",
         "pending" => "pending",
         "error" => "error",
         _ => match watcher.map(String::as_str) {
@@ -439,7 +431,7 @@ fn status(inv: &Invocation) -> anyhow::Result<i32> {
     let projects: Vec<Project> = entries.into_iter().zip(raws).map(|(entry, raw)| Project { entry, raw }).collect();
     let indexing = is_locked();
     let current_root = find_project_root(&cwd());
-    let stores = store_inventory();
+    let stores = store_inventory()?;
 
     let view = match load_view(&projects) {
         Ok(v) => v,
@@ -561,6 +553,7 @@ fn status(inv: &Invocation) -> anyhow::Result<i32> {
         let root = &p.entry.root;
         let watcher = view.watchers.get(root);
         let mut status = match p.entry.status.as_deref().unwrap_or("indexed") {
+            "registered" => yellow("registered"),
             "pending" => yellow("pending"),
             "error" => red("error"),
             _ => match watcher.map(String::as_str) {

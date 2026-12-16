@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { extname } from "node:path";
 import { INDEXABLE_EXTENSIONS, MAX_FILE_SIZE_BYTES } from "../../config";
 import { resolveContainedPath } from "./path-containment";
+import { privateRootBlocked, PRIVATE_REFUSAL } from "../index/private-root";
 
 export function computeBufferHash(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
@@ -31,6 +32,10 @@ export async function readFileSnapshot(
         verifyExistingTarget: true,
       })
     : filePath;
+  const admit = () => {
+    if (privateRootBlocked(path.dirname(resolved))) throw new Error(PRIVATE_REFUSAL);
+  };
+  admit();
   const handle = await fs.promises.open(
     resolved,
     fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
@@ -77,6 +82,7 @@ export async function readFileSnapshot(
         throw new Error("File identity changed during read");
       }
     }
+    admit();
     return { buffer, mtimeMs: after.mtimeMs, size: after.size };
   } finally {
     await handle.close();

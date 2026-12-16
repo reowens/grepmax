@@ -16,14 +16,6 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  return {
-    ...actual,
-    execSync: vi.fn(() => "/usr/local/bin/gmax\n"),
-  };
-});
-
 import { installDroid, uninstallDroid } from "../src/commands/droid";
 
 function factoryDir(): string {
@@ -61,6 +53,24 @@ describe("droid install settings safety", () => {
     expect(fs.existsSync(path.join(factoryDir(), "hooks", "gmax"))).toBe(false);
   });
 
+  it("migrates once and keeps custom commands in the same entry", async () => {
+    const custom = { type: "command", command: `echo ${gmaxStartCmd()}` };
+    const entry = {
+      matcher: "startup|resume",
+      hooks: [{ type: "command", command: gmaxStartCmd(), timeout: 10 }, custom],
+    };
+    fs.writeFileSync(settingsPath(), JSON.stringify({ hooks: { SessionStart: [entry] } }));
+    for (let i = 0; i < 2; i++)
+      await installDroid.parseAsync([], { from: "user" });
+    const hooks = () => JSON.parse(fs.readFileSync(settingsPath(), "utf8")).hooks;
+    expect(hooks().SessionStart).toEqual([{
+      ...entry, hooks: [{ type: "command", command: "gmax hook droid-start", timeout: 10 }, custom],
+    }]);
+    expect(hooks().SessionEnd).toHaveLength(1);
+    await uninstallDroid.parseAsync([], { from: "user" });
+    expect(hooks()).toEqual({ SessionStart: [{ ...entry, hooks: [custom] }] });
+  });
+
   it("preserves existing non-gmax hooks on install", async () => {
     const userHook = {
       hooks: {
@@ -80,7 +90,9 @@ describe("droid install settings safety", () => {
     expect(cmds).toContain("node /other/thing.js");
     expect(after.myCustomSetting).toBe(42);
     // ...and gmax's hook is added.
-    expect(cmds.some((c: string) => c.includes("gmax_start.js"))).toBe(true);
+    expect(cmds).toContain("gmax hook droid-start");
+    expect(after.hooks.SessionEnd[0].hooks[0].command).toBe("gmax hook droid-stop");
+    expect(fs.existsSync(path.join(factoryDir(), "hooks", "gmax"))).toBe(false);
     expect(after.enableHooks).toBe(true);
   });
 });

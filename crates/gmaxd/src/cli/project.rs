@@ -68,8 +68,10 @@ pub fn ensure_project_paths(start: &str) -> ProjectPaths {
     let global = global_root();
     let lancedb = global.join("lancedb");
     let cache = global.join("cache");
-    let _ = std::fs::create_dir_all(&lancedb);
-    let _ = std::fs::create_dir_all(&cache);
+    if crate::storage::ordinary(&lancedb).is_ok() && crate::storage::ordinary(&cache).is_ok() {
+        let _ = std::fs::create_dir_all(&lancedb);
+        let _ = std::fs::create_dir_all(&cache);
+    }
     ProjectPaths {
         root,
         data_dir: global.to_string_lossy().into_owned(),
@@ -105,7 +107,7 @@ pub fn resolve_project_root(arg: &str) -> anyhow::Result<String> {
 
 /// `resolveRootOrExit(arg)`: `None` once the error is printed (exit 1).
 pub fn resolve_root_or_exit(arg: Option<&str>) -> Option<String> {
-    match arg.filter(|a| !a.is_empty()) {
+    let root = match arg.filter(|a| !a.is_empty()) {
         None => Some(cwd()),
         Some(a) => match resolve_project_root(a) {
             Ok(r) => Some(r),
@@ -114,7 +116,12 @@ pub fn resolve_root_or_exit(arg: Option<&str>) -> Option<String> {
                 None
             }
         },
+    }?;
+    if crate::walk::private::blocked(&root) {
+        out::error(crate::walk::private::READ_REFUSAL);
+        return None;
     }
+    Some(root)
 }
 
 /// `s.padEnd(n)` in UTF-16 units.

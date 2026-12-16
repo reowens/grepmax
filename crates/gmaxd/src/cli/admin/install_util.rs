@@ -7,9 +7,6 @@ use crate::cli::out::{error, node_fs_error};
 use crate::walk::node_path;
 use serde_json::Value;
 use std::process::{Command, Stdio};
-
-/// `String(v)`.
-pub use crate::cli::store_access::js_string as js_string_of;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// A JavaScript error: its name, message and the own properties
@@ -142,16 +139,6 @@ pub fn truthy(v: Option<&Value>) -> bool {
     }
 }
 
-/// `typeof v` for a JSON value, as V8 names it in a TypeError.
-pub fn js_type(v: &Value) -> &'static str {
-    match v {
-        Value::String(_) => "string",
-        Value::Number(_) => "number",
-        Value::Bool(_) => "boolean",
-        _ => "object",
-    }
-}
-
 /// `JSON.parse(text)`.
 pub fn parse_json(text: &str) -> Result<Value, JsError> {
     super::jsobj::js_parse(text).ok_or_else(|| JsError::json(text))
@@ -260,6 +247,14 @@ pub fn resolve_gmax_bin(pipe_stderr: bool) -> String {
 
 /// `loadSkill()`: the package's SKILL.md, else `fallback` joined by lines.
 pub fn load_skill(fallback: &[&str]) -> String {
+    if let Some(payload) = crate::assets::current() {
+        return payload.verified("plugins/grepmax/skills/grepmax/SKILL.md")
+            .and_then(|path| Ok(std::fs::read_to_string(path)?))
+            .unwrap_or_else(|e| {
+                eprintln!("gmax: {e:#}");
+                fallback.join("\n")
+            });
+    }
     let path = join(&[&package_root(), "plugins", "grepmax", "skills", "grepmax", "SKILL.md"]);
     read(&path).unwrap_or_else(|_| fallback.join("\n"))
 }

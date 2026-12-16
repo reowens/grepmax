@@ -1,6 +1,6 @@
 // Ship the pinned official JavaScript runtime without its unused optional
 // provider manifests. Its native binaries are development dependencies: the
-// TypeScript build is the harnesses' reference, and the published package runs
+// optional tools build uses them, and the published package runs
 // the native gmax binary, which never loads them.
 const fs = require("node:fs");
 const path = require("node:path");
@@ -18,10 +18,9 @@ for (const [name, version] of Object.entries(sdk.optionalDependencies)) {
     throw new Error(`Native runtime pin mismatch: ${name}`);
   }
 }
-// The vendored runtime serves the TypeScript build, the harnesses'
-// reference, so its dependencies are development ones.
+// Only local tooling uses the vendored SDK and its dependencies.
 for (const name of Object.keys(sdk.dependencies)) {
-  if (!manifest.dependencies[name] && !manifest.devDependencies[name]) throw new Error(`Missing Lance runtime dependency: ${name}`);
+  if (!manifest.dependencies?.[name] && !manifest.devDependencies[name]) throw new Error(`Missing Lance runtime dependency: ${name}`);
 }
 // Isolated candidate builds use the same pin/dependency/provenance checks.
 const target = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, "dist", "vendor", "lancedb");

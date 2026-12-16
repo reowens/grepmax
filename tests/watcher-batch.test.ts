@@ -268,7 +268,7 @@ describe("flushBatchToDb", () => {
       {
         reindexed: 1,
         changedIds: ["v1"],
-        vectors: [{ id: "v1" }] as any[],
+        vectors: [{ id: "v1", path: "/old.ts" }] as any[],
         deletes: ["/old.ts"],
         metaUpdates: new Map(),
         metaDeletes: [],

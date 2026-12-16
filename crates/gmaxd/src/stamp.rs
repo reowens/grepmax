@@ -11,6 +11,7 @@ use std::fmt::Arguments;
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// `state.atLineStart` for stdout and stderr.
@@ -92,25 +93,47 @@ pub fn err(args: Arguments) {
     }
 }
 
-/// `performShutdown`'s `mark(name)`: a step that took 1 s or more is named
-/// with its time as the next starts.
+/// Keep the normal slow-step log and use stderr for opt-in benchmark timings.
 pub struct Stages {
     name: &'static str,
-    at: std::time::Instant,
+    at: Instant,
+    started: Instant,
+    benchmark: bool,
 }
 
 impl Stages {
-    pub fn start() -> Self {
-        Stages { name: "start", at: std::time::Instant::now() }
+    pub fn start(name: &'static str) -> Self {
+        let started = Instant::now();
+        let benchmark = std::env::var_os("GMAX_BENCH_TIMING").is_some_and(|v| v == "1");
+        Self { name, at: started, started, benchmark }
     }
 
     pub fn mark(&mut self, name: &'static str) {
-        let ms = self.at.elapsed().as_millis();
-        if ms >= 1000 {
-            println!("[daemon] shutdown step {} took {:.1}s", self.name, ms as f64 / 1000.0);
-        }
-        *self = Stages { name, at: std::time::Instant::now() };
+        self.log_step(self.at.elapsed());
+        self.name = name;
+        self.at = Instant::now();
     }
+
+    pub fn finish(self) {
+        let now = Instant::now();
+        self.log_step(now - self.at);
+        if self.benchmark {
+            log_shutdown_timing("total", now - self.started);
+        }
+    }
+
+    fn log_step(&self, elapsed: Duration) {
+        if elapsed >= Duration::from_secs(1) {
+            println!("[daemon] shutdown step {} took {:.1}s", self.name, elapsed.as_secs_f64());
+        }
+        if self.benchmark {
+            log_shutdown_timing(self.name, elapsed);
+        }
+    }
+}
+
+fn log_shutdown_timing(name: &str, elapsed: Duration) {
+    eprintln!("[gmaxd] bench shutdown {name}: {:.3} ms", elapsed.as_secs_f64() * 1000.0);
 }
 
 #[cfg(test)]

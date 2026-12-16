@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { ordinaryStore } from "./store-policy";
 import { PATHS } from "../../config";
 import { readGlobalConfig } from "../index/index-config";
 
@@ -23,6 +24,7 @@ export interface QueryLogEntry {
  * Disabled by default. Enable with: gmax config --set queryLog=true
  */
 export function logQuery(entry: QueryLogEntry): void {
+  if (!ordinaryStore(LOG_PATH)) return;
   try {
     if (!readGlobalConfig().queryLog) return;
 

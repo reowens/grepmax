@@ -146,7 +146,7 @@ async function main() {
   });
   if (values.help) {
     console.log(
-      "node scripts/eval-document-scopes.cjs --fixture <frozen-json> --sha256 <digest> --root <project> --entry <installed/dist/launcher.js> --output <new-json> --narrow-prefix <relative-directory> [--narrow-prefix <directory>]",
+      "node scripts/eval-document-scopes.cjs --fixture <frozen-json> --sha256 <digest> --root <project> --entry <installed/dist/gmax> --output <new-json> --narrow-prefix <relative-directory> [--narrow-prefix <directory>]",
     );
     return;
   }

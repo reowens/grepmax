@@ -217,6 +217,57 @@ describe("writeRows", () => {
     return { db, calls };
   };
 
+  it.each(["insert", "patch"])("refuses a queued %s if an ancestor was marked", async (action) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-queued-"));
+    try {
+      const { db, calls } = writer(true);
+      const record = { ...moved, path: path.join(root, "src", "a.ts") };
+      fs.writeFileSync(path.join(root, ".gmax-private"), "");
+      await expect(writeRows(db, {
+        records: action === "insert" ? [record] : [],
+        patches: action === "patch" ? [{ id: "stored", record }] : [],
+        keptIds: [],
+      }, [record.path])).rejects.toThrow(/private root policy/);
+      expect(calls).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a queued source replaced with a symlink", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-queued-"));
+    try {
+      const { db, calls } = writer(true);
+      const record = { ...moved, path: path.join(root, "file.ts") };
+      fs.symlinkSync(path.join(root, "missing.ts"), record.path);
+      await expect(writeRows(db, { records: [record], patches: [], keptIds: [] }, []))
+        .rejects.toThrow(/private root policy/);
+      expect(calls).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([true, false])("rechecks queued inserts after an awaited patch (patched=%s)", async (patched) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-queued-"));
+    try {
+      const { db, calls } = writer(patched);
+      const record = { ...moved, path: path.join(root, "a.ts") };
+      db.patchRowPositions = async () => {
+        fs.writeFileSync(path.join(root, ".gmax-private"), "");
+        return patched;
+      };
+      await expect(writeRows(db, {
+        records: patched ? [record] : [],
+        patches: [{ id: "stored", record }],
+        keptIds: [],
+      }, [record.path])).rejects.toThrow(/private root policy/);
+      expect(calls).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("patches, then inserts, then deletes, keeping the patched row", async () => {
     const { db, calls } = writer(true);
     const fresh = { ...moved, id: "fresh", content: "other" };
@@ -234,7 +285,7 @@ describe("writeRows", () => {
     expect(calls).toEqual(["patch", "insert", "delete"]);
     expect(db.patchRowPositions).toHaveBeenCalledWith([
       { id: "stored", start_line: 9, end_line: 10, chunk_index: 3 },
-    ]);
+    ], [moved.path]);
     expect(db.insertBatch).toHaveBeenCalledWith([fresh]);
     expect(db.deletePathsExcludingIds).toHaveBeenCalledWith(
       ["/repo/a.ts"],

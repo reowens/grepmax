@@ -1,7 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { nativeCli } from "../src/lib/utils/native-cli";
+
+const { nodeIsolationFlag } = require("../crates/gmaxd/check/cli/inputs.mjs");
 
 type RunResult = {
   engine: string;
@@ -20,7 +23,7 @@ type RunResult = {
 };
 
 type EngineConfig = {
-  name: string;
+  name: "old" | "new";
   bin: string;
 };
 
@@ -28,11 +31,6 @@ const DEFAULT_DATASET = path.resolve(
   __dirname,
   "../../opencode-old/packages/opencode/src",
 );
-const DEFAULT_OLD_BIN = path.resolve(
-  __dirname,
-  "../../old-gmax/dist/index.js",
-);
-const DEFAULT_NEW_BIN = path.resolve(__dirname, "../dist/index.js");
 const DEFAULT_RUNS = Number.parseInt(process.env.RUNS || "1", 10) || 1;
 
 function parseTimeOutput(stderr: string) {
@@ -62,8 +60,13 @@ function runTimedIndex(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): RunResult {
-  const cmd = [engine.bin, "index", "--reset"];
-  const timeCmd = ["/usr/bin/time", "-l", "node", ...cmd];
+  const cli = engine.name === "old"
+    ? [process.execPath, nodeIsolationFlag, engine.bin]
+    : [engine.bin];
+  // Register the copy in this run's empty store before timing the reset.
+  execFileSync(cli[0], [...cli.slice(1), "add", ".", "--no-index"], { cwd, env });
+  const cmd = [...cli, "index", "--reset"];
+  const timeCmd = ["/usr/bin/time", "-l", ...cmd];
   const proc = spawnSync(timeCmd[0], timeCmd.slice(1), {
     cwd,
     env,
@@ -87,8 +90,14 @@ function runTimedIndex(
 }
 
 function copyDataset(src: string, dest: string) {
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.cpSync(src, dest, { recursive: true });
+  const marker = path.join(src, ".gmax.json");
+  const git = path.join(src, ".git");
+  fs.cpSync(src, dest, {
+    recursive: true,
+    filter: (file) => file !== marker && file !== git,
+  });
+  // Bound root discovery even if TMPDIR is inside another checkout.
+  fs.mkdirSync(path.join(dest, ".git"));
 }
 
 function formatMb(kb?: number) {
@@ -101,9 +110,19 @@ function ensureDir(dir: string) {
 }
 
 function main() {
-  const dataset = path.resolve(process.env.DATASET || DEFAULT_DATASET);
-  const oldBin = path.resolve(process.env.OLD_BIN || DEFAULT_OLD_BIN);
-  const newBin = path.resolve(process.env.NEW_BIN || DEFAULT_NEW_BIN);
+  const reference = require("./reference.cjs").reference();
+  const dataset = fs.realpathSync(process.env.DATASET || DEFAULT_DATASET);
+  if (process.env.OLD_BIN && fs.realpathSync(process.env.OLD_BIN) !== reference.entry)
+    throw new Error("Use GMAX_TS_REFERENCE to select the pinned TypeScript checkout");
+  const newBin = process.env.NEW_BIN
+    ? path.resolve(process.env.NEW_BIN)
+    : nativeCli();
+  const target = fs.realpathSync(newBin);
+  if (!fs.statSync(target).isFile() ||
+      target.startsWith(reference.root + path.sep) ||
+      /\.[cm]?js$/i.test(target))
+    throw new Error("Set GMAX_BIN to the prepared native gmax entry outside the reference");
+  fs.accessSync(newBin, fs.constants.X_OK);
   const runs = DEFAULT_RUNS;
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-bench-"));
@@ -116,10 +135,15 @@ function main() {
     GMAX_WORKER_TASK_TIMEOUT_MS:
       process.env.GMAX_WORKER_TASK_TIMEOUT_MS || "240000",
     GMAX_LOG_PLAIN: "1",
+    GMAX_NO_DAEMON: "1",
   };
+  for (const name of [
+    "GMAX_STORE", "GMAX_NODE_ENTRY", "GMAX_BIN", "NODE_PATH", "NODE_OPTIONS",
+  ])
+    delete env[name];
 
   const engines: EngineConfig[] = [
-    { name: "old", bin: oldBin },
+    { name: "old", bin: reference.entry },
     { name: "new", bin: newBin },
   ];
 
@@ -129,8 +153,15 @@ function main() {
     for (let i = 0; i < runs; i += 1) {
       const stageDir = path.join(tmpRoot, `${engine.name}-run-${i + 1}`);
       copyDataset(dataset, stageDir);
-      const run = runTimedIndex(engine, stageDir, env);
+      const run = runTimedIndex(engine, stageDir, {
+        ...env,
+        GMAX_HOME: `${stageDir}-store`,
+        ...(engine.name === "old"
+          ? { GMAX_PACKAGE_ROOT: reference.root, GMAX_NODE_ENTRY: reference.entry }
+          : {}),
+      });
       results.push(run);
+      if (run.exitCode !== 0) process.exitCode = 1;
       console.log(
         `[${engine.name}] run ${i + 1}: real=${run.realSec?.toFixed(2) ?? "?"}s rss=${formatMb(run.maxRssKb)} exit=${run.exitCode}`,
       );
@@ -144,8 +175,10 @@ function main() {
   const payload = {
     timestamp,
     dataset,
+    reference,
     runs,
     envOverrides: {
+      GMAX_NO_DAEMON: env.GMAX_NO_DAEMON,
       GMAX_WORKER_THREADS: env.GMAX_WORKER_THREADS,
       GMAX_WORKER_TASK_TIMEOUT_MS: env.GMAX_WORKER_TASK_TIMEOUT_MS,
     },

@@ -27,6 +27,15 @@ pub fn run(inv: &Invocation) -> i32 {
         Some(p) => crate::paths::resolve(&cwd(), p),
         None => crate::cli::project::find_project_root(&cwd()),
     };
+    if crate::walk::private::blocked(&root) {
+        error(crate::walk::private::REFUSAL);
+        return 1;
+    }
+    let project = crate::generation::registry::get_project(&global_root(), &root);
+    if matches!(&project, Ok(Some(p)) if p.status.as_deref() == Some("registered")) {
+        error("Registered without indexing. Run gmax index to start indexing.");
+        return 1;
+    }
     let name = basename(&root).to_string();
     if let Some((existing, pid)) = watcher_covering_path(&root)
         && is_process_running(pid)
@@ -37,7 +46,7 @@ pub fn run(inv: &Invocation) -> i32 {
     if flag(inv, "background") {
         return background(&name);
     }
-    if !matches!(crate::generation::registry::get_project_raw(&global_root(), &root), Ok(Some(_))) {
+    if !matches!(project, Ok(Some(_))) {
         error(&format!("[watch:{name}] Project not registered. Run: gmax add {root}"));
         return 1;
     }
@@ -48,7 +57,7 @@ pub fn run(inv: &Invocation) -> i32 {
     // Node's watcher starts and fails each file in its worker; this one loads
     // its embedder at start, so it refuses instead.
     if let Some(e) = crate::cli::embed_local::ort_load_error() {
-        return crate::cli::refuse(&format!("watch for one project needs ONNX Runtime: {e}; reinstall grepmax so its onnxruntime-node dependency is in place"));
+        return crate::cli::refuse(&format!("watch for one project needs ONNX Runtime: {e}"));
     }
     if let Err(message) = super::download::ensure_setup() {
         error(&message);

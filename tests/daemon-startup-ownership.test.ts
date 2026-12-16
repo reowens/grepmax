@@ -62,7 +62,8 @@ vi.mock("node:child_process", async (original) => ({
     throw new Error("fork forbidden");
   },
 }));
-vi.mock("node:net", () => ({
+vi.mock("node:net", async (original) => ({
+  ...(await original<typeof import("node:net")>()),
   // The predecessor in these fixtures answers on its socket, so an
   // unparsable marker stays authoritative and startup refuses.
   connect: vi.fn(() => {

@@ -7,6 +7,18 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const release = require('./release-draft.cjs');
 
+test('Linux maintenance helper must support the same glibc floor as gmaxd', () => {
+  const check = (...versions) => release.checkHelperGlibc('/fixture/helper', (tool, args) => {
+    assert.match(tool, /^g?readelf$/);
+    assert.deepEqual(args, ['--version-info', '--wide', '/fixture/helper']);
+    return { status: 0, stdout: versions.map(v => `Name: GLIBC_${v}  Flags: none`).join('\n') };
+  });
+  check('2.2.5', '2.28', '2.9');
+  assert.throws(() => check('2.29', '2.43', '2.9'), /requires GLIBC_2.43/);
+  assert.throws(() => check('2.28', 'PRIVATE'), /requires GLIBC_PRIVATE/);
+  assert.throws(() => check(), /Cannot determine/);
+});
+
 const repository = path.resolve(__dirname, '..');
 const toolchain = { node: '26.13.1', npm: '12.2.3', pnpm: '12.4.2' };
 
@@ -28,7 +40,7 @@ function fixture(t) {
   for (const name of release.NATIVE_FILES) fs.writeFileSync(path.join(native, name), name);
   for (const key of release.GMAXD_PLATFORMS) {
     fs.mkdirSync(path.join(gmaxd, key), { recursive: true });
-    fs.writeFileSync(path.join(gmaxd, key, 'package.json'), '{}');
+    fs.writeFileSync(path.join(gmaxd, key, 'gmax-assets.json'), '{}');
   }
   for (const name of ['manifest.json', 'acceptance.json']) fs.writeFileSync(path.join(gmaxd, name), '{}');
   spawnSync('git', ['init', '--quiet', '--bare', origin]);
@@ -112,10 +124,10 @@ test('each precondition refuses with 1 plain line', t => {
 
   fs.rmSync(path.join(gmaxd, 'acceptance.json'));
   fs.rmSync(path.join(gmaxd, 'linux-arm64-musl'), { recursive: true });
-  assert.equal(line(), `Assembled native gmax packages missing in ${gmaxd}: acceptance.json, linux-arm64-musl/; run scripts/assemble-gmaxd.mjs --release`);
+  assert.equal(line(), `Assembled native gmax payloads missing in ${gmaxd}: acceptance.json, linux-arm64-musl/; run scripts/assemble-gmaxd.mjs --release`);
   fs.writeFileSync(path.join(gmaxd, 'acceptance.json'), '{}');
   fs.mkdirSync(path.join(gmaxd, 'linux-arm64-musl'));
-  fs.writeFileSync(path.join(gmaxd, 'linux-arm64-musl', 'package.json'), '{}');
+  fs.writeFileSync(path.join(gmaxd, 'linux-arm64-musl', 'gmax-assets.json'), '{}');
 
   assert.match(line({ toolchain: { actual: { node: 'v26.13.2', npm: '10.9.0' }, expected: toolchain } }), /^npm 10\.9\.0 differs from release\.yml's npm 12\.2\.3/);
 
@@ -150,29 +162,28 @@ test('receipt bytes carry the 5 keys release.yml compares', () => {
   assert.equal(text, `{\n  "version": "1.2.3",\n  "sourceCommit": "${'c'.repeat(40)}",\n  "gitTag": "v1.2.3",\n  "archive": "grepmax-1.2.3.tgz",\n  "sha256": "${'d'.repeat(64)}"\n}\n`);
 });
 
-test('the receipt and the draft carry each native package archive', () => {
-  const platforms = [{ name: 'grepmax-linux-x64-gnu', archive: 'grepmax-linux-x64-gnu-1.2.3.tgz', archivePath: '/out/grepmax-linux-x64-gnu-1.2.3.tgz', sha256: 'e'.repeat(64) }];
+test('the receipt and the draft carry each GitHub archive', () => {
+  const platforms = [{ key: 'linux-x64-gnu', size: 123, archive: 'gmax-1.2.3-linux-x64-gnu.tar.gz', archivePath: '/out/gmax-1.2.3-linux-x64-gnu.tar.gz', sha256: 'e'.repeat(64) }];
   const receipt = JSON.parse(release.receiptText({ version: '1.2.3', commit: 'c'.repeat(40), archive: 'grepmax-1.2.3.tgz', sha256: 'd'.repeat(64), platforms }));
-  assert.deepEqual(receipt.platforms, { 'grepmax-linux-x64-gnu': { archive: 'grepmax-linux-x64-gnu-1.2.3.tgz', sha256: 'e'.repeat(64) } });
+  assert.deepEqual(receipt.downloads, { 'linux-x64-gnu': { size: 123, archive: 'gmax-1.2.3-linux-x64-gnu.tar.gz', sha256: 'e'.repeat(64) } });
   const args = release.releaseCreateArgs({ tag: 'v1.2.3', version: '1.2.3', archivePath: '/out/grepmax-1.2.3.tgz', receiptPath: '/out/r.json', platforms });
-  assert.deepEqual(args.slice(-3), ['/out/grepmax-1.2.3.tgz', '/out/grepmax-linux-x64-gnu-1.2.3.tgz', '/out/r.json']);
+  assert.deepEqual(args.slice(-3), ['/out/grepmax-1.2.3.tgz', '/out/gmax-1.2.3-linux-x64-gnu.tar.gz', '/out/r.json']);
 });
 
-test('a platform package whose binary differs from the manifest is not packed', t => {
+test('a GitHub payload whose binary differs from the manifest is not packed', t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'grepmax-gmaxd-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const binaries = {};
   for (const key of release.GMAXD_PLATFORMS) {
-    const file = key.startsWith('win32') ? 'gmaxd.exe' : 'gmaxd';
-    fs.mkdirSync(path.join(base, key));
+    const file = 'bin/gmaxd';
+    fs.mkdirSync(path.join(base, key, 'bin'), { recursive: true });
     fs.writeFileSync(path.join(base, key, file), key);
-    fs.writeFileSync(path.join(base, key, 'package.json'), JSON.stringify({ name: `grepmax-${key}`, version: '1.2.3' }));
-    binaries[key] = { package: `grepmax-${key}`, file, sha256: crypto.createHash('sha256').update(key).digest('hex') };
+    binaries[key] = { file, sha256: crypto.createHash('sha256').update(key).digest('hex') };
   }
   binaries['linux-x64-musl'].sha256 = '0'.repeat(64);
-  fs.writeFileSync(path.join(base, 'manifest.json'), JSON.stringify({ binaries }));
+  fs.writeFileSync(path.join(base, 'manifest.json'), JSON.stringify({ version: '1.2.3', binaries }));
   assert.throws(() => release.packPlatforms({ gmaxdDir: base, version: '1.2.3', outDir: path.join(base, 'out') }),
-    /linux-x64-musl\/gmaxd does not match the manifest/);
+    /linux-x64-musl\/bin\/gmaxd does not match the manifest/);
 });
 
 test('dispatch is off by default and its line names version, source and digest', () => {
@@ -180,8 +191,8 @@ test('dispatch is off by default and its line names version, source and digest',
   assert.equal(release.parseArgs(['--dry-run']).dispatch, false);
   assert.throws(() => release.parseArgs(['--native']), /^Error: Usage/);
   assert.throws(() => release.parseArgs(['--publish']), /^Error: Usage/);
-  assert.equal(release.shellLine(release.dispatchArgs({ version: '1.2.3', commit: 'c'.repeat(40), sha256: 'd'.repeat(64) })),
-    `gh workflow run release.yml --repo reowens/grepmax --ref main -f version=1.2.3 -f source_commit=${'c'.repeat(40)} -f archive_sha256=${'d'.repeat(64)}`);
+  assert.equal(release.shellLine(release.dispatchArgs({ version: '1.2.3', commit: 'c'.repeat(40), sha256: 'd'.repeat(64), receiptSha256: 'e'.repeat(64) })),
+    `gh workflow run release.yml --repo reowens/grepmax --ref main -f version=1.2.3 -f source_commit=${'c'.repeat(40)} -f archive_sha256=${'d'.repeat(64)} -f receipt_sha256=${'e'.repeat(64)}`);
 });
 
 test('a dry run builds and writes the receipt but makes no GitHub write, even with --dispatch', t => {

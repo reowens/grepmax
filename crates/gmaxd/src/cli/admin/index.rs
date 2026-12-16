@@ -67,18 +67,21 @@ fn index(inv: &Invocation) -> Result<i32, String> {
     if daemon_unavailable() && !super::no_daemon::indexes_in_process() {
         return Ok(super::no_daemon::refusal("index"));
     }
-    super::download::ensure_setup()?;
     let (dry_run, reset) = (flag(inv, "dryRun"), flag(inv, "reset"));
     let index_root = match opt(inv, "path").filter(|p| !p.is_empty()) {
         Some(p) => crate::paths::resolve(&cwd(), p),
         None => cwd(),
     };
     let root = find_project_root(&index_root);
+    if crate::walk::private::blocked(&index_root) || crate::walk::private::blocked(&root) {
+        return Err(crate::walk::private::REFUSAL.into());
+    }
+    super::download::ensure_setup()?;
     let Some(existing) = get_project_raw(&global_root(), &root).map_err(|e| e.to_string())? else {
         error(&format!("This project hasn't been added yet.\n\nRun: gmax add {root}\n"));
         return Ok(1);
     };
-    let chunker_version = if reset {
+    let chunker_version = if reset || existing.get("status").and_then(Value::as_str) == Some("registered") {
         crate::generation::CHUNKER_VERSION as f64
     } else {
         existing.get("chunkerVersion").and_then(Value::as_f64).unwrap_or(1.0)

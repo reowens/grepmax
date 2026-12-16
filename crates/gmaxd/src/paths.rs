@@ -6,6 +6,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
+#[path = "paths/win32.rs"]
 pub mod win32;
 
 /// Whether paths follow `path.win32`: the host's answer, which a test can

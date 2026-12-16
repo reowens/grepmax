@@ -79,6 +79,19 @@ pub trait Worker {
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError>;
 
+    /// A watched file can report ready work still waiting behind the batch's
+    /// dispatch window. Only workers that scale their pool need this count.
+    fn process_watched_file(
+        &self,
+        abs_path: &str,
+        project_root: &str,
+        reusable_keys: Option<&HashSet<String>>,
+        _live_backlog: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<FileResult, WorkerError> {
+        self.process_file_until(abs_path, project_root, reusable_keys, stop)
+    }
+
     /// This worker as one a watcher batch can run on other threads, several
     /// files at once, as Node's batch hands files to its pool; `None` keeps
     /// every file on the batch's thread.
@@ -131,6 +144,7 @@ pub fn process_with(
     let Some(rows) = rows else {
         return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: Vec::new(), reused: Vec::new() });
     };
+    crate::walk::private::check_sources([abs_path]).map_err(|e| WorkerError::Failed(e.to_string()))?;
     let embedded = embed(&rows).map_err(|e| WorkerError::Failed(format!("{e:#}")))?;
     let mut records = prepare_records(abs_path, &hash, rows);
     for (r, e) in records.iter_mut().zip(embedded.embeddings) {

@@ -38,6 +38,17 @@ pub trait MetaStore {
     fn put(&mut self, path: &str, entry: MetaEntry, rows_updated: bool);
     /// `delete(filePath)`.
     fn delete(&mut self, path: &str);
+    /// Publish the metadata for a completed row write together when the
+    /// backing store supports a transaction.
+    fn write_batch(&mut self, puts: &[(String, MetaEntry, bool)], deletes: &[String]) -> anyhow::Result<()> {
+        for (path, entry, rows_updated) in puts {
+            self.put(path, entry.clone(), *rows_updated);
+        }
+        for path in deletes {
+            self.delete(path);
+        }
+        Ok(())
+    }
     /// Every entry whose key starts with `prefix` goes.
     fn delete_prefix(&mut self, prefix: &str);
     /// `getKeysWithPrefix(prefix)`, in key order.

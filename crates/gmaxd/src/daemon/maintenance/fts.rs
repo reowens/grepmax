@@ -224,7 +224,7 @@ async fn child_batch(store_dir: &str, version: u64) -> Result<Value, Refusal> {
     let store_dir = store_dir.to_string();
     tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let output = std::process::Command::new(exe)
+        let output = crate::sys::process::gmaxd(exe)
             .args(["maint", "--store", &store_dir, "--fts-refresh", "--expected-version", &version.to_string()])
             .stdin(std::process::Stdio::null())
             .output()

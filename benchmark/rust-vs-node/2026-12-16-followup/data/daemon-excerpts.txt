@@ -1,0 +1,162 @@
+[n1]
+2026-12-16T11:46:46 [daemon] Version cleanup completed: {"status":"completed","reason":"old versions reclaimed without rewriting data","at":1797450406898,"attempts":1,"elapsedMs":1383,"rewritten":false,"versionsRemoved":11,"eligibleVersionsRemaining":0,"diskBytesBefore":488402944,"diskBytesAfter":488300544,"freeBytesBefore":1451485085696,"freeBytesAfter":1451485118464,"bytesReclaimed":37836,"netBytesReclaimed":102400,"cleanupPasses":1}
+2026-12-16T11:49:56 [watch:lodash] Batch complete: 13 settled, 13 reindexed, 0 requeued (0.9s)
+2026-12-16T11:49:57 [watch:express] Batch complete: 50 settled, 50 reindexed, 0 requeued (2.0s) — 37 remaining
+2026-12-16T11:50:00 [watch:express] Batch complete: 37 settled, 37 reindexed, 0 requeued (1.2s)
+2026-12-16T11:50:31 [watch:express] Batch complete: 1 settled, 1 reindexed, 0 requeued (0.1s)
+2026-12-16T12:02:21 [daemon] Version cleanup completed: {"status":"completed","reason":"old versions reclaimed without rewriting data","at":1797451341614,"attempts":1,"elapsedMs":1680,"rewritten":false,"versionsRemoved":17,"eligibleVersionsRemaining":0,"diskBytesBefore":493297664,"diskBytesAfter":492351488,"freeBytesBefore":1449113276416,"freeBytesAfter":1449104334848,"bytesReclaimed":846662,"netBytesReclaimed":946176,"cleanupPasses":1}
+[r1]
+2026-12-16T11:51:44 [gmaxd] pool: session set 2 of 4 started (4 threads)
+2026-12-16T11:51:44 [gmaxd] pool: session set 3 of 4 started (4 threads)
+2026-12-16T11:59:41 [gmaxd] pool: 2 idle session sets dropped, 1 remaining
+2026-12-16T11:59:42 [daemon] Version cleanup completed: {"status":"completed","reason":"old versions reclaimed without rewriting data","at":1797451182394,"attempts":1,"elapsedMs":1122,"rewritten":false,"versionsRemoved":17,"eligibleVersionsRemaining":0,"diskBytesBefore":487526400,"diskBytesAfter":487374848,"freeBytesBefore":1450384216064,"freeBytesAfter":1450384035840,"bytesReclaimed":59604,"netBytesReclaimed":151552,"cleanupPasses":1}
+2026-12-16T12:00:24 [watch:lodash] bench dispatch kind=live files=6 concurrency=2 oldest_queued_ms=2000
+2026-12-16T12:00:25 [watch:express] bench dispatch kind=live files=39 concurrency=3 oldest_queued_ms=2000
+2026-12-16T12:00:25 [gmaxd] pool: session set 3 of 4 started (4 threads)
+2026-12-16T12:00:25 [gmaxd] pool: session set 2 of 4 started (4 threads)
+2026-12-16T12:00:25 [watch:lodash] bench commit puts=6 deletes=0 rows_ms=27 meta_ms=8 publish_ms=4
+2026-12-16T12:00:25 [watch:lodash] Batch complete: 6 settled, 6 reindexed, 0 requeued (0.8s) — 7 remaining
+2026-12-16T12:00:25 [watch:lodash] bench dispatch kind=live files=7 concurrency=2 oldest_queued_ms=2790
+2026-12-16T12:00:26 [watch:lodash] bench commit puts=7 deletes=0 rows_ms=11 meta_ms=8 publish_ms=0
+2026-12-16T12:00:26 [watch:lodash] Batch complete: 7 settled, 7 reindexed, 0 requeued (0.8s)
+2026-12-16T12:00:27 [watch:express] bench commit puts=39 deletes=0 rows_ms=29 meta_ms=9 publish_ms=2
+2026-12-16T12:00:27 [watch:express] Batch complete: 39 settled, 39 reindexed, 0 requeued (2.8s) — 48 remaining
+2026-12-16T12:00:27 [watch:express] bench dispatch kind=live files=48 concurrency=3 oldest_queued_ms=4852
+2026-12-16T12:00:30 [watch:express] bench commit puts=48 deletes=0 rows_ms=40 meta_ms=8 publish_ms=1
+2026-12-16T12:00:30 [watch:express] Batch complete: 48 settled, 48 reindexed, 0 requeued (2.7s)
+2026-12-16T12:00:41 [watch:express] bench dispatch kind=live files=1 concurrency=1 oldest_queued_ms=2001
+2026-12-16T12:00:41 [watch:express] bench commit puts=1 deletes=0 rows_ms=11 meta_ms=9 publish_ms=1
+2026-12-16T12:00:41 [watch:express] Batch complete: 1 settled, 1 reindexed, 0 requeued (0.1s)
+2026-12-16T12:00:45 [gmaxd] bench shutdown stop admission: 0.093 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown control release: 0.287 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown operation drain: 0.008 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown maintenance drain: 0.003 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown LLM server stop: 0.006 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown watcher quiesce: 39.722 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown MLX server stop: 0.002 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown watcher store cleanup: 7.079 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown store close: 0.097 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown control finish: 0.018 ms
+2026-12-16T12:00:45 [gmaxd] bench shutdown total: 47.369 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown stop admission: 0.078 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown control release: 0.244 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown operation drain: 0.011 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown maintenance drain: 0.003 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown LLM server stop: 0.003 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown watcher quiesce: 45.252 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown watcher store cleanup: 6.182 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown store close: 0.183 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown control finish: 0.029 ms
+2026-12-16T12:00:50 [gmaxd] bench shutdown total: 52.047 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown stop admission: 0.065 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown control release: 0.172 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown operation drain: 13.657 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown maintenance drain: 0.004 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown LLM server stop: 0.011 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown watcher quiesce: 0.868 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown watcher store cleanup: 7.269 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown store close: 0.067 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown control finish: 0.011 ms
+2026-12-16T12:00:52 [gmaxd] bench shutdown total: 22.184 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown stop admission: 0.069 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown control release: 0.351 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown operation drain: 19.319 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown maintenance drain: 0.003 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown LLM server stop: 0.004 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown watcher quiesce: 0.770 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown watcher store cleanup: 7.481 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown store close: 0.231 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown control finish: 0.023 ms
+2026-12-16T12:00:53 [gmaxd] bench shutdown total: 28.311 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown stop admission: 0.048 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown control release: 0.153 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown operation drain: 9.841 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown maintenance drain: 0.003 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown LLM server stop: 0.008 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown watcher quiesce: 0.572 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown watcher store cleanup: 7.354 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown store close: 0.082 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown control finish: 0.012 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown total: 18.125 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown stop admission: 0.053 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown control release: 0.743 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown operation drain: 5.779 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown maintenance drain: 0.004 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown LLM server stop: 0.010 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown watcher quiesce: 1.218 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown watcher store cleanup: 6.720 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown store close: 0.222 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown control finish: 0.020 ms
+2026-12-16T12:00:55 [gmaxd] bench shutdown total: 14.839 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown stop admission: 0.073 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown control release: 0.211 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown operation drain: 11.117 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown maintenance drain: 0.004 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown LLM server stop: 0.011 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown watcher quiesce: 0.853 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown watcher store cleanup: 5.996 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown store close: 0.096 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown control finish: 0.011 ms
+2026-12-16T12:00:57 [gmaxd] bench shutdown total: 18.424 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown stop admission: 0.051 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown control release: 0.308 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown operation drain: 9.854 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown maintenance drain: 0.003 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown LLM server stop: 0.006 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown watcher quiesce: 1.096 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown watcher store cleanup: 5.486 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown store close: 0.109 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown control finish: 0.017 ms
+2026-12-16T12:00:58 [gmaxd] bench shutdown total: 16.984 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown stop admission: 0.047 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown control release: 0.278 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown operation drain: 10.086 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown maintenance drain: 0.004 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown LLM server stop: 0.014 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown watcher quiesce: 1.948 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown watcher store cleanup: 6.751 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown store close: 0.101 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown control finish: 0.013 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown total: 19.307 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown stop admission: 0.055 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown control release: 0.417 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown operation drain: 12.388 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown maintenance drain: 0.002 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown LLM server stop: 0.004 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown watcher quiesce: 0.762 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown watcher store cleanup: 6.216 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown store close: 0.095 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown control finish: 0.018 ms
+2026-12-16T12:01:00 [gmaxd] bench shutdown total: 19.998 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown stop admission: 0.080 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown control release: 0.364 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown operation drain: 0.011 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown maintenance drain: 0.003 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown LLM server stop: 0.004 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown watcher quiesce: 47.741 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown MLX server stop: 0.000 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown watcher store cleanup: 9.158 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown store close: 0.110 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown control finish: 0.025 ms
+2026-12-16T12:01:18 [gmaxd] bench shutdown total: 57.682 ms
+2026-12-16T12:02:21 [daemon] Version cleanup completed: {"status":"completed","reason":"old versions reclaimed without rewriting data","at":1797451341423,"attempts":1,"elapsedMs":95,"rewritten":false,"versionsRemoved":1,"eligibleVersionsRemaining":0,"diskBytesBefore":492408832,"diskBytesAfter":492400640,"freeBytesBefore":1449103613952,"freeBytesAfter":1449103626240,"bytesReclaimed":4127,"netBytesReclaimed":8192,"cleanupPasses":1}
+2026-12-16T12:06:23 [gmaxd] bench shutdown stop admission: 0.103 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown control release: 0.155 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown operation drain: 0.012 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown maintenance drain: 0.003 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown LLM server stop: 0.004 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown watcher quiesce: 42.135 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown MLX server stop: 0.004 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown watcher store cleanup: 5.228 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown store close: 0.108 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown control finish: 0.028 ms
+2026-12-16T12:06:23 [gmaxd] bench shutdown total: 47.862 ms

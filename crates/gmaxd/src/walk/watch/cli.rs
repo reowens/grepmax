@@ -49,6 +49,10 @@ pub static SIGNALLED: AtomicBool = AtomicBool::new(false);
 pub static SIGNAL: AtomicI32 = AtomicI32::new(0);
 
 extern "C" fn on_stop(sig: libc::c_int) {
+    record_stop_signal(sig);
+}
+
+pub fn record_stop_signal(sig: libc::c_int) {
     let _ = SIGNAL.compare_exchange(0, sig, Ordering::SeqCst, Ordering::SeqCst);
     SIGNALLED.store(true, Ordering::SeqCst);
 }
@@ -381,7 +385,8 @@ impl Owner<'_> {
 
     /// Take every delivery waiting, then the subscription's due timers.
     fn pump<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &P) {
-        while let Ok(delivery) = self.rx.try_recv() {
+        while !self.stopped() {
+            let Ok(delivery) = self.rx.try_recv() else { break };
             self.deliver(delivery, queue, proc);
         }
         self.timers(queue, proc);
@@ -394,12 +399,18 @@ impl Owner<'_> {
     }
 
     fn deliver<P: WatchProcessor>(&mut self, delivery: Delivery, queue: &mut Queue, proc: &P) {
+        if self.stopped() {
+            return;
+        }
         let mut signals = Vec::new();
         self.sub.on_delivery(delivery, &self.policy, Instant::now(), &mut signals);
         self.apply(signals, queue, proc);
     }
 
     fn timers<P: WatchProcessor>(&mut self, queue: &mut Queue, proc: &P) {
+        if self.stopped() {
+            return;
+        }
         let mut signals = Vec::new();
         if let Err(e) = self.sub.poll_timers(Instant::now(), &mut signals) {
             eprintln!("[{}] Subscribe failed: {e}", self.tag);
@@ -661,10 +672,14 @@ pub fn run_held<P: WatchProcessor>(
     let (live, background) = proc.batch_concurrency();
     let mut queue = Queue::new(policy.clone(), Rc::new(now_ms), live);
     queue.set_background_allowance(background);
-    if let Some(hold) = hold {
-        hold.attach(queue.control());
-    }
     let (tx, rx) = channel();
+    if let Some(hold) = hold {
+        let wake = tx.clone();
+        hold.attach(queue.control(), move || {
+            // The stop flag is set first, so this only wakes the receiver.
+            let _ = wake.send(Delivery { generation: 0, error: None, events: Vec::new() });
+        });
+    }
     let mut owner = Owner {
         stop,
         hold,
@@ -687,12 +702,13 @@ pub fn run_held<P: WatchProcessor>(
     };
     // startWatcher: `await subscription.update(); reconcile();`
     let mut signals = Vec::new();
-    match owner.sub.update(Instant::now(), &mut signals) {
-        Ok(_) => {}
-        Err(_) if owner.stopped() => {
+    let subscribed = if owner.stopped() { Ok(UpdateState::Done) } else { owner.sub.update(Instant::now(), &mut signals) };
+    match subscribed {
+        _ if owner.stopped() => {
             eprintln!("[{}] stopped after 0 batches", owner.tag);
             return Ok(());
         }
+        Ok(_) => {}
         Err(WatchError { message, .. }) => return Err(anyhow!("subscribe failed: {message}")),
     }
     owner.apply(signals, &mut queue, &*proc);

@@ -24,17 +24,24 @@ const MODELS = ["onnx-community/granite-embedding-small-english-r2-ONNX", "ryand
 export function template(out, gmax, fixture) {
   const root = path.join(out, "dl-template");
   if (fs.existsSync(root)) return root;
-  for (const id of MODELS) {
-    const dir = path.join(root, "huggingface.co", id, "resolve");
-    fs.mkdirSync(dir, { recursive: true });
-    spawnSync("cp", ["-r", path.join(fixture, "home", ".gmax", "models", id), path.join(dir, "main")]);
-  }
-  const { LANGUAGES } = createRequire(import.meta.url)(path.join(gmax, "dist", "lib", "core", "languages.js"));
-  for (const { grammar } of LANGUAGES) {
-    if (!grammar?.url) continue;
-    const dest = path.join(root, grammar.url.slice("https://".length));
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(path.join(fixture, "home", ".gmax", "grammars", `tree-sitter-${grammar.name}.wasm`), dest);
+  const building = fs.mkdtempSync(path.join(out, "dl-template-"));
+  try {
+    for (const id of MODELS) {
+      const dir = path.join(building, "huggingface.co", id, "resolve");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.cpSync(path.join(fixture, "home", ".gmax", "models", id), path.join(dir, "main"),
+        { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+    }
+    const { LANGUAGES } = createRequire(import.meta.url)(path.join(gmax, "dist", "lib", "core", "languages.js"));
+    for (const { grammar } of LANGUAGES) {
+      if (!grammar?.url) continue;
+      const dest = path.join(building, grammar.url.slice("https://".length));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(path.join(fixture, "home", ".gmax", "grammars", `tree-sitter-${grammar.name}.wasm`), dest);
+    }
+    fs.renameSync(building, root);
+  } finally {
+    fs.rmSync(building, { recursive: true, force: true });
   }
   return root;
 }
@@ -43,7 +50,8 @@ export function template(out, gmax, fixture) {
 function caseRoot(out, tmpl, mutate) {
   const root = path.join(out, "dl-case");
   fs.rmSync(root, { recursive: true, force: true });
-  spawnSync("cp", ["-al", tmpl, root]);
+  const copy = spawnSync("cp", ["-al", tmpl, root], { encoding: "utf8" });
+  if (copy.error || copy.status !== 0) throw copy.error ?? new Error(`Cannot prepare download fixture: ${copy.stderr}`);
   const at = (rel) => path.join(root, rel);
   mutate({
     drop: (rel) => fs.rmSync(at(rel), { force: true }),
@@ -61,6 +69,10 @@ export function startStub(out, tmpl, c, env, log) {
   const child = spawn(process.execPath, [STUB, "--root", root, "--log", log, "--port-file", portFile, "--ttl", "150000"], { detached: true, stdio: "ignore" });
   child.unref();
   for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) spawnSync("sleep", ["0.1"]);
+  if (!fs.existsSync(portFile)) {
+    child.kill("SIGKILL");
+    throw new Error("Download stub did not report its port");
+  }
   env.GMAX_DOWNLOAD_ORIGIN = `http://127.0.0.1:${fs.readFileSync(portFile, "utf8")}`;
   env.NODE_OPTIONS = `--import ${PRELOAD}`;
   return child.pid;
@@ -75,13 +87,11 @@ export function realDirs(ctx) {
   }
 }
 
-/// Links the fixture's model files in (hard links, which a download
-/// replaces by rename and never writes through), leaving out `skip`
-/// (paths under models/).
+/// Copy the models so case writes and scratch cleanup cannot change the fixture.
 export function seedModels(ctx, skip = []) {
   const from = path.join(ctx.FIXTURE, "home", ".gmax", "models");
   const to = path.join(ctx.home, ".gmax", "models");
-  spawnSync("cp", ["-al", `${from}/.`, to]);
+  fs.cpSync(from, to, { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
   for (const rel of skip) fs.rmSync(path.join(to, rel), { recursive: true, force: true });
 }
 
@@ -103,7 +113,6 @@ export function listDownloads(ctx) {
       const key = `dl/${path.relative(base, p).replace(/\.\d+\.tmp$/, ".<pid>.tmp").replace(/\.tmp\.\d+\.[0-9a-z]+$/, ".tmp.<pid>.<rand>")}`;
       if (e.isSymbolicLink()) files[key] = "<fixture link>";
       else if (e.isDirectory()) walk(p);
-      else if (fs.statSync(p).nlink > 1) files[key] = "<fixture copy>";
       else files[key] = `[${(fs.statSync(p).mode & 0o777).toString(8)}] ${createHash("sha256").update(fs.readFileSync(p)).digest("hex").slice(0, 16)}`;
     }
   };

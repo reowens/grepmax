@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "../utils/store-policy";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -25,6 +26,7 @@ export interface RecoveryRequest {
 
 export async function recoverStore(request: RecoveryRequest) {
   request.signal?.throwIfAborted();
+  assertOrdinaryStore(request.table);
   const input = path.resolve(request.table);
   const stat = fs.lstatSync(input);
   if (!stat.isDirectory() || stat.isSymbolicLink() || !input.endsWith(".lance"))

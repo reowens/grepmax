@@ -21,18 +21,18 @@ function npm(args, cwd = temp, acceptFailure = false) {
   }
   return r;
 }
-try {
+async function audit() {
   const packOutput = JSON.parse(npm(["pack", "--ignore-scripts", "--json", "--pack-destination", temp], root).stdout);
   const packed = (Array.isArray(packOutput) ? packOutput : Object.values(packOutput))[0];
   if (!packed?.filename) throw new Error("npm pack returned no tarball metadata");
   const python = packed.files.filter(f => f.path.startsWith("lance-maintenance/")).map(f => f.path);
   if (python.length) throw new Error(`Packed package ships the Python maintenance scripts the native binary replaced: ${python.join(", ")}`);
   const paths = new Set(packed.files.map(f => f.path));
-  for (const file of ["dist/launcher.js", "scripts/postinstall.js", "plugins/grepmax/hooks.json", "DOCUMENT-SEARCH.md"]) {
+  for (const file of ["dist/gmax", "scripts/native-download.cjs", "scripts/gmax-assets.cjs", "scripts/postinstall.js", "plugins/grepmax/hooks.json", "DOCUMENT-SEARCH.md"]) {
     if (!paths.has(file)) throw new Error(`Packed package missing: ${file}`);
   }
-  const node = [...paths].filter(file => file === "dist/bin.js" || file === "dist/index.js" || file.startsWith("dist/lib/"));
-  if (node.length) throw new Error(`Packed package still ships Node's CLI: ${node.slice(0, 3).join(", ")}`);
+  const node = [...paths].filter(file => file === "dist/launcher.js" || file === "dist/bin.js" || file === "dist/index.js" || file.startsWith("dist/lib/") || file.startsWith("plugins/grepmax/hooks/"));
+  if (node.length) throw new Error(`Packed package still ships legacy Node entry points: ${node.slice(0, 3).join(", ")}`);
   fs.writeFileSync(path.join(temp, "package.json"), JSON.stringify({ name: "gmax-consumer-check", version: "1.0.0", private: true }));
   npm(["install", path.join(temp, packed.filename), "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-online"]);
   const auditResult = npm(["audit", "--omit=dev", "--json"], temp, true);
@@ -42,32 +42,41 @@ try {
     throw new Error("Packed consumer audit failed");
   }
   const lock = JSON.parse(fs.readFileSync(path.join(temp, "package-lock.json"), "utf8"));
-  if (Object.keys(lock.packages).some((p) => p.endsWith("node_modules/@lancedb/lancedb"))) {
-    throw new Error("Consumer resolved the SDK provider dependency manifest");
+  if (Object.keys(lock.packages).some((p) => p.endsWith("node_modules/@lancedb/lancedb") || p.endsWith("node_modules/onnxruntime-node"))) {
+    throw new Error("Consumer resolved a legacy SDK or ONNX Node provider");
   }
   console.log("Packed consumer audit: no vulnerabilities");
-  npm(["ci", "--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"]);
+  npm(["ci", "--ignore-scripts", "--omit=dev", "--omit=optional", "--no-audit", "--no-fund"]);
   const packageRoot = path.join(temp, "node_modules/grepmax");
-  const launcher = path.join(packageRoot, "dist/launcher.js");
+  const launcher = path.join(temp, "node_modules/.bin/gmax");
+  const alias = path.join(temp, "node_modules/.bin/grepmax");
+  if (fs.realpathSync(alias) !== fs.realpathSync(launcher)) {
+    throw new Error("The packed grepmax and gmax commands must share one launcher");
+  }
+  const launchEnv = { ...process.env, PATH: "" };
+  delete launchEnv.GMAX_PACKAGE_ROOT;
   const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
-  // GMAX_PLATFORM_TARBALL is this host's packed grepmax-<platform> package
-  // (scripts/pack-platforms.mjs); without it the launcher can only refuse.
+  // Supply a host archive to exercise the same verifier without a network
+  // request. Source-only builds have no published download metadata.
   const platformTarball = process.env.GMAX_PLATFORM_TARBALL;
   if (!platformTarball) {
-    const refused = spawnSync(process.execPath, [launcher, "--version"], { cwd: temp, encoding: "utf8", timeout: 10_000 });
-    if (refused.status !== 1 || !/^gmax: grepmax-\S+ is not installed; install it with: npm install -g grepmax-\S+@/.test(refused.stderr)) {
-      throw new Error(`Launcher with no platform package: exit ${refused.status}, ${refused.stderr}`);
+    const refused = spawnSync(launcher, ["--version"], { cwd: temp, env: launchEnv, encoding: "utf8", timeout: 10_000 });
+    if (refused.status !== 1 || !refused.stderr.includes("first setup needs Node.js")) {
+      throw new Error(`Launcher before setup: exit ${refused.status}, ${refused.stderr}`);
     }
-    console.log("Packed launcher with no platform package: refuses with the install line (native checks need GMAX_PLATFORM_TARBALL)");
+    console.log("Packed launcher reports missing initial setup. Native checks need GMAX_PLATFORM_TARBALL.");
   } else {
-    npm(["install", path.resolve(platformTarball), "--no-save", "--ignore-scripts", "--no-audit", "--no-fund"]);
-    const ran = spawnSync(process.execPath, [launcher, "--version"], { cwd: temp, encoding: "utf8", timeout: 30_000 });
+    const { install, platform } = require(path.join(packageRoot, "scripts/native-download.cjs"));
+    await install(packageRoot, platform(), async url => {
+      if (path.basename(url) !== path.basename(platformTarball)) throw Error("Wrong platform archive");
+      return new Response(require("node:stream").Readable.toWeb(fs.createReadStream(platformTarball)));
+    });
+    const ran = spawnSync(launcher, ["--version"], { cwd: temp, env: launchEnv, encoding: "utf8", timeout: 30_000 });
     if (ran.status !== 0 || ran.stdout.trim() !== version) throw new Error(`Packed native --version: exit ${ran.status}, ${ran.stdout}${ran.stderr}`);
     console.log(`Packed native binary: --version ${version}`);
     const documentSmoke = spawnSync(process.execPath, [path.join(root, "scripts/audit-document-search.cjs"), packageRoot], { cwd: temp, encoding: "utf8", timeout: 30_000 });
     if (documentSmoke.error || documentSmoke.status !== 0) throw new Error(`Packaged document contract failed: ${documentSmoke.error ?? documentSmoke.stderr}`);
     process.stdout.write(documentSmoke.stdout);
   }
-} finally {
-  fs.rmSync(temp, { recursive: true, force: true });
 }
+audit().finally(() => fs.rmSync(temp, { recursive: true, force: true }));

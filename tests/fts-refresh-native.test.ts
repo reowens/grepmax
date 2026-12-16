@@ -456,6 +456,11 @@ describe.skipIf(!python || process.platform !== "linux")(
         const source = `import json, os, resource, sys
 from pathlib import Path
 os.environ["LANCE_AUTO_MIGRATION"] = "false"
+# Match the FTS helper's thread budget before loading native libraries.
+for key in ("LANCE_CPU_THREADS", "RAYON_NUM_THREADS", "TOKIO_WORKER_THREADS",
+            "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ[key] = "1"
+os.environ["LANCE_IO_THREADS"] = "2"
 resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
 resource.setrlimit(resource.RLIMIT_CPU, (10, 11))
 import lance

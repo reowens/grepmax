@@ -36,14 +36,13 @@
 process.env.GMAX_WORKER_COUNT ??= "1";
 
 import { execFileSync } from "node:child_process";
-import * as path from "node:path";
 import { PATHS } from "./config";
 import { GraphBuilder } from "./lib/graph/graph-builder";
 import { VectorDB } from "./lib/store/vector-db";
 import { gracefulExit } from "./lib/utils/exit";
 import { escapeSqlString } from "./lib/utils/filter-builder";
 
-const GMAX_ROOT = path.resolve(__dirname, "..");
+const GMAX_ROOT: string = require("../scripts/reference.cjs").corpus();
 const SELF = "src/eval-graph-nav.ts"; // exclude from grep + graph (self-reference)
 // Files that embed the fixture symbols as *string* data (template-literal
 // source, `.toContain("…")` assertions) rather than real type/call references.

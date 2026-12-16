@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
-const tsx = path.join(repo, "node_modules/.bin/tsx");
+import { reference } from "../../../../scripts/reference.cjs";
+const tsx = path.join(reference().root, "node_modules/.bin/tsx");
 const arg = (k) => {
   const i = process.argv.indexOf(`--${k}`);
   return i < 0 ? undefined : process.argv[i + 1];

@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { seedGrammars, seedModels } from "./downloads.mjs";
 
-const GMAX = path.resolve(new URL("../../../../..", import.meta.url).pathname);
+
 
 const write = (file, body) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -152,6 +152,8 @@ function addCases(ctx) {
     write(path.join(ctx.W, "wt", ".git"), "gitdir: /src/main/.git/worktrees/wt\n");
   };
   return [
+    { name: "add marked ancestor", refusal: "Ordinary indexing refused by private root policy.", argv: ["add", "--no-index"], cwd: "repo/src", setup: () => { gitRepo(ctx); write(path.join(ctx.W, "repo", ".gmax-private"), ""); } },
+    { name: "add force preserves registration", refusal: "Cannot absorb a project registered without indexing. Index or remove it explicitly first.", argv: ["add", "<W>/outer", "--force", "--no-index"], setup: () => { children(); registered(ctx, [entry(`${ctx.W}/outer/a`, "a", { status: "registered" })]); } },
     { name: "add no-index", argv: ["add", "--no-index"], cwd: "repo/src", setup: () => gitRepo(ctx) },
     { name: "add path no-index", argv: ["add", "../repo", "--no-index"], setup: () => gitRepo(ctx) },
     { name: "add already", argv: ["add"], cwd: "repo", setup: () => { const root = gitRepo(ctx); registered(ctx, [entry(root, "repo", { chunkCount: 12345 })]); } },
@@ -180,7 +182,7 @@ function addCases(ctx) {
     // worker can exit idle before the CLI does, so its stderr is compared as
     // a superset (`uncaught`).
     { name: "add index gemma2 no daemon", argv: ["add"], cwd: "repo", setup: () => gitRepo(ctx), env: { GMAX_GEMMA_PROFILE: "1" }, uncaught: true },
-    { name: "add index gemma2 tier no daemon", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1" }, uncaught: true },
+    { name: "add index gemma2 tier no daemon", argv: ["add"], cwd: "repo", setup: () => { gitRepo(ctx); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: "1" }, gemmaRefusal: true },
     { name: "add index gemma2 respawn limit", argv: ["add"], cwd: "repo", setup: () => { const root = gitRepo(ctx); for (let i = 0; i < 12; i++) write(path.join(root, "src", `f${i}.ts`), `export const f${i} = ${i};\n`); }, env: { GMAX_GEMMA_PROFILE: "1" }, uncaught: true },
     // The standard tier indexes in-process on its own model: the table at
     // 768 and the stamp at the standard generation.
@@ -246,6 +248,7 @@ function installCodexCases(ctx) {
     ["empty output", {}],
     ["fresh", inv([], undefined)],
     ["registered, appends", inv(gmaxServer(ok), "notes\n")],
+    ["registered via grepmax", inv(gmaxServer({ ...ok, command: "/opt/bin/grepmax" }), "notes\n")],
     ["appends no newline", inv([], "notes")],
     ["appends blank line", inv([], "notes\n\n")],
     ["replaces blocks", inv([], `top\n${S}\nold\n${E}\nmid ${S} open\n${S}two${E}\ntail ${E}\n`)],
@@ -273,18 +276,27 @@ function droidCases(ctx) {
     write(path.join(factory, "skills", "gmax", "SKILL.md"), "old skill");
   };
   const mine = { SessionStart: [userEntry, gmaxEntry("gmax_start.js", "startup|resume")], SessionEnd: [gmaxEntry("gmax_stop.js")] };
+  const mixed = {
+    SessionStart: [{ matcher: "startup|resume", hooks: [
+      ...mine.SessionStart[1].hooks, ...userEntry.hooks,
+      { type: "command", command: "gmax hook droid-start", timeout: 10 },
+    ] }],
+    SessionEnd: [{ hooks: [{ type: "command", command: "gmax hook droid-stop", timeout: 10 }] }],
+    Other: [{ hooks: [{ type: "command", command: `echo "${hooksDir}/custom.js"` }] }],
+  };
   const install = [
     ["no factory" + UNCAUGHT, null],
     ["fresh", () => fs.mkdirSync(factory, { recursive: true })],
     ["merges", settings(`// user settings\n{\n  "hooks": { "SessionStart": [${JSON.stringify(userEntry)}], "Other": [] },\n  "model": "x",\n   // note\n  "enableHooks": false\n}`)],
     ["again", installed({ enableHooks: true, hooks: mine, n: 1.5 })],
+    ["mixed migration", installed({ hooks: mixed })],
     ["empty file", settings(" \n")],
     ["invalid json" + UNCAUGHT, settings("{ nope")],
     ["crlf comment" + UNCAUGHT, settings("// c\r\n{}")],
     ["null" + UNCAUGHT, settings("null")],
-    ["array", settings("[1, 2]")],
+    ["array" + UNCAUGHT, settings("[1, 2]")],
     ["number" + UNCAUGHT, settings("5")],
-    ["entry without hooks" + UNCAUGHT, settings({ hooks: { SessionStart: [{ x: 1 }] } })],
+    ["entry without hooks", settings({ hooks: { SessionStart: [{ x: 1 }] } })],
     ["event not array" + UNCAUGHT, settings({ hooks: { SessionStart: {} } })],
     ["hooks string" + UNCAUGHT, settings({ hooks: "str" })],
     ["hooks falsy", settings({ hooks: 0, a: null })],
@@ -292,6 +304,7 @@ function droidCases(ctx) {
   const uninstall = [
     ["no factory" + UNCAUGHT, null],
     ["installed", installed({ enableHooks: true, hooks: mine, other: true })],
+    ["mixed removal", installed({ hooks: mixed })],
     ["only gmax", installed({ hooks: { SessionStart: [gmaxEntry("gmax_start.js", "startup|resume")] }, z: 1 })],
     ["no settings", () => fs.mkdirSync(hooksDir, { recursive: true })],
     ["invalid json", installed("{ nope")],
@@ -478,10 +491,10 @@ function indexCases(ctx) {
     { name: "index secondary store", argv: ["index"], cwd: "repo", setup: repo(), env: { GMAX_SECONDARY_STORE: "1", GMAX_NO_AUTOSTART: "1" } },
     { name: "index standard bypassed", argv: ["index"], cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "standard" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "standard", vectorDim: 768, embedMode: "cpu" })); }, env: { GMAX_NO_DAEMON: "1" } },
     // The gemma2 tier in-process, its worker refusing at start off the profile.
-    { name: "index gemma2 tier no daemon", argv: ["index"], cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "gemma2", embedMode: "gpu" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1" }, uncaught: true },
+    { name: "index gemma2 tier no daemon", argv: ["index"], cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "gemma2", embedMode: "gpu" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: "1" }, gemmaRefusal: true },
     // The same sync from search and skeleton, then (search) the query's
     // embedding failing on the next respawn.
-    ...[["search", "alpha", "--sync", "--agent"], ["skeleton", "src/a.ts", "--sync"]].map((argv) => ({ name: `${argv[0]} --sync gemma2 tier no daemon`, argv, cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "gemma2", embedMode: "gpu" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1" }, uncaught: true })),
+    ...[["search", "alpha", "--sync", "--agent"], ["skeleton", "src/a.ts", "--sync"]].map((argv) => ({ name: `${argv[0]} --sync gemma2 tier no daemon`, argv, cwd: "repo", setup: () => { repo({ vectorDim: 768, modelTier: "gemma2", embedMode: "gpu" })(); write(path.join(ctx.data, "config.json"), json({ modelTier: "gemma2", vectorDim: 768, embedMode: "gpu" })); }, env: { GMAX_NO_DAEMON: "1", MLX_EMBED_PORT: "1" }, gemmaRefusal: true })),
   ];
 }
 
@@ -546,7 +559,7 @@ setTimeout(() => process.exit(0), 9000);`;
   // under this harness's pid, with `heartbeat`'s nested `indexState` when
   // `state` is given (after a pause: lmdb-js commits the first put later).
   const projectWatcher = (root, state) => () => {
-    const store = path.join(GMAX, "dist", "lib", "utils", "watcher-store.js");
+    const store = path.join(ctx.reference.root, "dist", "lib", "utils", "watcher-store.js");
     const script = `const ws = require(${JSON.stringify(store)});
 ws.registerWatcher({ pid: ${process.pid}, projectRoot: ${JSON.stringify(root.replaceAll("<W>", ctx.W))}, startTime: Date.now() - 125000, status: "watching" });
 ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)}), 300);` : ""}`;
@@ -559,7 +572,7 @@ ${state ? `setTimeout(() => ws.heartbeat(${process.pid}, ${JSON.stringify(state)
   // `[marker, hex]` in `splices` puts raw bytes where the string `marker`
   // was packed, for values msgpackr does not pack itself (a BigInt, type 0).
   const extWatcher = (root, fields, splices = []) => () => {
-    const script = `const lmdb = require.resolve("lmdb", { paths: [${JSON.stringify(GMAX)}] });
+    const script = `const lmdb = require.resolve("lmdb", { paths: [${JSON.stringify(ctx.reference.root)}] });
 const { open } = require(lmdb);
 const { Packr } = require(require.resolve("msgpackr", { paths: [require("path").dirname(lmdb)] }));
 const now = Date.now();
@@ -577,7 +590,7 @@ db.putSync(${JSON.stringify(root.replaceAll("<W>", ctx.W))}, bytes);`;
   const extRecovery = `{ gapCount: new Set([1, 2]), coveredGapCount: /a\\/b/gi, outstandingGapCount: new TypeError("bad"), terminalErrorCount: new Int16Array([1, -2]), reconciliationNeeded: new Date(1796887186784), lastScan: { id: "UNDEF", outcome: new Float64Array([0.5]) }, exclusions: { attached: new Date(NaN), literalCount: "BIGI", filterCount: new Uint8Array(0), fingerprint: new RangeError() } }`;
   const cutWatcher = (root) => () => {
     projectWatcher(root, { indexing: false, pendingFiles: 0 })();
-    const script = `const { open } = require(require.resolve("lmdb", { paths: [${JSON.stringify(GMAX)}] }));
+    const script = `const { open } = require(require.resolve("lmdb", { paths: [${JSON.stringify(ctx.reference.root)}] }));
 const db = open({ path: ${JSON.stringify(path.join(ctx.data, "cache", "watchers.lmdb"))}, compression: true, encoding: "binary" });
 for (const { key, value } of db.getRange()) db.putSync(key, value.subarray(0, value.length - 4));`;
     spawnSync(process.execPath, ["-e", script], { stdio: "ignore" });
@@ -594,9 +607,8 @@ for (const { key, value } of db.getRange()) db.putSync(key, value.subarray(0, va
   };
   // `gmax watch --daemon -b` through the key, then its socket.
   const detachedDaemon = () => {
-    const entry = path.resolve(path.dirname(ctx.ORT_LIB), "../../../../../../dist/bin.js");
-    const env = { PATH: "/usr/bin:/bin", HOME: ctx.home, GMAX_HOME: ctx.data, GMAX_NODE_ENTRY: entry, GMAX_PACKAGE_ROOT: path.dirname(path.dirname(entry)), GMAX_EMBED_MODE: "cpu", GMAX_WORKER_THREADS: "1" };
-    spawnSync(ctx.RUST, ["gmax", "watch", "--daemon", "-b"], { env, stdio: "ignore" });
+    const env = { PATH: "/usr/bin:/bin", HOME: ctx.home, GMAX_HOME: ctx.data, GMAX_PACKAGE_ROOT: ctx.candidate.root, GMAX_EMBED_MODE: "cpu", GMAX_WORKER_THREADS: "1" };
+    spawnSync(ctx.RUST, ["gmax", "watch", "--daemon", "-b"], { argv0: "gmaxd", env, stdio: "ignore" });
     for (let i = 0; i < 300 && !fs.existsSync(path.join(ctx.data, "daemon.sock")); i++) spawnSync("sleep", ["0.1"]);
   };
   // What a read-only daemon answers: its service, a paused search, the 3
@@ -676,15 +688,26 @@ for (const { key, value } of db.getRange()) db.putSync(key, value.subarray(0, va
     { name: "watch project, running", argv: ["watch"], cwd: "repo/src", setup: both(repoRegistered, projectWatcher("<W>/repo")) },
     { name: "watch project, covered", argv: ["watch", "--path", "<W>/repo/src"], setup: both(repoRegistered, projectWatcher("<W>/repo")) },
     { name: "watch project, running elsewhere", argv: ["watch"], cwd: "repo", setup: both(() => gitRepo(ctx), projectWatcher("<W>/other")) },
-    // The child's log is written after the command returns.
-    { name: "watch project bg, not registered", argv: ["watch", "-b"], cwd: "repo", setup: () => gitRepo(ctx), noFiles: true },
+    // The detached child must see this empty registry before the next case registers the repo.
+    { name: "watch project bg, not registered", argv: ["watch", "-b"], cwd: "repo", setup: () => gitRepo(ctx), noFiles: true, waitForProjectWatcher: true },
     // The per-project watcher in the foreground: its initial sync, the entry
     // Node's `watch status` reads, a reindex, and the stop on SIGTERM.
     { name: "watch project foreground, reindex", argv: ["watch", "--no-idle-timeout"], cwd: "repo", setup: repoRegistered, foreground: true, ready: "File watcher active", touch: "<W>/repo/src/a.ts" },
     { name: "watch project foreground path", argv: ["watch", "-p", "<W>/repo"], setup: repoRegistered, foreground: true, ready: "File watcher active" },
-    // A custom MLX model with no sidecar: the touched file waits for the
-    // embedding backend instead of failing.
-    { name: "watch project foreground, custom mlx model", argv: ["watch", "--no-idle-timeout"], cwd: "repo", setup: both(repoRegistered, () => write(path.join(ctx.data, "config.json"), json({ modelTier: "small", vectorDim: 384, embedMode: "cpu", mlxModel: "me/my-mlx" }))), foreground: true, ready: "File watcher active", touch: "<W>/repo/src/a.ts" },
+    // Register the configured generation. Make the first file only
+    // after startup so the offline sidecar exercises the retry queue.
+    {
+      name: "watch project foreground, custom mlx model", argv: ["watch", "--no-idle-timeout"], cwd: "repo",
+      env: { MLX_EMBED_PORT: "1" },
+      setup() {
+        const identity = { modelTier: "small", vectorDim: 384, embedMode: "cpu", mlxModel: "me/my-mlx" };
+        const root = path.join(ctx.W, "repo");
+        for (const dir of [".git", "src"]) fs.mkdirSync(path.join(root, dir), { recursive: true });
+        registered(ctx, [{ root, name: "repo", ...identity, status: "indexed", chunkCount: 0, lastIndexed: "2026-12-01T10:00:00.000Z" }]);
+        write(path.join(ctx.data, "config.json"), json(identity));
+      },
+      foreground: true, ready: "File watcher active", touch: "<W>/repo/src/a.ts", defer: true,
+    },
     { name: "watch status, daemon up", argv: ["watch", "status"], daemon: true },
     { name: "watch status, scripted projects", argv: ["watch", "status"], setup: statusDaemon(richStatus) },
     { name: "watch status, scripted empty", argv: ["watch", "status"], setup: statusDaemon({ ok: true, pid: 7, projects: [] }) },
@@ -800,7 +823,7 @@ function storeMaintenanceCases(ctx) {
       const tmp = `${built}.tmp`;
       fs.rmSync(tmp, { recursive: true, force: true });
       if (fromFixture) fs.cpSync(path.join(ctx.FIXTURE, "data", "lancedb"), tmp, { recursive: true });
-      const pkg = path.join(GMAX, "node_modules", "@lancedb", "lancedb");
+      const pkg = path.join(ctx.reference.root, "node_modules", "@lancedb", "lancedb");
       const script = `const lancedb = require(${JSON.stringify(pkg)});\n(async () => {\nconst db = await lancedb.connect(${JSON.stringify(tmp)});\n${body}\n})().catch((e) => { console.error(e); process.exit(1); });`;
       const r = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
       if (r.status !== 0) throw new Error(`lance setup failed: ${r.stderr}`);
@@ -1508,6 +1531,40 @@ setTimeout(() => process.exit(0), 6000);`;
   });
 }
 
+// Keep these assertions separate from the original paired cases. In
+// particular a changed plugin file must remain visible in the paired diff.
+function nativeContracts(ctx) {
+  const root = ctx.candidate.root;
+  const guidance = root.split("/").slice(-4, -1).join("/") === "lib/gmax/releases"
+    ? "Direct installation. Use the original installer with the same prefix to update or roll back."
+    : fs.existsSync(path.join(root, "package.json")) ||
+      (path.basename(root) === "native" && fs.existsSync(path.join(root, "../package.json")))
+      ? "npm installation. Update grepmax in the original project or global prefix."
+      : "Standalone payload. Keep bin/gmaxd, gmax-assets.json and the matching runtime files together.";
+  const hook = command => ({ type: "command", command, timeout: 10 });
+  const droid = {
+    enableHooks: true, allowBackgroundProcesses: true,
+    hooks: {
+      SessionStart: [{ matcher: "startup|resume", hooks: [hook("gmax hook droid-start")] }],
+      SessionEnd: [{ hooks: [hook("gmax hook droid-stop")] }],
+    },
+  };
+  return [
+    { name: "native Cargo version", argv: ["--version"],
+      contract: { stdout: ctx.VERSION + "\n", stderr: "" } },
+    { name: "native installation guidance", argv: ["doctor"],
+      contract: { lines: [`System: linux x64 | gmax: ${ctx.VERSION}`, guidance,
+        `Native assets: ${root} | ONNX Runtime: bundled`] } },
+    { name: "native Droid hooks", argv: ["install-droid"],
+      setup: () => fs.mkdirSync(path.join(ctx.home, ".factory"), { recursive: true }),
+      contract: { settings: droid, absent: [".factory/hooks/gmax/gmax_start.js", ".factory/hooks/gmax/gmax_stop.js"] } },
+    { name: "OpenCode V2 plugin lifecycle", argv: ["install-opencode"],
+      contract: { plugin: ['["hook", "opencode-skill"]', '["hook", "opencode-" + action]',
+        "async setup(ctx: any)", "await ctx.tool.transform(", 'name: "gmax", description',
+        "search(argv, cwd, context.signal)", 'await lease("start", cwd, id)', 'return () => lease("stop", cwd, id)'] } },
+  ];
+}
+
 export function cases(ctx) {
-  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...repairCases(ctx), ...setupCases(ctx), ...firstRunCases(ctx), ...llmReviewCases(ctx)];
+  return [...configCases(ctx), ...declineCases(ctx), ...removeCases(ctx), ...addCases(ctx), ...indexCases(ctx), ...watchCases(ctx), ...installerCases(ctx), ...doctorCases(ctx), ...tornStoreCases(ctx), ...storeMaintenanceCases(ctx), ...repairCases(ctx), ...setupCases(ctx), ...firstRunCases(ctx), ...llmReviewCases(ctx), ...nativeContracts(ctx)];
 }

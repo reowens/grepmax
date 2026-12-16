@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   projects: new Map<string, Record<string, unknown>>(),
@@ -24,9 +27,13 @@ vi.mock("../src/lib/utils/project-registry", async (importOriginal) => ({
 import { Daemon } from "../src/lib/daemon/daemon";
 
 describe("daemon background index status", () => {
-  const root = "/existing/pending-project";
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "pending-project-"));
+  });
 
   afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
     mocks.projects.clear();
     vi.clearAllMocks();
     vi.restoreAllMocks();

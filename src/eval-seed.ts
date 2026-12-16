@@ -75,7 +75,7 @@ interface SeedCase {
 // full of "fusion" prose and gets live-indexed), so a stable external corpus is
 // the honest place to assert "an irrelevant seed must not displace the winner".
 const REPO_ROOTS: Record<NonNullable<SeedCase["repo"]>, string> = {
-  gmax: path.resolve(__dirname, ".."),
+  gmax: require("../scripts/reference.cjs").corpus(),
   express: path.join(
     process.env.HOME ?? "",
     "Development/sandbox/bench-fixtures/express",

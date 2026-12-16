@@ -9,10 +9,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DATA, HERE, stats } from "./lib.mjs";
 
-const CHARTS = process.env.BENCH_CHARTS ? path.resolve(process.env.BENCH_CHARTS) : path.join(HERE, "charts");
+const CHARTS = process.env.BENCH_CHARTS ? path.resolve(process.env.BENCH_CHARTS) : path.join(process.env.BENCH_DATA ? DATA : HERE, "charts");
 fs.mkdirSync(CHARTS, { recursive: true });
 const read = (f) => {
-  try { return fs.readFileSync(path.join(DATA, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+  const file = path.join(DATA, f);
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
 };
 const SIDES = ["node", "rust"];
 const med = (xs) => stats(xs)?.median ?? NaN;
@@ -32,97 +34,268 @@ const put = (key, side, v, meta) => {
 // before it started); the rest are listed in the load table, not counted.
 const quiet = (r) => r.gate?.gatePassed === true;
 const loadRows = [];
-const noteLoad = (block, r) => loadRows.push({ block, id: r.id ?? `run ${r.run}`, side: r.side ?? "both", gate: r.gate, end: r.ctx?.load1, endTop: r.ctx?.top, counted: quiet(r) });
+function eligible(block, r, valid = true) {
+  const counted = quiet(r) && valid;
+  loadRows.push({ block, id: r.id ?? `run ${r.run}`, side: r.side ?? "both", gate: r.gate,
+    end: r.ctx?.load1, endTop: r.ctx?.top, counted });
+  return counted;
+}
+
+// Keep fresh and indexed trials separate. Require both members of each
+// pair, and sum ping + query per launch before computing the median.
+const starts = read("starts.jsonl");
+const groups = new Map();
+const shutdownStages = new Map();
+function recordShutdownStages(r, condition) {
+  for (const line of r.stopStages ?? []) {
+    const m = /\[gmaxd\] bench shutdown ([^:]+): (\d+(?:\.\d+)?) ms$/.exec(line);
+    if (!m) continue;
+    const [, stage, ms] = m;
+    const key = `${condition}/${stage}`;
+    if (!shutdownStages.has(key)) shutdownStages.set(key, { condition, stage, values: [] });
+    shutdownStages.get(key).values.push(Number(ms));
+  }
+}
+for (const row of starts) {
+  const id = row.kind + "/" + row.pair;
+  if (!groups.has(id)) groups.set(id, []);
+  groups.get(id).push(row);
+}
+for (const pair of groups.values()) {
+  const valid = pair.length === 2 && SIDES.every(side => pair.some(r => r.side === side)) &&
+    pair.every(r => quiet(r) && r.stopOk !== false && r.stopMs > 0 && r.readyMs > 0 &&
+      (r.kind === "empty" || (r.firstSearchOk && r.firstSearchMs > 0)));
+  for (const r of pair) {
+    if (!eligible(r.kind + " startup " + r.pair, r, valid)) continue;
+    const metric = (key, label, value) => put(key, r.side, value, { label, unit: "ms", area: "daemon" });
+    if (r.kind === "empty") metric("daemon.cold", "Daemon start on an empty home", r.readyMs);
+    else {
+      metric("restart.ready", "Indexed daemon launch to ready", r.readyMs);
+      metric("restart.first", "First search after ready", r.firstSearchMs);
+      metric("restart.total", "Indexed launch to first successful search", r.readyMs + r.firstSearchMs);
+      metric("restart.stop", "Indexed daemon stop immediately after first result", r.stopMs);
+      recordShutdownStages(r, "Immediately after first result");
+    }
+  }
+}
 
 // Index rows: the gmax repo alone (names = gmax) and express and lodash
 // together (names = express,lodash). The full index is the sum of the 2
 // medians, since a run started from a snapshot indexes only express and lodash.
 for (const r of read("index.jsonl")) {
   const key = (r.names ?? []).join(",");
-  noteLoad(`index ${key}`, r);
-  if (key === "express,lodash" && Number.isFinite(r.chunksAll)) put("index.chunks", r.side, r.chunksAll, { label: "Chunks indexed (gmax repo, express, lodash)", unit: "chunks", area: "info" });
-  if (!quiet(r)) continue;
+  if (!eligible(`index ${key}`, r, r.names?.every(n => r.per?.[n]?.ok) === true)) continue;
+  const full = key === "gmax,express,lodash";
+  if ((full || key === "express,lodash") && Object.values(r.chunks ?? {}).length === 3 &&
+      Object.values(r.chunks).every(n => n > 0) && Number.isFinite(r.chunksAll)) put("index.chunks", r.side, r.chunksAll, { label: "Chunks indexed (gmax repo, express, lodash)", unit: "chunks", area: "info" });
+  if (full) {
+    put("index.wall", r.side, r.wallMs / 1000, { label: "Full index, wall time", unit: "s", area: "index" });
+    put("index.cpu", r.side, r.cpuS, { label: "Full index, CPU time", unit: "CPU s", area: "index" });
+    put("index.rss", r.side, r.peakRssMB, { label: "Full index, peak memory (process tree RSS)", unit: "MiB", area: "index" });
+    if (!starts.length) put("daemon.cold", r.side, r.coldStartMs, { label: "Daemon start on an empty home", unit: "ms", area: "daemon" });
+    continue;
+  }
   const part = key === "gmax" ? ["g", "Index the gmax repo"] : key === "express,lodash" ? ["el", "Index express and lodash"] : null;
   if (!part) continue;
   put(`index.${part[0]}.wall`, r.side, r.wallMs / 1000, { label: `${part[1]}, wall time`, unit: "s", area: `index-${part[0]}` });
   put(`index.${part[0]}.cpu`, r.side, r.cpuS, { label: `${part[1]}, CPU time`, unit: "CPU s", area: `index-${part[0]}` });
-  put(`index.${part[0]}.rss`, r.side, r.peakRssMB, { label: `${part[1]}, peak memory`, unit: "MB", area: `index-${part[0]}` });
-  if (key === "gmax") put("daemon.cold", r.side, r.coldStartMs, { label: "Daemon start on an empty home", unit: "ms", area: "daemon" });
+  put(`index.${part[0]}.rss`, r.side, r.peakRssMB, { label: `${part[1]}, peak memory`, unit: "MiB", area: `index-${part[0]}` });
+  if (key === "gmax" && !starts.length) put("daemon.cold", r.side, r.coldStartMs, { label: "Daemon start on an empty home", unit: "ms", area: "daemon" });
 }
 for (const side of SIDES)
-  for (const [k, label, unit, f] of [["wall", "Full index (sum of the 2 medians), wall time", "s", (a, b) => a + b], ["cpu", "Full index (sum of the 2 medians), CPU time", "CPU s", (a, b) => a + b], ["rss", "Full index, peak memory (process tree RSS)", "MB", Math.max]]) {
+  for (const [k, label, unit, f] of [["wall", "Full index (sum of the 2 medians), wall time", "s", (a, b) => a + b], ["cpu", "Full index (sum of the 2 medians), CPU time", "CPU s", (a, b) => a + b], ["rss", "Full index, peak memory (process tree RSS)", "MiB", Math.max]]) {
     const g = M[`index.g.${k}`]?.[side] ?? [], e = M[`index.el.${k}`]?.[side] ?? [];
     if (g.length && e.length) put(`index.${k}`, side, f(med(g), med(e)), { label, unit, area: "index" });
   }
-for (const r of read("search.jsonl")) {
-  noteLoad("search", r);
-  if (!quiet(r)) continue;
-  put("search.p50", r.side, r.pass2.median, { label: `Search p50 over ${r.queries} eval queries`, unit: "ms", area: "search" });
-  put("search.p95", r.side, r.pass2.p95, { label: `Search p95 over ${r.queries} eval queries`, unit: "ms", area: "search" });
-  put("search.cold.p50", r.side, r.pass1.median, { label: "Search p50, first pass after indexing", unit: "ms", area: "search" });
+const paired = read("paired-search.jsonl");
+const validSearch = r => r.queries > 0 && [r.pass1, r.pass2].every(p => p?.n === r.queries && !p.failed && !p.empty);
+const searchPairs = new Map();
+for (const r of paired) {
+  if (!searchPairs.has(r.pairId)) searchPairs.set(r.pairId, []);
+  searchPairs.get(r.pairId).push(r);
 }
-for (const r of read("edit.jsonl")) {
-  noteLoad(`edit (${r.files - r.missing} of ${r.files} searchable)`, r);
-  if (quiet(r) && r.allMs !== null) put("edit.all", r.side, r.allMs / 1000, { label: "100-file edit until every file is searchable", unit: "s", area: "daemon" });
+const complete = [...searchPairs.values()].findLast(pair => pair.length === 2 && SIDES.every(side => pair.some(r => r.side === side)) &&
+  pair.every(r => quiet(r) && validSearch(r) && r.queries === pair[0].queries));
+for (const r of [...read("search.jsonl"), ...paired]) {
+  const matched = paired.includes(r);
+  const label = matched ? "paired search after edits" : "search after indexing";
+  if (!eligible(label, r, matched ? complete?.includes(r) ?? false : !complete && validSearch(r))) continue;
+  const what = matched ? "Paired search" : "Search";
+  put("search.p50", r.side, r.pass2.median, { label: `${what} p50 over ${r.queries} eval queries`, unit: "ms", area: "search" });
+  put("search.p95", r.side, r.pass2.p95, { label: `${what} p95 over ${r.queries} eval queries`, unit: "ms", area: "search" });
+  put("search.cold.p50", r.side, r.pass1.median, { label: `${what} p50, first pass`, unit: "ms", area: "search" });
+}
+const edits = read("edit.jsonl");
+const editMatch = r => JSON.stringify(r.coverage?.map(f => [f.path, f.token]));
+const validEdit = r => r.missing === 0 && Number.isFinite(r.allMs) &&
+  (r.phase === undefined || (r.files === (r.phase === "burst" ? 100 : 1) && r.coverage?.length === r.files &&
+    r.coverage.every(f => Number.isFinite(f.observedMs))));
+for (const r of edits) {
+  const phase = r.phase ?? "burst";
+  const comparable = r.phase === undefined || SIDES.every(side => edits.some(other =>
+    other.side === side && other.pin === r.pin && other.gmaxd === r.gmaxd && other.phase === phase &&
+    editMatch(other) === editMatch(r) && quiet(other) && validEdit(other)));
+  if (!eligible(`${phase} edit (${r.files - r.missing} of ${r.files} searchable)`, r, validEdit(r) && comparable)) continue;
+  if (phase === "single") {
+    put("edit.single", r.side, r.allMs, { label: "Single watched edit until searchable", unit: "ms", area: "daemon" });
+    continue;
+  }
+  put("edit.all", r.side, r.allMs / 1000, { label: "100-file edit until every file is searchable", unit: "s", area: "daemon" });
+  if (Number.isFinite(r.firstMs)) put("edit.first", r.side, r.firstMs / 1000, { label: "100-file edit until first file is searchable", unit: "s", area: "daemon" });
+  if (Number.isFinite(r.p50Ms)) put("edit.p50", r.side, r.p50Ms / 1000, { label: "100-file edit until 50 files are searchable", unit: "s", area: "daemon" });
+  put("edit.write", r.side, r.writeMs, { label: "100-file edit, client writes", unit: "ms", area: "daemon" });
+  put("edit.cpu", r.side, r.cpuS, { label: "100-file edit, daemon and worker CPU", unit: "CPU s", area: "daemon" });
 }
 for (const r of read("restart.jsonl")) {
-  noteLoad("restart", r);
-  if (!quiet(r)) continue;
+  const settled = r.stopCondition === "settled-watches";
+  const valid = r.firstSearchOk === true && r.stopOk !== false && r.stopMs > 0 && (!settled || r.watchSettleMs >= 1000);
+  if (!eligible(settled ? "restart after watches settled" : "restart", r, valid)) continue;
+  // Only this record times an actual running-to-running handover.
+  // The paired trials stop each process *after* its first search.
+  put("restart.cycle", r.side, r.stopMs + r.readyMs + r.firstSearchMs,
+    { label: "Stop running daemon, relaunch and get first result", unit: "ms", area: "daemon" });
+  if (settled) {
+    put("restart.stop.settled", r.side, r.stopMs, { label: "Daemon stop after watches settled", unit: "ms", area: "daemon" });
+    recordShutdownStages(r, "After watches settled");
+  }
+  if (starts.some(x => x.kind === "indexed")) continue;
+  put("restart.total", r.side, r.readyMs + r.firstSearchMs, { label: "Indexed launch to first successful search", unit: "ms", area: "daemon" });
   put("restart.ready", r.side, r.readyMs, { label: "Daemon restart until ready (indexed home)", unit: "ms", area: "daemon" });
-  put("restart.stop", r.side, r.stopMs, { label: "Daemon stop (SIGTERM to exit)", unit: "ms", area: "daemon" });
+  if (!settled) put("restart.stop", r.side, r.stopMs, { label: "Daemon stop (SIGTERM to exit)", unit: "ms", area: "daemon" });
   put("restart.first", r.side, r.firstSearchMs, { label: "First search after restart", unit: "ms", area: "daemon" });
 }
 for (const r of read("clients.jsonl")) {
-  noteLoad("clients", r);
-  if (!quiet(r)) continue;
+  if (!eligible("clients", r, r.handedOffToNode === 0 && r.version.every(x => x.ok) && r.search.every(x => x.ok) &&
+      r.mcp.every(x => x.initOk && Object.values(x.tools).every(tool => tool.ok)))) continue;
   const ok = (xs) => xs.filter((x) => x.ok).map((x) => x.ms);
   put("cli.version", r.side, med(ok(r.version)), { label: "CLI start (gmax --version)", unit: "ms", area: "client" });
   put("cli.search", r.side, med(ok(r.search)), { label: "gmax search --agent, daemon ready", unit: "ms", area: "client" });
   put("mcp.init", r.side, med(r.mcp.filter((m) => m.initOk).map((m) => m.initMs)), { label: "MCP server start to initialize answer", unit: "ms", area: "client" });
   for (const t of ["semantic_search", "trace_calls", "code_skeleton"])
     put(`mcp.${t}`, r.side, med(r.mcp.map((m) => m.tools[t]).filter((x) => x?.ok).map((x) => x.ms)), { label: `MCP ${t} call`, unit: "ms", area: "client" });
-  put("mcp.rss.init", r.side, med(r.mcp.map((m) => m.initRssMB)), { label: "MCP server memory after initialize", unit: "MB", area: "mcpmem" });
-  put("mcp.rss.end", r.side, med(r.mcp.map((m) => m.hwmMB)), { label: "MCP server peak memory after 3 tool calls", unit: "MB", area: "mcpmem" });
+  put("mcp.rss.init", r.side, med(r.mcp.map((m) => m.initRssMB)), { label: "MCP server memory after initialize", unit: "MiB", area: "mcpmem" });
+  put("mcp.rss.end", r.side, med(r.mcp.map((m) => m.hwmMB)), { label: "MCP server peak memory after 3 tool calls", unit: "MiB", area: "mcpmem" });
 }
 for (const r of read("hooks.jsonl")) {
-  noteLoad("hooks", r);
-  if (!quiet(r)) continue;
+  if (!eligible("hooks", r, r.exit === 0 && r.rows.length > 0)) continue;
   for (const x of r.rows) {
     put(`hook.${x.hook}`, "node", x.nodeMs, { label: `Hook ${x.hook}`, unit: "ms", area: "hook" });
     put(`hook.${x.hook}`, "rust", x.rustMs, { label: `Hook ${x.hook}`, unit: "ms", area: "hook" });
   }
 }
 
-// Idle: per home, CPU over the window and RSS at the end.
+// Idle windows share a start, then the first matched query warms both homes.
 const idle = read("idle.jsonl");
-const idleSeries = {};
 const idleStart = idle.findLast((r) => r.kind === "start");
-if (idleStart) noteLoad("idle", { id: idleStart.ids.join(","), side: "both", gate: idleStart.gate });
-for (const r of idle.filter((x) => x.kind === "sample"))
-  for (const row of r.rows) (idleSeries[row.id] ??= { side: row.side, pts: [] }).pts.push({ t: r.t, cpuS: row.cpuS, rssMB: row.rssMB });
-for (const { side, pts } of Object.values(idleSeries)) {
-  if (pts.length < 2) continue;
-  const last = pts.at(-1);
-  put("idle.cpu", side, (100 * last.cpuS) / last.t, { label: "Idle CPU, average over the window", unit: "% of 1 core", area: "idle" });
-  put("idle.rss", side, med(pts.map((p) => p.rssMB)), { label: "Idle memory (process tree RSS), median", unit: "MB", area: "idle" });
+const idleRun = idleStart ? idle.slice(idle.lastIndexOf(idleStart)) : [];
+const idleSeries = {};
+const idleCoverage = [];
+const idleQueryRows = [];
+const completeIdle = idleRun.at(-1)?.kind === "end";
+const matchedIdle = rows => rows?.length === 2 && SIDES.every(side => rows.some(r => r.side === side));
+const successfulIdleQuery = r => matchedIdle(r?.rows) && r.rows.every(x => x.firstSearchOk && x.hits > 0 && x.firstSearchMs > 0);
+const warmed = successfulIdleQuery(idleRun.find(r => r.kind === "query" && r.phase === "cold"));
+for (const phase of idleStart?.warmMinutes ? ["cold", "warm"] : idleStart ? ["cold"] : []) {
+  const samples = idleRun.filter(r => r.kind === "sample" && (r.phase ?? "cold") === phase);
+  const valid = completeIdle && samples.length >= 2 && (phase === "cold" || warmed) && samples.every(r =>
+    matchedIdle(r.rows) && r.rows.every(row => Number.isFinite(row.cpuS) && Number.isFinite(row.rssMB)));
+  const runId = idleStart.ids.join(",");
+  const label = idleStart.warmMinutes ? `${phase} idle` : "idle";
+  const usable = eligible(`${label} (${samples.length} samples per side)`, { id: runId, gate: idleStart.gate }, valid);
+  const query = idleRun.find(r => r.kind === "query" && r.phase === phase);
+  const prefix = phase === "cold" ? "idle" : "idle.warm";
+  if (query) {
+    const countQuery = eligible(`first query after ${label}`, { id: runId, gate: query.gate }, usable && successfulIdleQuery(query));
+    for (const r of query.rows) {
+      idleQueryRows.push({ ...r, phase, counted: countQuery });
+      if (countQuery) put(`${prefix}.query`, r.side, r.firstSearchMs,
+        { label: `First query after ${label}`, unit: "ms", area: "daemon" });
+    }
+  }
+  if (!usable) continue;
+  idleSeries[phase] = Object.fromEntries(SIDES.map(side => [side, samples.map(r => ({ ...r.rows.find(x => x.side === side), t: r.elapsedS ?? r.t }))]));
+  for (const side of SIDES) {
+    const pts = idleSeries[phase][side];
+    const last = pts.at(-1);
+    const metric = (key, description, v, unit = "MiB") => put(`${prefix}.${key}`, side, v, { label: `${label[0].toUpperCase()}${label.slice(1)} ${description}`, unit, area: "idle" });
+    metric("cpu", "CPU, average over the window", (100 * last.cpuS) / last.t, "% of 1 core");
+    metric("rss", "memory (process tree RSS), median", med(pts.map(p => p.rssMB)));
+    const detailed = pts.filter(p => p.processes?.every(proc => !proc.exitedDuringSample && Number.isFinite(proc.status?.VmRSS) && Number.isFinite(proc.smapsRollup?.Pss)));
+    if (!pts.some(p => p.processes)) continue;
+    idleCoverage.push({ phase, side, count: detailed.length, total: pts.length });
+    const total = (rows, f) => rows.reduce((n, x) => n + f(x), 0) / 1024;
+    for (const [role, text] of [["daemon", "daemon"], ["worker", "embedding worker"], ["other", "other child"]]) {
+      metric(`rss.${role}`, `${text} RSS, median`, med(detailed.map(p => total(p.processes.filter(x => x.role === role), x => x.status.VmRSS))));
+    }
+    metric("pss", "process tree PSS, median", med(detailed.map(p => total(p.processes, x => x.smapsRollup.Pss))));
+    metric("pss.anon", "process tree anonymous PSS, median", med(detailed.map(p => total(p.processes, x => x.smapsRollup.Pss_Anon))));
+    metric("pss.file", "process tree file-backed PSS, median", med(detailed.map(p => total(p.processes, x => x.smapsRollup.Pss_File))));
+  }
 }
 
 const rows = Object.entries(M).map(([key, m]) => {
   const n = stats(m.node), r = stats(m.rust);
-  return { key, label: m.label, unit: m.unit, area: m.area, node: n, rust: r, ratio: n && r ? n.median / r.median : null };
+  return { key, label: m.label, unit: m.unit, area: m.area, node: n, rust: r, ratio: n && r && r.median !== 0 ? n.median / r.median : null };
 });
 fs.writeFileSync(path.join(DATA, "results.json"), `${JSON.stringify(rows, null, 1)}\n`);
 
 const fmt = (v) => (v === undefined || v === null || !Number.isFinite(v) ? "-" : Number.isInteger(v) ? v.toLocaleString("en-US") : v >= 100 ? Math.round(v).toLocaleString("en-US") : v >= 10 ? v.toFixed(1) : v.toFixed(2));
-const cell = (s) => (s ? `${fmt(s.median)} (${fmt(s.min)} to ${fmt(s.max)}, n=${s.n})` : "-");
-const md = ["| Measure | Unit | Node | Rust | Node / Rust |", "|---|---|---|---|---|"];
-for (const r of rows) md.push(`| ${r.label} | ${r.unit} | ${cell(r.node)} | ${cell(r.rust)} | ${r.ratio ? `${r.ratio.toFixed(r.ratio >= 10 ? 0 : 1)}x` : "-"} |`);
-md.push("", "Load per block: the 1-minute load average at the gate before the block and at its end (the end includes the daemon's own work), and the top other CPU user at the gate. Only blocks whose gate passed (load under 4) are counted above.", "", "| Run | Side | Block | Load at gate | Waited | Load at end | Top other at gate | Top other at end | Counted |", "|---|---|---|---|---|---|---|---|---|");
+const cell = (s) => !s || s.n === 1 ? fmt(s?.median) : `${fmt(s.median)} (${fmt(s.min)} to ${fmt(s.max)}, n=${s.n})`;
+const md = ["# Node and Rust measurements", "",
+  "Each value summarizes one block unless a range and sample count appear beside the median. CLI, MCP and hook timings use medians within each block. Ratios use unrounded values. For time and memory, a ratio above 1 favors Rust.", "",
+  "| Measure | Unit | Node | Rust | Count (Node / Rust) | Node / Rust |", "|---|---|---:|---:|---:|---:|"];
+for (const r of rows) md.push(`| ${r.label} | ${r.unit} | ${cell(r.node)} | ${cell(r.rust)} | ${r.node?.n ?? 0} / ${r.rust?.n ?? 0} | ${r.ratio ? `${r.ratio.toFixed(2)}x` : "-"} |`);
+if (shutdownStages.size) {
+  md.push("", "## Rust shutdown stages", "",
+    "Stage timings cover work inside the daemon. The stop above measures SIGTERM to process exit.", "",
+    "| Stop condition | Stage | Median (ms) | Min (ms) | Max (ms) | Count |", "|---|---|---:|---:|---:|---:|");
+  for (const { condition, stage, values } of shutdownStages.values()) {
+    const s = stats(values);
+    md.push(`| ${condition} | ${stage} | ${fmt(s.median)} | ${fmt(s.min)} | ${fmt(s.max)} | ${s.n} |`);
+  }
+}
+if (idleCoverage.length) {
+  md.push("", "## Idle process memory", "",
+    "Idle sampling records PID and process start ticks, `/proc/<pid>/status` memory, and `/proc/<pid>/smaps_rollup` memory. PSS apportions shared pages. A sample with missing per-process memory can still contribute its process tree RSS.", "",
+    "| Phase | Side | Samples with both memory reads | Samples |", "|---|---|---:|---:|");
+  for (const r of idleCoverage) md.push(`| ${r.phase} | ${r.side} | ${r.count} | ${r.total} |`);
+  md.push("", "| Phase | Side | Process | PID | Samples seen | RSS first → last (MiB) | Anonymous RSS first → last (MiB) | PSS first → last (MiB) |", "|---|---|---|---:|---:|---:|---:|---:|");
+  for (const [phase, series] of Object.entries(idleSeries)) {
+    for (const side of SIDES) {
+      const processes = new Map();
+      for (const sample of series[side]) {
+        for (const p of sample.processes ?? []) {
+          const key = `${p.pid}/${p.startedTicks}`;
+          if (!processes.has(key)) processes.set(key, []);
+          processes.get(key).push(p);
+        }
+      }
+      for (const observations of processes.values()) {
+        const first = observations[0], last = observations.at(-1);
+        const range = (f) => `${fmt(f(first) / 1024)} → ${fmt(f(last) / 1024)}`;
+        md.push(`| ${phase} | ${side} | ${first.role} (${first.comm}) | ${first.pid} | ${observations.length} | ${range(p => p.status?.VmRSS)} | ${range(p => p.status?.RssAnon)} | ${range(p => p.smapsRollup?.Pss)} |`);
+      }
+    }
+  }
+}
+if (idleQueryRows.length) {
+  md.push("", "## Query after each idle window", "",
+    "Each pair uses the same query. The search after cold idle warms both daemons. The second pair reverses the order.", "",
+    "| Phase | Side | First query (ms) | Hits | Watches settled at query | Latest version cleanup | Counted |", "|---|---|---:|---:|---|---|---|");
+  for (const r of idleQueryRows) {
+    const cleanup = [r.versionCleanup?.status, r.versionCleanup?.reason].filter(Boolean).join(" – ").replace(/[\r\n]+/g, " ").replaceAll("|", "\\|") || "-";
+    md.push(`| ${r.phase} | ${r.side} | ${fmt(r.firstSearchMs)} | ${r.hits} | ${r.watchesSettled ? "yes" : "no"} | ${cleanup} | ${r.counted ? "yes" : "no"} |`);
+  }
+}
+md.push("", "## Load and exclusions", "",
+  "Each block requires a one-minute load average below 4 at entry and successful observations. Startup trials share the reading at the beginning of their block. Load at the end includes the daemon's work.",
+  ...(complete ? ["", "The matched post-edit search pair replaces both post-index search blocks."] : []),
+  "", "| Run | Side | Block | Load at gate | Waited | Load at end | Top other at gate | Top other at end | Counted |", "|---|---|---|---|---|---|---|---|---|");
 for (const l of loadRows) {
   const top = (t) => (t ? `${t.comm} ${Math.round(t.cpuPct)}%` : "-");
   md.push(`| ${l.id} | ${l.side} | ${l.block} | ${fmt(l.gate?.load1)} | ${l.gate?.gateWaitS ?? "-"} s | ${fmt(l.end)} | ${top(l.gate?.top?.[0])} | ${top(l.endTop?.[0])} | ${l.counted ? "yes" : "no"} |`);
 }
-fs.writeFileSync(path.join(process.env.BENCH_CHARTS ? CHARTS : HERE, "results.md"), `${md.join("\n")}\n`);
+fs.writeFileSync(path.join(process.env.BENCH_CHARTS || process.env.BENCH_DATA ? CHARTS : HERE, "results.md"), `${md.join("\n")}\n`);
 
 // --- SVG ---------------------------------------------------------------------
 
@@ -184,7 +357,7 @@ function panels(file, title, subtitle, list) {
     const x0 = 16 + (i % cols) * pw, y0 = top + Math.floor(i / cols) * (ph + 20);
     const hi = niceMax(Math.max(r.node?.max ?? 0, r.rust?.max ?? 0));
     const base = y0 + ph - 26, plotH = ph - 92;
-    b += `<text class="t h2" x="${x0 + 8}" y="${y0 + 14}">${esc(r.short ?? r.label)}</text><text class="m" x="${x0 + 8}" y="${y0 + 30}">${esc(r.unit)}${r.ratio ? `, Node / Rust ${r.ratio.toFixed(r.ratio >= 10 ? 0 : 1)}x` : ""}</text>`;
+    b += `<text class="t h2" x="${x0 + 8}" y="${y0 + 14}">${esc(r.short ?? r.label)}</text><text class="m" x="${x0 + 8}" y="${y0 + 30}">${esc(r.unit)}${r.ratio ? `, Node / Rust ${r.ratio.toFixed(2)}x` : ""}</text>`;
     b += `<line class="g" x1="${x0 + 8}" x2="${x0 + pw - 16}" y1="${base}" y2="${base}"/>`;
     for (const [j, side] of SIDES.entries()) {
       const s = r[side];
@@ -205,7 +378,7 @@ function lines(file, title, subtitle, panelsList, legendItems, xLabel) {
   let b = `<text class="t h1" x="16" y="26">${esc(title)}</text><text class="m" x="16" y="45">${esc(subtitle)}</text>${legend(W - 20 - legendItems.length * 110, 26, legendItems)}`;
   panelsList.forEach((p, i) => {
     const y0 = top + i * (ph + 24), base = y0 + ph - 30, plotH = ph - 56;
-    const all = p.series.flatMap((s) => s.pts);
+    const all = p.series.flatMap((s) => s.pts).filter(q => Number.isFinite(q.y));
     const xMax = Math.max(...all.map((q) => q.x), 1), yMax = niceMax(Math.max(...all.map((q) => q.y), 0) * 1.05);
     const X = (x) => left + ((W - left - right) * x) / xMax, Y = (y) => base - (plotH * y) / yMax;
     b += `<text class="t h2" x="16" y="${y0 + 12}">${esc(p.title)}</text>`;
@@ -229,33 +402,39 @@ function lines(file, title, subtitle, panelsList, legendItems, xLabel) {
 
 const pick = (...keys) => keys.map((k) => rows.find((r) => r.key === k)).filter(Boolean);
 const area = (a) => rows.filter((r) => r.area === a);
-const nRuns = (k) => rows.find((r) => r.key === k)?.node?.n ?? 0;
+
 
 const client = [...area("client"), ...area("hook")];
-if (client.length) pairChart("client-latency.svg", "Client latency, Node against Rust", `Median of ${nRuns("cli.version") || 3} runs, whiskers show the spread; hooks against the harness's fake daemon`, client, { log: true });
+if (client.length) pairChart("client-latency.svg", "Client latency, Node against Rust", `Median per client and hook. Hooks use a simulated daemon.`, client, { log: true });
 if (area("mcpmem").length) panels("mcp-memory.svg", "MCP server memory per server", "Resident memory of 1 gmax mcp process; median of 3 runs", area("mcpmem").map((r) => ({ ...r, short: r.key === "mcp.rss.init" ? "After initialize" : "Peak after 3 tool calls" })));
 if (area("index").length || area("index-el").length || area("index-g").length)
   panels(
     "indexing.svg",
     "Indexing from an empty index",
-    `All 3: gmax repo, express and lodash (${fmt(med(M["index.chunks"]?.node ?? []))} chunks); process tree, workers included`,
+    `Gmax, Express and Lodash. Memory includes child processes.`,
     [...area("index"), ...area("index-g"), ...area("index-el")].map((r) => ({ ...r, short: r.label.replace(/^Full index \(sum of the 2 medians\), /, "All 3: ").replace(/^Full index, /, "All 3: ").replace(/^Index the gmax repo, /, "gmax repo: ").replace(/^Index express and lodash, /, "express + lodash: ").replace(" (process tree RSS)", "") })),
   );
-const sr = pick("search.p50", "search.p95", "edit.all", "restart.ready", "restart.first", "daemon.cold");
-if (sr.length) panels("search-latency.svg", "Search, edits and restarts", "Daemon answers over the socket, the same client for both sides", sr.map((r) => ({ ...r, short: { "search.p50": "Search p50", "search.p95": "Search p95", "edit.all": "100-file edit to searchable", "restart.ready": "Restart until ready", "restart.first": "First search after restart", "daemon.cold": "Start on an empty home" }[r.key] })));
+const timings = {
+  "daemon.cold": "Empty store to ready", "restart.ready": "Indexed store to ready",
+  "restart.first": "First search after ready", "restart.total": "Launch to first result",
+  "restart.stop": "Stop after first result", "restart.stop.settled": "Stop after watches settle", "restart.cycle": "Stop to next result",
+  "search.p50": "Search p50", "search.p95": "Search p95", "edit.all": "100 edits searchable",
+  "edit.p50": "50 edits searchable", "edit.single": "Single edit searchable",
+  "idle.query": "Query after cold idle", "idle.warm.query": "Query after warm idle",
+};
+const sr = pick(...Object.keys(timings));
+if (sr.length) panels("search-latency.svg", "Search, edits and restarts", "Daemon answers over the socket, the same client for both sides", sr.map(r => ({ ...r, short: timings[r.key] })));
 
 // Idle and the live 24 h runs.
 const idlePanels = [];
-if (Object.keys(idleSeries).length) {
-  const mean = (side, f) => {
-    const homes = Object.values(idleSeries).filter((s) => s.side === side);
-    return homes[0]?.pts.map((p, k) => ({ x: p.t / 60, y: med(homes.map((h) => f(h.pts, k))) })) ?? [];
-  };
+for (const [phase, series] of Object.entries(idleSeries)) {
   const cpuAt = (pts, k) => (k ? (100 * (pts[k].cpuS - pts[k - 1].cpuS)) / (pts[k].t - pts[k - 1].t) : NaN);
-  idlePanels.push({ title: "Memory, MB (median of 3 homes)", series: SIDES.map((s) => ({ cls: s, name: s, pts: mean(s, (pts, k) => pts[k]?.rssMB) })) });
-  idlePanels.push({ title: "CPU, % of 1 core per 10 s (median of 3 homes)", series: SIDES.map((s) => ({ cls: s, name: s, pts: mean(s, cpuAt) })) });
-  lines("idle.svg", "Idle daemon with 3 projects watched", `${idleStart?.minutes ?? 30} minutes after a 60 s settle; 3 homes per side ran at the same time`, idlePanels, [["node", "Node"], ["rust", "Rust"]], "minutes");
+  const prefix = idleStart.warmMinutes ? `${phase[0].toUpperCase()}${phase.slice(1)} idle · ` : "";
+  const panel = (title, f) => ({ title: prefix + title, series: SIDES.map(side => ({ cls: side, name: side,
+    pts: series[side].map((p, k) => ({ x: p.t / 60, y: f(series[side], k) })) })) });
+  idlePanels.push(panel("Process tree RSS, MiB", (pts, k) => pts[k].rssMB), panel("CPU, % of 1 core per 10 s", cpuAt));
 }
+if (idlePanels.length) lines("idle.svg", "Idle daemon with 3 projects watched", "Both implementations ran concurrently. Time resets at the start of each window.", idlePanels, [["node", "Node"], ["rust", "Rust"]], "minutes");
 let live = null;
 try { live = JSON.parse(fs.readFileSync(path.join(DATA, "live-24h.json"), "utf8")); } catch {}
 if (live) {
@@ -272,6 +451,7 @@ if (live) {
     "hours",
   );
 }
-for (const f of fs.readdirSync(CHARTS)) if (f.endsWith(".svg") && !written.has(f)) fs.rmSync(path.join(CHARTS, f));
+for (const f of ["client-latency.svg", "mcp-memory.svg", "indexing.svg", "search-latency.svg", "idle.svg", "live-24h.svg"])
+  if (!written.has(f)) fs.rmSync(path.join(CHARTS, f), { force: true });
 console.log(md.join("\n"));
 if (live) for (const k of ["rust-a", "rust-b", "node"]) console.log(`live ${k}: ${live[k].samples} samples over ${live[k].hours.toFixed(1)} h, ${live[k].builds.join(", ")}, ${live[k].restarts} restarts; cgroup RSS median ${fmt(live[k].rssMB.median)} MB (max ${fmt(live[k].rssMB.max)}); CPU median ${live[k].cpuCores?.median?.toFixed(2)} cores; probe median ${fmt(live[k].probeMs?.median)} ms`);

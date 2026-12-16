@@ -90,7 +90,7 @@ impl ProjectFilePolicy {
 
     pub fn is_policy_file(&self, abs_path: &str) -> bool {
         let b = basename(abs_path);
-        self.ignore_files.iter().any(|f| f == b)
+        b == super::private::MARKER || b == crate::storage::MARKER || self.ignore_files.iter().any(|f| f == b)
     }
 
     pub fn invalidate_ignore_cache(&self) {
@@ -146,6 +146,9 @@ impl ProjectFilePolicy {
 
     /// `ignoreRules(dir)`: one directory's own policy files, joined by "\n".
     pub fn ignore_rules(&self, dir: &str) -> Result<String, IgnorePolicyReadError> {
+        if super::private::blocked(dir) {
+            return Ok(String::new());
+        }
         Ok(self.load_ignore_scope(&resolve(dir))?.rules.clone())
     }
 
@@ -230,6 +233,17 @@ impl ProjectFilePolicy {
         } else {
             stat
         };
+        // Recheck even when a watcher's ignore scopes are already cached.
+        let blocked = if meta.is_dir() {
+            super::private::protected(&resolved, &canonical)
+        } else {
+            super::private::protected(&dirname(&resolved), &dirname(&canonical))
+        };
+        match blocked {
+            Ok(true) => return Classified::Excluded(super::private::REFUSAL),
+            Err(e) => return fail(e, &resolved),
+            Ok(false) => {}
+        }
         Classified::Present { meta, resolved }
     }
 
@@ -279,6 +293,16 @@ impl ProjectFilePolicy {
     }
 
     pub fn classify_file(&self, abs_path: &str) -> FileStatus {
+        self.classify_candidate(abs_path, false)
+    }
+
+    /// File eligibility only. Callers still need an explicit owner request
+    /// for this registered root. Never used by source walks or watchers.
+    pub fn classify_pdf_candidate(&self, abs_path: &str) -> FileStatus {
+        self.classify_candidate(abs_path, true)
+    }
+
+    fn classify_candidate(&self, abs_path: &str, pdf: bool) -> FileStatus {
         if self.is_policy_file(abs_path) {
             return FileStatus::Excluded("ignore policy file");
         }
@@ -291,10 +315,23 @@ impl ProjectFilePolicy {
         if !meta.is_file() {
             return FileStatus::Excluded("not a regular file");
         }
+        if pdf && realpath(&self.project_root).as_deref().ok() != Some(self.project_root.as_str()) {
+            return FileStatus::Excluded("ambiguous PDF root");
+        }
         match self.ignored_by_policy(&resolved, false, &dirname(&resolved), true) {
             Ok(Some(reason)) => return FileStatus::Excluded(reason),
             Ok(None) => {}
             Err(e) => return FileStatus::Error { error: e.cause, protected_path: e.protected_path },
+        }
+        if pdf {
+            let ext = std::path::Path::new(&resolved).extension().and_then(|e| e.to_str());
+            if !ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+                return FileStatus::Excluded("not a PDF");
+            }
+            if meta.len() == 0 || meta.len() > super::patterns::MAX_PDF_BYTES {
+                return FileStatus::Excluded("invalid PDF size");
+            }
+            return FileStatus::Indexable(meta);
         }
         if !is_indexable_file(&resolved, meta.len()) {
             return FileStatus::Excluded("non-indexable file");
@@ -320,5 +357,44 @@ impl ProjectFilePolicy {
             Ok(None) => DirStatus::Traverse,
             Err(e) => DirStatus::Error { error: e.cause, protected_path: e.protected_path },
         }
+    }
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn pdf_candidates_are_separate_from_source_walks_and_honor_exclusions() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string());
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let name = |rel: &str| root.join(rel).to_str().unwrap().to_owned();
+        fs::create_dir(name("reports")).unwrap();
+        fs::create_dir(name("store")).unwrap();
+        fs::write(name(".gmaxignore"), "ignored.pdf\n").unwrap();
+        for rel in ["reports/labs.PDF", "ignored.pdf", "notes.ts", "store/report.pdf"] {
+            fs::write(name(rel), "synthetic").unwrap();
+        }
+        fs::File::create(name("empty.pdf")).unwrap();
+        fs::File::create(name("large.pdf")).unwrap().set_len(super::super::patterns::MAX_PDF_BYTES + 1).unwrap();
+        let policy = ProjectFilePolicy::new(root.to_str().unwrap());
+        let candidate = |rel: &str| policy.classify_pdf_candidate(&name(rel));
+        assert!(matches!(policy.classify_file(&name("reports/labs.PDF")), FileStatus::Excluded(_)));
+        assert!(matches!(candidate("reports/labs.PDF"), FileStatus::Indexable(_)));
+        for rel in ["ignored.pdf", "empty.pdf", "large.pdf", "notes.ts"] {
+            assert!(matches!(candidate(rel), FileStatus::Excluded(_)));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(name("reports/labs.PDF"), name("alias.pdf")).unwrap();
+            assert!(matches!(candidate("alias.pdf"), FileStatus::Excluded(_)));
+        }
+        fs::write(name("reports/.gmax-private"), "").unwrap();
+        fs::write(name("store/.gmax-protected-store"), "").unwrap();
+        assert!(matches!(candidate("reports/labs.PDF"), FileStatus::Excluded(_)));
+        assert!(matches!(candidate("store/report.pdf"), FileStatus::Excluded(_)));
+        fs::remove_dir_all(root).unwrap();
     }
 }

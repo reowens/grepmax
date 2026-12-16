@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// `gmax serve` through Node's CLI (dist/bin.js, built from this checkout) and
+// `gmax serve` through Node's CLI (dist/bin.js, built from the pinned checkout) and
 // through the Rust binary called as `gmax`, each on the same scratch home and
 // its own free loopback port, compared byte for byte: stdout, stderr, the exit
 // code or signal, every raw HTTP response (status line, headers, body; only
@@ -7,7 +7,7 @@
 // while serving and after, the background log, and each line a fake daemon
 // received.
 //
-//   node crates/gmaxd/check/cli/serve/serve.mjs --rust <gmaxd> --out <dir> [--only <substring>]
+//   node crates/gmaxd/check/cli/serve/serve.mjs --reference <checkout> --payload <platform-root> --rust <gmaxd> --out <dir> [--only <substring>]
 //
 // Phases:
 //   cli    help, option errors, refusals, `serve status`, `serve stop`
@@ -30,29 +30,14 @@ import * as nodeHttp from "node:http";
 import * as net from "node:net";
 import * as path from "node:path";
 
-const args = Object.fromEntries(
-  process.argv.slice(2).reduce((acc, a, i, all) => {
-    if (a.startsWith("--")) acc.push([a.slice(2), all[i + 1]]);
-    return acc;
-  }, []),
-);
-const GMAX = path.resolve(new URL("../../../../..", import.meta.url).pathname);
-const RUST = path.resolve(args.rust ?? "");
-const OUT = path.resolve(args.out ?? "");
-const FIXTURE = "/tmp/gmax-ipc-contract";
-const ORT_LIB = path.join(GMAX, "node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1");
-if (!fs.existsSync(RUST) || !args.out) {
-  console.error("usage: serve.mjs --rust <gmaxd> --out <dir> [--only <s>]");
-  process.exit(2);
-}
+import { comparison, copyStore, nodeIsolationFlag, requireReferenceLoaded, stopDaemon } from "../inputs.mjs";
+const { OUT, FIXTURE, RUST, ORT_LIB, VERSION, NODE_ENTRY, sideEnv, plan, finish } =
+  comparison("serve", import.meta.url);
 if (!OUT.startsWith("/tmp/") || OUT.length > 40) {
   console.error("refusing: --out must be under /tmp and at most 40 characters");
   process.exit(2);
 }
-const NODE_ENTRY = path.join(GMAX, "dist", "bin.js");
-const VERSION = JSON.parse(fs.readFileSync(path.join(GMAX, "package.json"), "utf8")).version;
 
-fs.rmSync(OUT, { recursive: true, force: true });
 const home = path.join(OUT, "h");
 const data = path.join(OUT, "d");
 const realData = path.join(OUT, "f");
@@ -69,13 +54,13 @@ function makeRepo() {
   fs.symlinkSync(path.join(repo, "src"), path.join(repo, "inner"));
 }
 makeRepo();
-fs.cpSync(path.join(FIXTURE, "data"), realData, { recursive: true });
+copyStore(realData);
 for (const f of ["daemon.sock", "daemon.pid", "daemon.lock", "LOCK"]) fs.rmSync(path.join(realData, f), { force: true });
 for (const d of ["models", "grammars"]) fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", d), path.join(home, ".gmax", d));
 fs.symlinkSync(RUST, path.join(bin, "gmax"));
 fs.writeFileSync(
   path.join(bin, "node-logged"),
-  `#!/bin/sh\nprintf '%s\\n' "$*" >> '${nodeCalls}'\nexec '${process.execPath}' "$@"\n`,
+  `#!/bin/sh\nprintf '%s\\n' "$*" >> '${nodeCalls.replaceAll("'", "'\\''")}'\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`,
   { mode: 0o755 },
 );
 
@@ -92,8 +77,7 @@ function envFor(c, side, gmaxHome) {
     GMAX_LLM_BINARY: path.join(OUT, "no-llama-server"),
     GMAX_LLM_PORT: "9",
     GMAX_BOUNDED_FIRST_DELAY_MS: "3600000",
-    GMAX_NODE_ENTRY: NODE_ENTRY,
-    GMAX_PACKAGE_ROOT: GMAX,
+    ...sideEnv(side),
     ...(side === "rust" ? { GMAX_NODE: path.join(bin, "node-logged") } : {}),
     ...(c.env ?? {}),
   };
@@ -105,7 +89,7 @@ function envFor(c, side, gmaxHome) {
 
 const PING = { ok: true, ready: true, capabilities: { perFileSearch: 1, watchLeases: true } };
 const DONE = '{"type":"progress","phase":"check"}\n{"type":"done","ok":true}\n';
-const RESULTS = { ok: true, data: [{ path: `${repo}/src/a.ts`, score: 0.5, startLine: 1, content: "export const a = 1;" }, { path: `${repo}/src/b.ts`, score: 1.0, n: 1e21, m: 1.5e-7 }] };
+const RESULTS = { ok: true, data: [{ path: `${repo}/src/a.ts`, metadata: { path: `${repo}/src/a.ts` }, score: 0.5, startLine: 1, content: "export const a = 1;" }, { path: `${repo}/src/b.ts`, metadata: { path: `${repo}/src/b.ts` }, score: 1.0, n: 1e21, m: 1.5e-7 }] };
 const STATS = { ok: true, root: repo, chunks: 12, files: 3, status: "indexed", score: 2.0 };
 
 function defaultReply(m) {
@@ -183,7 +167,7 @@ function ping(socket) {
     s.on("data", (d) => {
       buf += d;
       const nl = buf.indexOf("\n");
-      if (nl >= 0) done(JSON.parse(buf.slice(0, nl)));
+      if (nl >= 0) { try { done(JSON.parse(buf.slice(0, nl))); } catch { done(null); } }
     });
     s.on("error", () => done(null));
   });
@@ -198,16 +182,19 @@ async function startRealDaemon() {
       "--models", path.join(home, ".gmax", "models"), "--ort-lib", ORT_LIB,
       "--meta", path.join(realData, "cache", "meta.lmdb"), "--control", "1", "--daemon-version", VERSION,
     ],
-    { cwd: OUT, env: envFor({ env: { GMAX_NO_AUTOSTART: undefined } }, "rust", realData), stdio: ["ignore", log, log] },
+    { argv0: "gmaxd", cwd: OUT, env: envFor({ env: { GMAX_NO_AUTOSTART: undefined } }, "rust", realData), stdio: ["ignore", log, log] },
   );
+  fs.closeSync(log);
+  let failure;
+  child.once("error", error => { failure = error; });
   const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
+  while (!failure && child.exitCode === null && child.signalCode === null && Date.now() < deadline) {
     const r = await ping(path.join(realData, "daemon.sock"));
     if (r?.ok && r.ready !== false) return child;
     await sleep(250);
   }
-  child.kill("SIGTERM");
-  throw new Error(`daemon did not become ready; see ${path.join(OUT, "daemon.log")}`);
+  await stopDaemon(child);
+  throw failure ?? new Error(`daemon did not become ready; see ${path.join(OUT, "daemon.log")}`);
 }
 
 // --- HTTP -------------------------------------------------------------------
@@ -374,19 +361,21 @@ function safeRead(p) {
 
 // Every process with GMAX_HOME set to a scratch home, except the real
 // daemon: background servers and anything they left.
-function stopScratchProcesses(keep = []) {
+async function stopScratchProcesses(keep = []) {
   const marks = [`\0GMAX_HOME=${data}\0`, `\0GMAX_HOME=${realData}\0`];
+  const owned = pid => marks.some(mark => `\0${safeRead(`/proc/${pid}/environ`)}`.includes(mark));
   const pids = [];
   for (const d of fs.readdirSync("/proc")) {
     if (!/^\d+$/.test(d) || Number(d) === process.pid || keep.includes(Number(d))) continue;
-    const env = `\0${safeRead(`/proc/${d}/environ`)}`;
-    if (marks.some((m) => env.includes(m))) pids.push(Number(d));
+    if (owned(d)) pids.push(Number(d));
   }
   for (const pid of pids) {
     try {
-      process.kill(pid, "SIGKILL");
+      if (owned(pid)) process.kill(pid, "SIGKILL");
     } catch {}
   }
+  if (pids.length && !await waitFor(() => !pids.some(owned), 5000))
+    throw new Error("Scratch processes did not exit");
 }
 
 async function waitFor(pred, ms) {
@@ -416,7 +405,10 @@ async function stopRespawning(cwd, gmaxHome) {
     if (cwd === repo) makeRepo();
     else fs.mkdirSync(cwd, { recursive: true });
   } else {
-    await waitFor(() => (stopScratchProcesses(keep), scratchProcesses(gmaxHome, keep) === 0), 10_000);
+    await waitFor(async () => {
+      await stopScratchProcesses(keep);
+      return scratchProcesses(gmaxHome, keep) === 0;
+    }, 10_000);
   }
   throw new Error(`background start registered no server; ${scratchProcesses(gmaxHome, keep)} scratch processes left`);
 }
@@ -552,13 +544,14 @@ const replies = [
   { reply: { "project-stats": "[1]\n" }, send: get("/stats") },
   { reply: { search: "close" }, ...S({ query: "e" }) },
   { reply: { search: "not json\n" }, ...S({ query: "e" }) },
-  { reply: { search: { ok: "yes", data: [1] } }, ...S({ query: "e" }) },
+  { filtered: true, reply: { search: { ok: "yes", data: [1] } }, ...S({ query: "e" }) },
   { reply: { search: { ok: true } }, ...S({ query: "e" }) },
   { reply: { search: { ok: true, data: null } }, ...S({ query: "e" }) },
-  { reply: { search: { ok: true, data: "str", warnings: ["Full-text search unavailable — results may be less precise", " a\nb ", "a b", 5, "", "a b"] } }, ...S({ query: "e" }) },
+  { filtered: true, reply: { search: { ok: true, data: [{ path: `${repo}/src/a.ts` }] } }, ...S({ query: "e" }) },
+  { filtered: true, reply: { search: { ok: true, data: "str", warnings: ["Full-text search unavailable — results may be less precise", " a\nb ", "a b", 5, "", "a b"] } }, ...S({ query: "e" }) },
   { reply: { search: { ok: true, data: [], warnings: [] } }, ...S({ query: "e" }) },
   { reply: { search: { ok: true, data: [], warnings: "w" } }, ...S({ query: "e" }) },
-  { reply: { search: { ok: true, data: [{ s: 0.1 + 0.2, big: 123456789012345678901234, neg: -0.0, e: 1e-7 }] } }, ...S({ query: "e" }) },
+  { reply: { search: { ok: true, data: [{ metadata: { path: `${repo}/src/a.ts` }, s: 0.1 + 0.2, big: 123456789012345678901234, neg: -0.0, e: 1e-7 }] } }, ...S({ query: "e" }) },
   { reply: { ping: { ok: true, ready: true } }, ...S({ query: "e", maxPerFile: 2 }) },
   { reply: { ping: { ok: true, ready: true, capabilities: { perFileSearch: "1" } } }, ...S({ query: "e", maxPerFile: 2 }) },
   { reply: { ping: { ok: false, error: "busy" } }, ...S({ query: "e", maxPerFile: 2 }) },
@@ -693,7 +686,7 @@ SS("empty skeleton", ["q", "--skeleton"], { search: { body: { results: [] } } })
 SS("warnings", ["q"], { search: { body: { results: STUB_RESULTS, warnings: ["Full-text search unavailable — results may be less precise", " a\nb ", 5, "a b"] } } });
 SS("warnings agent", ["q", "--agent"], { search: { body: { results: [], warnings: ["w"] } } });
 SS("chunked", ["q"], { search: { chunked: true, body: { results: STUB_RESULTS } } });
-SS("numbers", ["q", "--agent"], { search: { body: '{"results":[{"path":"' + OUT + '/r/src/a.ts","score":1e21,"startLine":1.0}]}' } });
+SS("numbers", ["q", "--agent"], { search: { body: '{"results":[{"path":"' + OUT + '/r/src/a.ts","metadata":{"path":"' + OUT + '/r/src/a.ts"},"score":1e21,"startLine":1.0}]}' } });
 SS("BOM", ["q"], { search: { body: '\ufeff{"results":[]}' } });
 SS("500", ["q"], { search: { status: 500, body: { results: STUB_RESULTS } } });
 SS("201", ["q"], { search: { status: 201, body: { results: STUB_RESULTS } } });
@@ -745,133 +738,149 @@ async function runSide(side, c) {
   if (c.cwd && !fs.existsSync(c.cwd)) fs.mkdirSync(c.cwd, { recursive: true });
   c.setup?.();
   const killed = [];
-  if (c.servers) {
-    const list = c.servers();
-    if (Array.isArray(list)) killed.push(...list.map((s) => s.pid).filter((p) => p !== process.pid && p !== 999999));
-    fs.writeFileSync(path.join(gmaxHome, "servers.json"), typeof list === "string" ? list : JSON.stringify(list, null, 2));
-  }
-  fs.rmSync(nodeCalls, { force: true });
-  const fake = c.phase === "fake" ? await fakeDaemon(path.join(data, "daemon.sock"), c.daemon) : null;
-  const base = c.phase === "cli" ? 0 : await freeBase();
-  const stub = c.stub ? await httpStub(base + 11, c.stub) : null;
-  if (stub) {
-    const port = c.stubPort === "missing" ? undefined : { text: String(base + 11), refused: base + 10 }[c.stubPort] ?? base + 11;
-    const mine = { pid: process.pid, port, projectRoot: c.stubRoot ?? repo, startTime: 1 };
-    fs.writeFileSync(path.join(gmaxHome, "servers.json"), JSON.stringify([...(c.stubExtra ?? []), mine], null, 2));
-  }
-  const held = c.hold ? await hold(c.hold.map((k) => base + k)) : [];
-  const sub = (a) => a.replaceAll("{P}", String(base));
-  const env = envFor({ env: Object.fromEntries(Object.entries(c.env ?? {}).map(([k, v]) => [k, v === undefined ? v : sub(v)])) }, side, gmaxHome);
-  const argv = c.argv.map(sub);
-  const command = side === "node" ? process.execPath : path.join(bin, "gmax");
-  const child = spawn(command, side === "node" ? [NODE_ENTRY, ...argv] : argv, { cwd: c.cwd ?? repo, env, stdio: ["ignore", "pipe", "pipe"] });
-  let stdout = "";
-  let stderr = "";
-  let exit = null;
-  child.stdout.on("data", (d) => (stdout += d));
-  child.stderr.on("data", (d) => (stderr += d));
-  const exited = new Promise((r) => child.on("exit", (code, signal) => r((exit = { code, signal }))));
+  let fake, stub, child, base, exited;
+  let spawnError;
+  let held = [], fakeClosed = false;
+  let stdout = "", stderr = "", exit = null;
   const out = { http: [], servers: [], logs: {}, clients: [] };
+  try {
+    if (c.servers) {
+      const list = c.servers();
+      if (Array.isArray(list)) killed.push(...list.map((s) => s.pid).filter((p) => p !== process.pid && p !== 999999));
+      fs.writeFileSync(path.join(gmaxHome, "servers.json"), typeof list === "string" ? list : JSON.stringify(list, null, 2));
+    }
+    fs.rmSync(nodeCalls, { force: true });
+    fake = c.phase === "fake" ? await fakeDaemon(path.join(data, "daemon.sock"), c.daemon) : null;
+    base = c.phase === "cli" ? 0 : await freeBase();
+    stub = c.stub ? await httpStub(base + 11, c.stub) : null;
+    if (stub) {
+      const port = c.stubPort === "missing" ? undefined : { text: String(base + 11), refused: base + 10 }[c.stubPort] ?? base + 11;
+      const mine = { pid: process.pid, port, projectRoot: c.stubRoot ?? repo, startTime: 1 };
+      fs.writeFileSync(path.join(gmaxHome, "servers.json"), JSON.stringify([...(c.stubExtra ?? []), mine], null, 2));
+    }
+    held = c.hold ? await hold(c.hold.map((k) => base + k)) : [];
+    const sub = (a) => a.replaceAll("{P}", String(base));
+    const env = envFor({ env: Object.fromEntries(Object.entries(c.env ?? {}).map(([k, v]) => [k, v === undefined ? v : sub(v)])) }, side, gmaxHome);
+    const argv = c.argv.map(sub);
+    const command = side === "node" ? process.execPath : path.join(bin, "gmax");
+    const prefix = side === "node" ? [nodeIsolationFlag, NODE_ENTRY] : [];
+    child = spawn(command, [...prefix, ...argv], { cwd: c.cwd ?? repo, env, stdio: ["ignore", "pipe", "pipe"] });
+    child.once("error", error => { spawnError = error; });
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    exited = new Promise((r) => child.once("close", (code, signal) => r((exit = { code, signal }))));
 
-  let serverPid = child.pid;
-  if (c.background) {
-    await Promise.race([exited, sleep(15_000)]);
-    if (c.bgExit) {
-      await sleep(1500);
+    let serverPid = child.pid;
+    if (c.background) {
+      await Promise.race([exited, sleep(15_000)]);
+      if (c.bgExit) {
+        await sleep(1500);
+      } else {
+        const registered = await waitFor(() => {
+          try {
+            const list = JSON.parse(readServers(gmaxHome));
+            const mine = list.find((s) => s.port >= base && s.port < base + 10);
+            if (mine) serverPid = mine.pid;
+            return !!mine;
+          } catch {
+            return false;
+          }
+        }, 15_000);
+        if (!registered) await stopRespawning(c.cwd ?? repo, gmaxHome);
+        await sleep(500);
+        out.procs = scratchProcesses(gmaxHome, realDaemon ? [realDaemon.pid] : []);
+      }
+    } else if (c.readyOn && fake) {
+      // Startup has reached the daemon command named, however slow it is.
+      await Promise.race([exited, waitFor(() => fake.lines.some((l) => l.includes(`"cmd":"${c.readyOn}"`)), 15_000)]);
+      await sleep(c.ready ?? 0);
+    } else if (typeof c.ready === "number") {
+      await Promise.race([exited, sleep(c.ready)]);
+    } else if (c.requests || c.open || c.stop) {
+      await Promise.race([exited, waitFor(() => /listening on/.test(stdout), 15_000)]);
     } else {
-      const registered = await waitFor(() => {
-        try {
-          const list = JSON.parse(readServers(gmaxHome));
-          const mine = list.find((s) => s.port >= base && s.port < base + 10);
-          if (mine) serverPid = mine.pid;
-          return !!mine;
-        } catch {
-          return false;
-        }
-      }, 15_000);
-      if (!registered) await stopRespawning(c.cwd ?? repo, gmaxHome);
-      await sleep(500);
-      out.procs = scratchProcesses(gmaxHome, realDaemon ? [realDaemon.pid] : []);
+      await Promise.race([exited, sleep(20_000)]);
     }
-  } else if (c.readyOn && fake) {
-    // Startup has reached the daemon command named, however slow it is.
-    await Promise.race([exited, waitFor(() => fake.lines.some((l) => l.includes(`"cmd":"${c.readyOn}"`)), 15_000)]);
-    await sleep(c.ready ?? 0);
-  } else if (typeof c.ready === "number") {
-    await Promise.race([exited, sleep(c.ready)]);
-  } else if (c.requests || c.open || c.stop) {
-    await Promise.race([exited, waitFor(() => /listening on/.test(stdout), 15_000)]);
-  } else {
-    await Promise.race([exited, sleep(20_000)]);
-  }
-  for (const h of held) h.close();
-  out.servers.push(mask(readServers(gmaxHome), base));
+    for (const h of held.splice(0)) h.close();
+    out.servers.push(mask(readServers(gmaxHome), base));
 
-  const port = (() => {
-    const m = /127\.0\.0\.1:(\d+)/.exec(stdout);
-    if (m) return Number(m[1]);
-    try {
-      return JSON.parse(readServers(gmaxHome)).find((s) => s.port >= base && s.port < base + 10)?.port ?? base;
-    } catch {
-      return base;
+    const port = (() => {
+      const m = /127\.0\.0\.1:(\d+)/.exec(stdout);
+      if (m) return Number(m[1]);
+      try {
+        return JSON.parse(readServers(gmaxHome)).find((s) => s.port >= base && s.port < base + 10)?.port ?? base;
+      } catch {
+        return base;
+      }
+    })();
+    // A background start's own process has exited; its server is serverPid.
+    const down = () => (c.background ? !alive(serverPid) : !!exit);
+    for (const r of c.requests ?? []) {
+      if (down()) break;
+      if (r.delay) await sleep(r.delay);
+      if (fake) fake.state.reply = r.reply ?? null;
+      if (r.dropDaemon && fake) { await fake.close(); fakeClosed = true; }
+      out.http.push(mask(await http(port, r), base));
     }
-  })();
-  // A background start's own process has exited; its server is serverPid.
-  const down = () => (c.background ? !alive(serverPid) : !!exit);
-  for (const r of c.requests ?? []) {
-    if (down()) break;
-    if (r.delay) await sleep(r.delay);
-    if (fake) fake.state.reply = r.reply ?? null;
-    if (r.dropDaemon && fake) await fake.close();
-    out.http.push(mask(await http(port, r), base));
-  }
-  if (fake) fake.state.reply = null;
-  // The same side's `gmax search` while this server is registered.
-  for (const a of c.clients ?? []) {
-    if (down()) break;
-    const cl = spawn(command, side === "node" ? [NODE_ENTRY, ...a] : a, { cwd: c.cwd ?? repo, env, stdio: ["ignore", "pipe", "pipe"] });
-    let so = "";
-    let se = "";
-    cl.stdout.on("data", (d) => (so += d));
-    cl.stderr.on("data", (d) => (se += d));
-    const code = await Promise.race([new Promise((r) => cl.on("exit", (code, signal) => r(code ?? signal))), sleep(30_000).then(() => "running")]);
-    if (code === "running") cl.kill("SIGKILL");
-    out.clients.push(mask(`$ gmax ${a.join(" ")}\n${so}${se}[exit ${code}]`, base));
-  }
-  let open = null;
-  if (c.open && !down()) {
-    open = http(port, c.open);
-    await sleep(400);
-  }
-  if (c.stop && !down() && alive(serverPid)) {
-    const t0 = Date.now();
-    process.kill(serverPid, c.stop);
-    const gone = await waitFor(() => !alive(serverPid), 15_000);
-    out.shutdown = bucket(gone ? Date.now() - t0 : null);
-  }
-  if (open) out.http.push(mask(await open, base));
-  if (!c.background || c.bgExit) await Promise.race([exited, sleep(15_000)]);
-  out.servers.push(mask(readServers(gmaxHome), base));
-  const logs = path.join(gmaxHome, "logs");
-  if (fs.existsSync(logs)) {
-    for (const f of fs.readdirSync(logs).sort()) {
-      const body = fs.readFileSync(path.join(logs, f), "utf8");
-      out.logs[f] = body.length > 2000 ? `<${body.length} bytes>` : mask(body, base);
+    if (fake) fake.state.reply = null;
+    // The same side's `gmax search` while this server is registered.
+    for (const a of c.clients ?? []) {
+      if (down()) break;
+      const cl = spawn(command, [...prefix, ...a], { cwd: c.cwd ?? repo, env, stdio: ["ignore", "pipe", "pipe"] });
+      let so = "";
+      let se = "";
+      let error;
+      cl.once("error", e => { error = e; });
+      cl.stdout.on("data", (d) => (so += d));
+      cl.stderr.on("data", (d) => (se += d));
+      const closed = new Promise((r) => cl.once("close", (code, signal) => r(code ?? signal)));
+      const timer = setTimeout(() => cl.kill("SIGKILL"), 30_000);
+      const code = await closed;
+      clearTimeout(timer);
+      if (error) throw error;
+      if (side === "node") requireReferenceLoaded(se, a.join(" "));
+      out.clients.push(mask(`$ gmax ${a.join(" ")}\n${so}${se}[exit ${code}]`, base));
+    }
+    let open = null;
+    if (c.open && !down()) {
+      open = http(port, c.open);
+      await sleep(400);
+    }
+    if (c.stop && !down() && alive(serverPid)) {
+      const t0 = Date.now();
+      process.kill(serverPid, c.stop);
+      const gone = await waitFor(() => !alive(serverPid), 15_000);
+      out.shutdown = bucket(gone ? Date.now() - t0 : null);
+    }
+    if (open) out.http.push(mask(await open, base));
+    if (!c.background || c.bgExit) await Promise.race([exited, sleep(15_000)]);
+    out.servers.push(mask(readServers(gmaxHome), base));
+    const logs = path.join(gmaxHome, "logs");
+    if (fs.existsSync(logs)) {
+      for (const f of fs.readdirSync(logs).sort()) {
+        const body = fs.readFileSync(path.join(logs, f), "utf8");
+        out.logs[f] = body.length > 2000 ? `<${body.length} bytes>` : mask(body, base);
+      }
+    }
+    // A signalled sleeper stays a zombie until this process reaps it, so each
+    // is given up to 2 s to go.
+    if (c.killed) out.killed = await Promise.all(killed.map(async (p) => ((await waitFor(() => !alive(p), 2000)) ? "gone" : "alive")));
+  } finally {
+    for (const h of held) h.close();
+    for (const pid of killed) {
+      try { process.kill(pid, "SIGKILL"); } catch {}
+    }
+    if (!exit) child?.kill("SIGKILL");
+    if (exited) await Promise.race([exited, sleep(5000)]);
+    try {
+      await stopScratchProcesses(realDaemon ? [realDaemon.pid] : []);
+    } finally {
+      if (fake && !fakeClosed) await fake.close();
+      if (stub) await stub.close();
     }
   }
-  // A signalled sleeper stays a zombie until this process reaps it, so each
-  // is given up to 2 s to go.
-  if (c.killed) out.killed = await Promise.all(killed.map(async (p) => ((await waitFor(() => !alive(p), 2000)) ? "gone" : "alive")));
-  for (const p of killed) {
-    try {
-      process.kill(p, "SIGKILL");
-    } catch {}
-  }
-  if (!exit) child.kill("SIGKILL");
-  await Promise.race([exited, sleep(5000)]);
-  stopScratchProcesses(realDaemon ? [realDaemon.pid] : []);
-  if (fake && !(c.requests ?? []).some((r) => r.dropDaemon)) await fake.close();
-  if (stub) await stub.close();
+  if (spawnError) throw spawnError;
+  if (side === "node") requireReferenceLoaded(stderr, c.name ?? c.argv.join(" "));
   const handoffs = fs.existsSync(nodeCalls) ? fs.readFileSync(nodeCalls, "utf8").split("\n").filter(Boolean) : [];
   return {
     stdout: mask(stdout, base),
@@ -900,41 +909,90 @@ function intendedMet(c, rust) {
   if (rust.handoffs.length) misses.push("handoffs");
   return misses;
 }
+const rows = cases.map(c => plan(label(c), { requests: c.requests, clients: c.clients, stop: c.stop }));
+const observations = new Map();
 try {
-  for (const c of cases) {
-    const name = label(c);
-    if (args.only && !name.includes(args.only)) continue;
-    if (c.phase === "real" && !realDaemon) realDaemon = await startRealDaemon();
-    let node, rust;
-    try {
-      node = c.intended?.nodeSkip ? null : await runSide("node", c);
-      rust = await runSide("rust", c);
-    } catch (e) {
-      results.push({ label: name, same: false, error: String(e.stack) });
-      console.log(`DIFF  ${name}  harness(${e.message})`);
-      continue;
+  for (const side of ["node", "rust"]) {
+    if (side === "rust") {
+      for (const dir of [realData, data, home, repo, neutral]) fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(neutral);
+      fs.mkdirSync(path.join(home, ".gmax"), { recursive: true });
+      for (const d of ["models", "grammars"])
+        fs.symlinkSync(path.join(FIXTURE, "home", ".gmax", d), path.join(home, ".gmax", d));
+      makeRepo();
+      copyStore(realData);
     }
-    if (c.intended) {
-      const misses = intendedMet(c, rust);
-      results.push({ label: name, same: misses.length === 0, intended: c.intended.reason, misses, node, rust });
-      console.log(`${misses.length ? "DIFF" : "intended"}  ${name}  (${misses.length ? `not as expected: ${misses.join(", ")}` : c.intended.reason})`);
-      continue;
+    for (const [i, c] of cases.entries()) {
+      const name = label(c);
+      if (!rows[i].selected) continue;
+      if (c.phase === "real" && !realDaemon) realDaemon = await startRealDaemon();
+      let node, rust;
+      try {
+        if (side === "node") {
+          observations.set(i, c.intended?.nodeSkip ? null : await runSide("node", c));
+          continue;
+        }
+        node = observations.get(i);
+        if (node?.error) throw node.error;
+        rust = await runSide("rust", c);
+      } catch (e) {
+        if (side === "node") observations.set(i, { error: e });
+        else {
+          results.push({ label: name, same: null, error: String(e.stack) });
+          console.log(`DIFF  ${name}  harness(${e.message})`);
+        }
+        continue;
+      }
+      if (c.intended) {
+        const misses = intendedMet(c, rust);
+        results.push({ label: name, same: misses.length === 0, intended: c.intended.reason, misses, node, rust });
+        console.log(`${misses.length ? "DIFF" : "intended"}  ${name}  (${misses.length ? `not as expected: ${misses.join(", ")}` : c.intended.reason})`);
+        continue;
+      }
+      // For malformed rows the pin echoes the input. Rust must remove
+      // unverified hits while preserving headers, warnings and framing.
+      const filtered = [];
+      const expected = { ...node, http: node.http.map((raw, index) => {
+        const request = c.requests?.[index];
+        if (!request?.filtered) return raw;
+        const prefix = JSON.stringify({ results: request.reply.search.data }).slice(0, -1);
+        const start = raw.indexOf("\r\n\r\n" + prefix);
+        if (start < 0 || !raw.startsWith("HTTP/1.1 200 OK")) throw new Error("Unexpected reference reply for malformed hits");
+        filtered.push(index);
+        const body = '{"results":[]' + raw.slice(start + 4 + prefix.length);
+        const size = Buffer.byteLength(body.split("\n")[0]);
+        return raw.slice(0, start + 4).replace(/Content-Length: \d+/, `Content-Length: ${size}`) + body;
+      }) };
+      const differs = KEYS.filter((k) => JSON.stringify(expected[k]) !== JSON.stringify(rust[k]));
+      if ([node.procs, rust.procs].some((n) => n !== undefined && n !== 1)) differs.push("procs not 1");
+      if (c.name !== "registry bad json") {
+        const requests = (c.requests?.length ?? 0) + Number(!!c.open);
+        if ([node, rust].some(run => run.http.length !== requests || run.clients.length !== (c.clients?.length ?? 0)))
+          differs.push("incomplete HTTP or client observations");
+      }
+      const same = differs.length === 0;
+      results.push({ label: name, same, differs, node, rust,
+        ...(filtered.length && { intended: "Drop results without verified metadata.path", filtered }) });
+      console.log(`${same ? "same" : "DIFF"}  ${name}${same ? "" : `  (${differs.join(", ")})`}`);
     }
-    const differs = KEYS.filter((k) => JSON.stringify(node[k]) !== JSON.stringify(rust[k]));
-    if ([node.procs, rust.procs].some((n) => n !== undefined && n !== 1)) differs.push("procs not 1");
-    const same = differs.length === 0;
-    results.push({ label: name, same, differs, node, rust });
-    console.log(`${same ? "same" : "DIFF"}  ${name}${same ? "" : `  (${differs.join(", ")})`}`);
+    await stopDaemon(realDaemon);
+    realDaemon = null;
+    await stopScratchProcesses();
   }
 } finally {
-  if (realDaemon) {
-    realDaemon.kill("SIGTERM");
-    await waitFor(() => realDaemon.exitCode !== null, 20_000);
-  }
-  stopScratchProcesses();
+  await stopDaemon(realDaemon);
+  await stopScratchProcesses();
 }
 
+const selectedRows = rows.filter(r => r.selected);
+for (const [i, result] of results.entries()) {
+  const row = selectedRows[i];
+  if (row.label !== result.label) throw new Error("Result order mismatch");
+  result.id = row.id;
+  row.status = result.same === null ? "uncovered" : !result.same ? "failed" : result.intended ? "intended" : "equal";
+}
 fs.writeFileSync(path.join(OUT, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
+finish();
 const diff = results.filter((r) => !r.same).length;
 const intended = results.filter((r) => r.intended);
 const compared = results.length - intended.length;

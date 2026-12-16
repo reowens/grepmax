@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "../utils/store-policy";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { open, type RootDatabase } from "lmdb";
@@ -42,6 +43,7 @@ export class MetaCache {
     private readonly lmdbPath: string,
     options: { readOnly?: boolean } = {},
   ) {
+    assertOrdinaryStore(lmdbPath);
     let diskAllowsWrites = false;
     try {
       assertFreshDiskMutationAllowed(lmdbPath);

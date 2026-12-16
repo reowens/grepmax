@@ -118,6 +118,7 @@ pub fn spawn_daemon_process(read_only: bool) -> Result<Started, String> {
         let pid = ipc::start_user_service(unit)?;
         return Ok(Started { pid: pid as f64, log_file, service: Some(unit) });
     }
+    super::watch::daemon_command(read_only)?;
     let out = open_rotated_log(&log_file).map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut cmd = crate::sys::process::gmax_cli(exe);
@@ -183,12 +184,16 @@ fn ok(resp: &Value) -> bool {
 /// `restartDaemon(deps)`: the old daemon asked to shut down with `shutdown`
 /// and waited for, then 1 successor from `spawn`, unless another caller
 /// started one in the gap.
-pub fn restart_daemon(shutdown: &Value, spawn: impl FnOnce() -> Option<f64>) -> RestartResult {
+pub fn restart_daemon(shutdown: &Value, read_only: bool, spawn: impl FnOnce() -> Option<f64>) -> RestartResult {
     let ping = |ms: u64| ipc::send(&json!({"cmd": "ping"}), Some(ms));
     let live_from_files = || if ipc::heartbeat_fresh() { ipc::read_pid().map(|p| p as f64) } else { None };
     let sleep = || std::thread::sleep(Duration::from_millis(POLL_MS));
     let mut result = RestartResult::default();
 
+    if let Err(message) = super::watch::daemon_command(read_only) {
+        result.error = Some(message);
+        return result;
+    }
     let first = ping(5000);
     let previous = if ok(&first) { pid_of(&first).or_else(live_from_files) } else { live_from_files() };
     result.previous_pid = previous;

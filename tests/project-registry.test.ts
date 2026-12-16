@@ -94,6 +94,38 @@ describe("stampProjectFullSync", () => {
 });
 
 describe("project rebuild reservations", () => {
+  it.skipIf(process.platform === "win32")("keeps the project registry private across creation and replacement", async () => {
+    const { hasUnfinishedProjectRebuild, listProjects, registerProject } = await import(
+      "../src/lib/utils/project-registry"
+    );
+    expect(hasUnfinishedProjectRebuild()).toBe(false);
+    expect(fs.statSync(REGISTRY_FILE).mode & 0o077).toBe(0);
+
+    const temporary = `${REGISTRY_FILE}.tmp`;
+    const stale = path.join(tmpRoot, "stale-registry-contents");
+    fs.writeFileSync(stale, "previous temporary contents");
+    try {
+      fs.chmodSync(stale, 0o666);
+      fs.chmodSync(REGISTRY_FILE, 0o664);
+      fs.linkSync(stale, temporary);
+      registerProject({
+        root: "/registry-permissions-fixture",
+        name: "registry-permissions-fixture",
+        vectorDim: 384,
+        modelTier: "small",
+        embedMode: "cpu",
+        lastIndexed: "",
+      });
+      expect(fs.statSync(REGISTRY_FILE).mode & 0o077).toBe(0);
+      expect(listProjects()).toHaveLength(1);
+      expect(fs.readFileSync(stale, "utf8")).toBe("previous temporary contents");
+      expect(fs.existsSync(temporary)).toBe(false);
+    } finally {
+      fs.rmSync(stale, { force: true });
+      fs.rmSync(temporary, { force: true });
+    }
+  });
+
   it("atomically reserves every project with one complete target identity", async () => {
     const { resolveEmbeddingGeneration } = await import(
       "../src/lib/index/embedding-generation"
@@ -241,6 +273,71 @@ describe("project rebuild reservations", () => {
     expect(getProject("/tmp/stale-reservation-stamp")?.rebuildId).toBe(
       reservation.rebuildId,
     );
+  });
+
+  it("rechecks restart eligibility after a marker or rebuild reservation appears", async () => {
+    const { listProjects, registerProject, shouldResumeIndexing } =
+      await import("../src/lib/utils/project-registry");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-restart-"));
+    try {
+      for (const status of ["registered", "pending", "error", "indexed"] as const) {
+        const root = path.join(dir, status);
+        fs.mkdirSync(root);
+        registerProject({ root, name: status, status, vectorDim: 384,
+          modelTier: "small", embedMode: "cpu", lastIndexed: "" });
+      }
+      const eligible = () => listProjects().filter(shouldResumeIndexing).map((p) => p.name).sort();
+      expect(eligible()).toEqual(["error", "pending"]);
+      fs.writeFileSync(path.join(dir, "pending", ".gmax-private"), "");
+      const failed = listProjects().find((p) => p.name === "error")!;
+      expect(shouldResumeIndexing({ ...failed, rebuildId: "held" })).toBe(false);
+      expect(eligible()).toEqual(["error"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps registration-only projects out of rebuild and recovery until explicit sync", async () => {
+    const { resolveEmbeddingGeneration } = await import(
+      "../src/lib/index/embedding-generation"
+    );
+    const {
+      getProject,
+      registerProject,
+      reserveProjectsForRebuild,
+      restoreProjectsAfterRebuild,
+      stampProjectFullSync,
+    } = await import("../src/lib/utils/project-registry");
+    const generation = resolveEmbeddingGeneration({ modelTier: "small" });
+    const held = {
+      root: "/tmp/held",
+      name: "held",
+      vectorDim: 384,
+      modelTier: "small",
+      embedMode: "cpu",
+      lastIndexed: "",
+      status: "registered" as const,
+    };
+    registerProject(held);
+    registerProject({ ...held, root: "/tmp/active", name: "active", status: "indexed" });
+    const first = reserveProjectsForRebuild(generation);
+    const resumed = reserveProjectsForRebuild(generation);
+    for (const reservation of [first, resumed]) {
+      expect(reservation.reserved.map((p) => p.root)).toEqual(["/tmp/active"]);
+      expect(reservation.previous.map((p) => p.root)).toEqual(["/tmp/active"]);
+    }
+    expect(getProject(held.root)).toEqual(held);
+    restoreProjectsAfterRebuild(resumed);
+    expect(getProject(held.root)).toEqual(held);
+    stampProjectFullSync({
+      root: held.root,
+      generation,
+      embedMode: "cpu",
+      chunkCount: 1,
+      chunkerVersion: 4,
+      indexedAt: "new",
+    });
+    expect(getProject(held.root)?.status).toBe("indexed");
   });
 
   it("keeps completed projects indexed while restoring unfinished projects", async () => {

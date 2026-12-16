@@ -37,6 +37,7 @@ fn write_declined(home: &str, roots: &[String]) -> Result<(), String> {
 fn record_declined(dir: &str) -> Result<String, String> {
     let root = repo_root_for(&canonical(dir));
     let home = selected_home(&root)?;
+    crate::storage::ordinary(&home).map_err(|e| e.to_string())?;
     let mut roots = read_declined(&home);
     if !roots.contains(&root) {
         roots.push(root.clone());

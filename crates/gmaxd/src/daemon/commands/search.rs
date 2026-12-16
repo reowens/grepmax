@@ -13,6 +13,10 @@ pub fn handle<'a>(server: &'a crate::Server, name: &'a str, cmd: &'a Cmd) -> Box
         if name != "search" && name != "search-v2" {
             return None;
         }
+        if cmd.get("projectRoot").and_then(serde_json::Value::as_str)
+            .is_some_and(|root| !root.is_empty() && crate::walk::private::blocked(root)) {
+            return Some(Reply::Line(json!({"ok": false, "error": crate::walk::private::READ_REFUSAL})));
+        }
         // `Daemon.search`'s pressure check: a new quarantine pauses an active
         // daemon first, so the search runs as the paused keyword search.
         if let Some(stopping) = crate::daemon::pressure::search_precheck() {

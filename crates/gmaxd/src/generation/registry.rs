@@ -9,7 +9,10 @@
 
 use super::{GEMMA2, Gemma2Contract, Generation, Identity, compute_fingerprint_with, js_number, js_trim, resolve_generation_with};
 use anyhow::{Result, anyhow, bail};
+use crate::sys::fs::OpenOptionsExt;
 use serde_json::{Map, Value, json};
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 /// `ProjectEntry`, the fields the generation reads plus the required ones.
@@ -68,7 +71,7 @@ pub fn project_entry_with(entry: &Value, gemma: &Gemma2Contract) -> Option<Proje
     }
     let status = match v.get("status") {
         None => None,
-        Some(Value::String(s)) if matches!(s.as_str(), "pending" | "indexed" | "error") => Some(s.clone()),
+        Some(Value::String(s)) if matches!(s.as_str(), "registered" | "pending" | "indexed" | "error") => Some(s.clone()),
         Some(_) => return None,
     };
     if v.get("chunkCount").is_some() && !finite_number(v.get("chunkCount")).is_some_and(|n| n >= 0.0) {
@@ -157,6 +160,7 @@ fn read_error(e: &std::io::Error, path: &Path) -> String {
 /// `loadRegistry`, keeping each entry's JSON object.
 pub fn load_raw(home: &Path) -> Result<Vec<RawEntry>> {
     let path = registry_path(home);
+    crate::storage::ordinary(&path)?;
     let shown = path.display();
     let raw = match std::fs::read(&path) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -180,10 +184,16 @@ pub fn load_raw(home: &Path) -> Result<Vec<RawEntry>> {
         .collect()
 }
 
-/// `listProjects().filter((p) => p.status !== "error")`'s roots: the projects
-/// the daemon's read path serves.
+impl ProjectEntry {
+    /// Registration without indexing grants no search or watch permission.
+    pub fn readable(&self) -> bool {
+        !matches!(self.status.as_deref(), Some("registered" | "error"))
+    }
+}
+
+/// Projects eligible for daemon reads.
 pub fn readable_roots(home: &Path) -> Result<Vec<String>> {
-    Ok(load_registry(home)?.into_iter().filter(|p| p.status.as_deref() != Some("error")).map(|p| p.root).collect())
+    Ok(load_registry(home)?.into_iter().filter(|p| p.readable()).map(|p| p.root).collect())
 }
 
 /// `getProject(root)`.
@@ -235,6 +245,7 @@ fn js_numbers(v: &mut Value) {
 /// `projects.json.tmp`, renamed over the registry.
 fn save_registry(home: &Path, entries: &[RawEntry]) -> Result<()> {
     let path = registry_path(home);
+    crate::storage::ordinary(&path)?;
     std::fs::create_dir_all(home)?;
     let mut value = Value::Array(entries.iter().cloned().map(Value::Object).collect());
     js_numbers(&mut value);
@@ -242,8 +253,33 @@ fn save_registry(home: &Path, entries: &[RawEntry]) -> Result<()> {
     text.push('\n');
     let mut tmp = path.clone().into_os_string();
     tmp.push(".tmp");
-    std::fs::write(&tmp, text)?;
+    // A crashed writer can leave a temporary inode with the old mode. Unlink
+    // the abandoned name under the registry lock and create a fresh inode.
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => (),
+        Err(error) if error.kind() == ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    write_new_registry(Path::new(&tmp), text.as_bytes())?;
     std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn write_new_registry(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?.write_all(bytes)
+}
+
+pub(super) fn ensure_registry(home: &Path) -> Result<()> {
+    let path = registry_path(home);
+    crate::storage::ordinary(&path)?;
+    std::fs::create_dir_all(home)?;
+    if !path.exists() {
+        match write_new_registry(&path, b"[]\n") {
+            Ok(()) => (),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
     Ok(())
 }
 
@@ -262,11 +298,8 @@ const REGISTRY_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis
 fn with_registry_lock<T>(home: &Path, f: impl FnOnce() -> Result<T>) -> Result<T> {
     static IN_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = IN_PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_registry(home)?;
     let path = registry_path(home);
-    std::fs::create_dir_all(home)?;
-    if !path.exists() {
-        std::fs::write(&path, "[]\n")?;
-    }
     let deadline = std::time::Instant::now() + REGISTRY_LOCK_WAIT;
     let mut f = Some(f);
     let mut out = None;

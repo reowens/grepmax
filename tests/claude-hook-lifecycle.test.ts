@@ -35,6 +35,7 @@ const live: Response = { ok: true, capabilities: { watchLeases: 1 } };
 function helper(
   options: {
     disabled?: "env" | "file" | "safety" | "unknown";
+    protectedStore?: boolean;
     replies?: Reply[];
     failSpawn?: boolean;
     watch?: (cmd: Record<string, unknown>) => void;
@@ -55,6 +56,7 @@ function helper(
     setTimeout,
     clearTimeout,
     require(name: string) {
+      if (name === "./store-policy") return { ordinaryStore: () => !options.protectedStore };
       if (name === "node:fs")
         return {
           lstatSync: (file: string) => {
@@ -140,6 +142,13 @@ const input = { session_id: "one", cwd: "/project/src" };
 
 afterEach(() => vi.useRealTimers());
 describe("Claude hook singleton and session ownership", () => {
+  it("skips protected stores before requests or daemon startup", async () => {
+    const h = helper({ protectedStore: true });
+    expect(await h.api.ensureSessionLease(input, input.cwd, { allowStart: true })).toBe(false);
+    expect(h.connectionCount()).toBe(0);
+    expect(h.spawns).toEqual([]);
+  });
+
   it.each(["env", "file"] as const)(
     "honors %s quarantine before any IPC or spawn",
     async (disabled) => {
@@ -430,6 +439,7 @@ function repoContext(
       exports: {} as { formatRepoContext: (status: unknown) => string },
     },
     require: (name: string) => {
+      if (name === "./store-policy") return {};
       if (name === "node:fs" || name === "node:net") return {};
       if (name === "node:os") return { homedir: () => "/synthetic" };
       if (name === "node:path") return path;

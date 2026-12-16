@@ -383,14 +383,15 @@ pub fn ensure_grammars_with(first_fetch: &mut dyn FnMut()) -> Result<bool, Strin
             Source::Url(_) => "Downloading",
         };
         stdout(&format!("\u{2B07} {verb} {} grammar... ", grammar.name));
-        let bytes = match grammar.source {
-            Source::Bundled(file) => {
+        let bytes = match (&grammar.source, crate::assets::current()) {
+            (Source::Bundled(file), Some(payload)) => payload.grammar(file).map_err(|e| JsError::new("Error", format!("{e:#}"))),
+            (Source::Bundled(file), None) => {
                 let path = bundled_dir().join(file);
                 std::fs::read(&path)
                     .or_else(|e| built_in(file).ok_or(e))
                     .map_err(|e| JsError::new("Error", node_fs_error(&e, "open", &path.to_string_lossy(), None)))
             }
-            Source::Url(url) => {
+            (Source::Url(url), _) => {
                 if !fetched {
                     first_fetch();
                 }

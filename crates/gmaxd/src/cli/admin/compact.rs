@@ -70,6 +70,7 @@ fn refuse(inv: &Invocation) -> Result<(String, f64), String> {
         return Err("gmax compact runs only as a supervised --once run".into());
     }
     let store = crate::paths::resolve(&crate::cli::home::cwd(), opt_arg(inv, 0).unwrap_or(""));
+    crate::storage::lance(&store).map_err(|e| e.to_string())?;
     let table = node_path::join(&store, "chunks.lance");
     for dir in [&store, &table] {
         let dir_ok = lstat_quiet(dir)?.is_some_and(|m| m.is_dir());

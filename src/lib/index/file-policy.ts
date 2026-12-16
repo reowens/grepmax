@@ -4,8 +4,15 @@ import * as path from "node:path";
 import ignore, { type Ignore } from "ignore";
 import { MAX_FILE_SIZE_BYTES } from "../../config";
 import { isIndexableFile } from "../utils/file-utils";
+import { STORE_MARKER } from "../utils/store-policy";
 import { isPathWithin } from "../utils/path-containment";
 import { DEFAULT_IGNORE_PATTERNS } from "./ignore-patterns";
+import {
+  PRIVATE_MARKER,
+  PRIVATE_REFUSAL,
+  privateRootBlocked,
+  privateRootExcluded,
+} from "./private-root";
 
 export type FilePolicyResult =
   | { status: "indexable"; stat: Stats }
@@ -25,6 +32,9 @@ export const ROOT_IGNORE_PATTERNS = [
   ".git",
   ".gmax",
 ];
+
+// Keep in sync with walk/patterns.rs. Never used for source indexing.
+const MAX_PDF_BYTES = 16 * 1024 * 1024;
 
 type IgnoreScope = { dir: string; filter: Ignore | null; rules: string };
 
@@ -67,7 +77,8 @@ export class ProjectFilePolicy {
   }
 
   isPolicyFile(absPath: string): boolean {
-    return this.ignoreFiles.includes(path.basename(absPath));
+    const name = path.basename(absPath);
+    return name === PRIVATE_MARKER || name === STORE_MARKER || this.ignoreFiles.includes(name);
   }
 
   invalidateIgnoreCache(): void {
@@ -105,6 +116,7 @@ export class ProjectFilePolicy {
   /** The raw rules of one directory's own policy files, read and cached the
    * same way classification reads them. Throws IgnorePolicyReadError. */
   async ignoreRules(dir: string): Promise<string> {
+    if (privateRootBlocked(dir)) return "";
     return (await this.loadIgnoreScope(path.resolve(dir))).rules;
   }
 
@@ -209,14 +221,15 @@ export class ProjectFilePolicy {
       if (canonical !== expected) {
         return { status: "excluded", reason: "symlinked ancestor" };
       }
-      return {
-        status: "present",
-        stat:
-          isRoot && stat.isSymbolicLink()
-            ? await fs.promises.stat(resolved)
-            : stat,
-        resolved,
-      };
+      const target = isRoot && stat.isSymbolicLink()
+        ? await fs.promises.stat(resolved)
+        : stat;
+      // Recheck even when a watcher's ignore scopes are already cached.
+      const blocked = target.isDirectory()
+        ? privateRootExcluded(resolved, canonical)
+        : privateRootExcluded(path.dirname(resolved), path.dirname(canonical));
+      if (blocked) return { status: "excluded", reason: PRIVATE_REFUSAL };
+      return { status: "present", stat: target, resolved };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
         return { status: "missing" };
@@ -256,6 +269,19 @@ export class ProjectFilePolicy {
   }
 
   async classifyFile(absPath: string): Promise<FilePolicyResult> {
+    return this.classifyCandidate(absPath, false);
+  }
+
+  /** Eligibility only. A registered root and explicit owner request are
+   * separate prerequisites. No ordinary walker calls this method. */
+  async classifyPdfCandidate(absPath: string): Promise<FilePolicyResult> {
+    return this.classifyCandidate(absPath, true);
+  }
+
+  private async classifyCandidate(
+    absPath: string,
+    pdf: boolean,
+  ): Promise<FilePolicyResult> {
     if (this.isPolicyFile(absPath)) {
       return { status: "excluded", reason: "ignore policy file" };
     }
@@ -265,6 +291,8 @@ export class ProjectFilePolicy {
       return { status: "excluded", reason: "not a regular file" };
     }
     try {
+      if (pdf && (await fs.promises.realpath(this.projectRoot)) !== this.projectRoot)
+        return { status: "excluded", reason: "ambiguous PDF root" };
       const ignored = await this.ignoredByPolicy(
         classified.resolved,
         false,
@@ -281,6 +309,13 @@ export class ProjectFilePolicy {
             ? error.protectedPath
             : path.dirname(classified.resolved),
       };
+    }
+    if (pdf) {
+      if (path.extname(classified.resolved).toLowerCase() !== ".pdf")
+        return { status: "excluded", reason: "not a PDF" };
+      if (!classified.stat.size || classified.stat.size > MAX_PDF_BYTES)
+        return { status: "excluded", reason: "invalid PDF size" };
+      return { status: "indexable", stat: classified.stat };
     }
     if (!isIndexableFile(classified.resolved, classified.stat.size)) {
       return { status: "excluded", reason: "non-indexable file" };

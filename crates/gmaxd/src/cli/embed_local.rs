@@ -162,6 +162,9 @@ pub fn ort_load_error() -> Option<&'static str> {
             if lib.is_file() {
                 return None;
             }
+            if crate::assets::current().is_some() {
+                return crate::cli::admin::index_local::onnx_runtime_missing();
+            }
             let package = lib.ancestors().nth(5).is_some_and(|p| p.join("package.json").is_file());
             let file = lib.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
             Some(if package {

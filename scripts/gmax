@@ -1,0 +1,32 @@
+#!/bin/sh
+# Resolve npm's bin link without changing the caller's directory or PATH.
+fail() { printf 'gmax: %s\n' "$1" >&2; exit 1; }
+entry=$0
+case $entry in
+  /*) ;;
+  *) entry=$(pwd -P)/$entry ;;
+esac
+links=0
+while [ -L "$entry" ]; do
+  links=$((links + 1))
+  [ "$links" -le 40 ] || fail 'too many bin links, reinstall grepmax'
+  target=$(command -p readlink "$entry") || fail 'broken bin link, reinstall grepmax'
+  case $target in
+    /*) entry=$target ;;
+    *) entry=${entry%/*}/$target ;;
+  esac
+done
+root=$(CDPATH= cd -P "${entry%/*}/.." && pwd -P) || fail 'cannot locate grepmax'
+payload=$root/native
+if [ ! -d "$payload" ]; then
+  # npm --ignore-scripts defers the same one-time setup to first use.
+  command -v node >/dev/null 2>&1 || fail 'first setup needs Node.js. Run npm rebuild grepmax with scripts enabled.'
+  node "$root/scripts/postinstall.js" || exit 1
+fi
+[ ! -L "$payload" ] && [ -x "$payload/bin/gmaxd" ] || fail 'missing native payload, reinstall grepmax'
+if [ -n "${GMAX_PACKAGE_ROOT+x}" ]; then
+  case $GMAX_PACKAGE_ROOT in /*) ;; *) fail 'GMAX_PACKAGE_ROOT must be absolute' ;; esac
+  actual=$(CDPATH= cd -P "$GMAX_PACKAGE_ROOT" && pwd -P) || fail 'invalid GMAX_PACKAGE_ROOT'
+  [ "$actual" = "$payload" ] || fail 'GMAX_PACKAGE_ROOT conflicts with this npm installation'
+fi
+exec "$payload/bin/gmaxd" gmax "$@"

@@ -177,6 +177,9 @@ pub fn install() {
 }
 
 fn try_install() -> Result<(), JsError> {
+    if let Some(payload) = crate::assets::current() {
+        payload.plugins().map_err(|e| JsError::error(format!("{e:#}")))?;
+    }
     let marketplace_path = package_root();
     let marketplace_json = join(&[&marketplace_path, ".claude-plugin", "marketplace.json"]);
     if !exists(&marketplace_json) {

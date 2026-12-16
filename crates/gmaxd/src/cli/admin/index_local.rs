@@ -9,7 +9,7 @@ use crate::generation::registry::{FullSyncStamp, get_project_raw, stamp_project_
 use crate::index::sync::{SyncOptions, SyncProgress, SyncResult, initial_sync, timer_line};
 use crate::index::worker::{FileResult, Worker, WorkerError};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -111,7 +111,7 @@ impl Progress {
     }
 }
 
-/// `onnxRuntimeLibrary()`: `onnxruntime-node` as `require.resolve` finds it
+/// Packaged builds use the manifest. Source builds use `onnxruntime-node`
 /// from the grepmax package's folder (`cli::package_root`), then its bundled
 /// library for this platform. A musl build loads the system's library
 /// instead ([`system_onnx_runtime`]).
@@ -119,14 +119,10 @@ pub fn onnx_runtime_library() -> String {
     if cfg!(target_env = "musl") {
         return system_onnx_runtime(|p| p.is_file());
     }
-    let start = PathBuf::from(crate::cli::package_root());
-    let pkg = start
-        .ancestors()
-        .filter(|d| d.file_name().is_none_or(|n| n != "node_modules"))
-        .map(|d| d.join("node_modules").join("onnxruntime-node"))
-        .find(|d| d.join("package.json").is_file())
-        .and_then(|d| std::fs::canonicalize(d).ok())
-        .unwrap_or_else(|| start.join("node_modules").join("onnxruntime-node"));
+    if let Some(path) = crate::assets::current().and_then(|p| p.bundled_ort()) {
+        return path.display().to_string();
+    }
+    let pkg = crate::assets::root().join("node_modules/onnxruntime-node");
     let (os, arch, file) = onnx_runtime_file(std::env::consts::OS, std::env::consts::ARCH);
     pkg.join("bin").join("napi-v6").join(os).join(arch).join(file).display().to_string()
 }
@@ -163,10 +159,11 @@ fn system_onnx_runtime(exists: impl Fn(&Path) -> bool) -> String {
         .to_string()
 }
 
-/// On a musl build with no system ONNX Runtime, the line saying how to
-/// install it; elsewhere a missing library fails in the pool's worker
-/// (`embed_local::ort_load_error`).
+/// Report a missing system or bundled runtime only to embedding consumers.
 pub fn onnx_runtime_missing() -> Option<String> {
+    if let Some(payload) = crate::assets::current() && let Some(path) = payload.bundled_ort() {
+        return (!path.is_file()).then(|| format!("ONNX Runtime is missing at {}. {}", path.display(), payload.installation().repair()));
+    }
     if !cfg!(target_env = "musl") {
         return None;
     }
@@ -284,8 +281,11 @@ pub fn local_sync(root: &str, reset: bool, dry_run: bool, stop: Option<Arc<Atomi
             Some(denied) => Err(anyhow::anyhow!(denied)),
             None => {
                 crate::cli::embed_local::spawn_pool();
-                // The syncer's preflight, in the CLI's own process.
-                if let Some(backend) = crate::cli::embed_local::global_dense_backend().filter(|b| b.mode != "cpu")
+                // Only stock Granite generations can fall back to ONNX.
+                // Gemma and custom MLX models must keep their own identity.
+                if let Some(backend) = crate::cli::embed_local::global_dense_backend()
+                    && backend.mode != "cpu"
+                    && backend.onnx_fallback()
                     && !PREFLIGHT.is_up(&backend)
                 {
                     stderr("[index] WARNING: MLX embed server not running \u{2014} using CPU embeddings (slower)\n");

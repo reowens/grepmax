@@ -167,7 +167,7 @@ fn extract(inv: &Invocation, root: &str) -> Result<i32, Failure> {
 
     sort_best_first(&mut chunks, &symbol);
     let best = &chunks[0];
-    let content = std::fs::read(&best.path)
+    let content = crate::walk::private::read_source(&best.path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .map_err(|e| Failure::Error(node_fs_error(&e, "open", &best.path, None)))?;
     let all_lines: Vec<&str> = content.split('\n').collect();

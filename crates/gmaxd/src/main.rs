@@ -15,8 +15,10 @@ macro_rules! eprintln {
 }
 
 mod answer;
+mod assets;
 mod chunk;
 mod cli;
+mod storage;
 mod daemon;
 mod embed;
 mod encode;
@@ -29,6 +31,9 @@ mod maint;
 mod markdown;
 mod meta;
 mod pagerank;
+#[cfg(target_os = "linux")]
+mod private_owner;
+mod pdf;
 mod paths;
 mod rank;
 mod search;
@@ -51,7 +56,7 @@ use sys::ipc::{AsyncStream, Listener};
 
 const USAGE: &str = "usage:
   gmaxd serve --store <dir with chunks.lance> --socket <path>
-              --models <models dir> --ort-lib <libonnxruntime.so> [--bounded-helper <dir>]
+              --models <models dir> [--ort-lib <libonnxruntime.so>] [--bounded-helper <dir>]
               [--meta <meta.lmdb>] [--generation-mark <mark>] [--watch 1 --root <dir>]
               [--control 1] [--daemon-version <version>]
               (--control 1: own the home's daemon.lock, daemon.pid and draining marker as
@@ -62,14 +67,14 @@ const USAGE: &str = "usage:
   gmaxd walk --root <dir>
   gmaxd lease --store <dir> --mode shared|exclusive [--timeout-ms <n>] [--hold-ms <n>] [--then upgrade|downgrade]
   gmaxd watch --root <dir>
-  gmaxd index --root <dir> --store <dir> --models <models dir> --ort-lib <libonnxruntime.so> [--reset 1]
+  gmaxd index --root <dir> --store <dir> --models <models dir> [--ort-lib <libonnxruntime.so>] [--reset 1]
   gmaxd generation [--home <dir>] | --cases <jsonl>
   gmaxd registry --home <dir> --op <json>
   gmaxd doc-status-refresh --root <dir> --store <dir> --meta <meta.lmdb>
   gmaxd chunk --file <path> [--file <path>...]
-  gmaxd embed --models <models dir> --ort-lib <libonnxruntime.so> (--texts <json array> | --file <path>...) [--queries <json array>]
+  gmaxd embed --models <models dir> [--ort-lib <libonnxruntime.so>] (--texts <json array> | --file <path>...) [--queries <json array>]
   gmaxd maint --store <dir> --cleanup | --fts-refresh | --fts-check | --fts-status | --coverage
-  gmaxd replay --store <dir> --states <jsonl> --models <models dir> --ort-lib <libonnxruntime.so> [--id-index 1]
+  gmaxd replay --store <dir> --states <jsonl> --models <models dir> [--ort-lib <libonnxruntime.so>] [--id-index 1]
   gmaxd meta dump|reencode|copy|apply|watch|reconcile ...";
 
 struct Server {
@@ -119,6 +124,14 @@ fn main() -> Result<()> {
     }
     let argv0 = std::env::args().next().unwrap_or_default();
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "linux")]
+    let _admission = private_owner::enter(&argv, !as_gmaxd && sys::process::named_gmax(&argv0))?;
+    assets::init()?;
+    if argv.len() == 1 && argv[0] == "--installation-identity" && !sys::process::named_gmax(&argv0) {
+        let payload = assets::current().context("expected a native installation")?;
+        std::println!("{} {}", env!("CARGO_PKG_VERSION"), payload.inventory_sha256);
+        return Ok(());
+    }
     if !as_gmaxd && sys::process::named_gmax(&argv0) {
         std::process::exit(cli::main(argv));
     }
@@ -135,9 +148,32 @@ fn main() -> Result<()> {
     if sub == "meta" {
         return meta::cli::run(&argv[1..]);
     }
-    let args = args_map(&argv[1..])?;
+    let mut args = args_map(&argv[1..])?;
+    if assets::current().is_some() && matches!(sub.as_str(), "serve" | "index" | "embed" | "replay")
+        && !args.iter().any(|(k, _)| k == "ort-lib")
+    {
+        args.push(("ort-lib".into(), cli::admin::index_local::onnx_runtime_library()));
+    }
+    for (name, path) in &args {
+        if matches!(name.as_str(), "file" | "root" | "project-root" | "queries" | "states" | "baseline-on" | "baseline-off") {
+            let absolute = paths::resolve(&paths::cwd_string(), path);
+            let allowed = if matches!(name.as_str(), "root" | "project-root") {
+                !walk::private::blocked(&absolute)
+            } else {
+                walk::private::ReadVisibility::default().allows(&absolute)
+            };
+            if !allowed {
+                bail!(walk::private::READ_REFUSAL);
+            }
+        }
+    }
     // `process.title = "gmax-daemon"`, on the main thread before the runtime's.
     if sub == "serve" {
+        if let Ok(token) = std::env::var("GMAX_INSTALL_HANDOVER") {
+            let _ = HANDOVER.set(token);
+            // SAFETY: before runtime creation. Never propagate admission to descendants.
+            unsafe { std::env::remove_var("GMAX_INSTALL_HANDOVER") };
+        }
         sys::title::set("gmax-daemon");
     }
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
@@ -164,8 +200,35 @@ impl Server {
     }
 }
 
+static HANDOVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+// Check on both sides of taking the writer lock. A launch that raced the
+// installer must not open the store after the old daemon has drained.
+fn installation_gate(home: &Path) -> Result<()> {
+    let path = home.join(".install-handover");
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && HANDOVER.get().is_none() => return Ok(()),
+        Ok(meta) if meta.is_file() && meta.len() <= 16384 => {
+            if let (Some(token), Some(payload)) = (HANDOVER.get(), assets::current()) {
+                let gate: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+                if gate["token"].as_str() == Some(token.as_str())
+                    && gate["root"].as_str() == payload.root.to_str() && !token.is_empty()
+                {
+                    return Ok(());
+                }
+            }
+        }
+        _ => {}
+    }
+    bail!("installation handover in progress or superseded, use gmax-install status")
+}
+
 async fn serve(args: &[(String, String)]) -> Result<()> {
+    installation_gate(&generation::default_home())?;
     let store_dir = one(args, "store")?;
+    storage::lance(&store_dir)?;
+    storage::ordinary(generation::default_home())?;
+    storage::ordinary(generation::default_home().join("cache"))?;
     let socket = PathBuf::from(one(args, "socket")?);
     let opt = |key: &str| args.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let watch = args.iter().any(|(k, v)| k == "watch" && v != "0");
@@ -179,6 +242,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // starts the daemon paused.
     let read_only = args.iter().any(|(k, v)| k == "read-only" && v != "0");
     let start_paused = daemon::pressure::startup(read_only)?;
+    let ort_lib = one(args, "ort-lib")?;
+    if start_paused.is_none() {
+        assets::check_ort(Path::new(&ort_lib))?;
+    }
+    let helper = daemon::maintenance::bounded::helper_dir(opt("bounded-helper"));
     // The watcher store, and `assertStandaloneWatchersStopped()` before any
     // resource opens.
     let watchers = Arc::new(daemon::watcher_store::WatcherStore::open(&home)?);
@@ -189,7 +257,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         daemon::control::set_version(v);
     }
     // `--control 1`: the home's markers and lock before anything opens.
-    let control = if args.iter().any(|(k, v)| k == "control" && v != "0") {
+    let mut control = if args.iter().any(|(k, v)| k == "control" && v != "0") {
         match daemon::control::Control::acquire(daemon::control::Paths::new(&home, &socket))? {
             daemon::control::Start::Owned(c) => Some(c),
             daemon::control::Start::Locked => {
@@ -200,10 +268,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     } else {
         None
     };
+    installation_gate(&home)?;
     // The models run as the pool's workers run them, on the pool's threads.
     // A paused start, like Node's, opens no model.
     let onnx_threads = daemon::commands::projects::host::pool_onnx_threads(&home);
-    let (models, ort_lib) = (one(args, "models")?, one(args, "ort-lib")?);
+    let models = one(args, "models")?;
     let embedder = Arc::new(match start_paused {
         Some(_) => embed::Embedder::deferred(Path::new(&models), Path::new(&ort_lib), onnx_threads),
         None => embed::Embedder::with_threads(Path::new(&models), Path::new(&ort_lib), onnx_threads)?,
@@ -229,6 +298,10 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         on_commit,
     ));
     daemon::migration::install(daemon::migration::for_daemon(projects.clone()));
+    let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
+    #[cfg(unix)]
+    listen_for_stop_signals(stop_tx.clone())?;
+    #[cfg(not(unix))]
     walk::watch::cli::install_stop_handler();
     // The daemon owns the store (`markIndexOwner`), and its maintenance loop
     // starts by checking the path and id indexes; a paused start does
@@ -331,7 +404,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     watchers.register_daemon()?;
     // A bounded maintenance receipt left pending is recovered before any
     // watcher can move the head it checks.
-    daemon::maintenance::bounded::install(daemon::maintenance::bounded::helper_dir(opt("bounded-helper"), &one(args, "ort-lib")?));
+    daemon::maintenance::bounded::install(helper);
     if start_paused.is_none() {
         daemon::maintenance::bounded::recover_before_writers(&walk::node_path::resolve(&store_dir)).await;
     }
@@ -351,7 +424,6 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let maintenance = daemon::maintenance::start(daemon::commands::indexing::Ctx::of(&server));
     // Step 8b, after step 8: the projects left pending or in error.
     let step8 = daemon::pending::after_watching(daemon::commands::indexing::Ctx::of(&server), registered, step8);
-    let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(200));
     let sweep_every = std::time::Duration::from_millis(daemon::projects::SWEEP_INTERVAL_MS);
     let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + sweep_every, sweep_every);
@@ -368,14 +440,16 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let mut by_signal = false;
     loop {
         tokio::select! {
-            _ = stop_rx.recv() => break,
+            _ = stop_rx.recv() => {
+                by_signal = walk::watch::cli::SIGNALLED.load(std::sync::atomic::Ordering::SeqCst);
+                break;
+            }
             _ = tick.tick() => {
                 if walk::watch::cli::SIGNALLED.load(std::sync::atomic::Ordering::SeqCst) {
                     by_signal = true;
                     break;
                 }
                 if control.as_ref().is_some_and(|c| c.compromised()) {
-                    daemon::pressure::begin_shutdown();
                     compromised = true;
                     break;
                 }
@@ -420,7 +494,6 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
                 let timeout = idle_timeout.unwrap_or_default();
                 if let Some(line) = daemon::control::idle::check(timeout, lease::now_ms(), paused, maintenance) {
                     println!("{line}");
-                    daemon::pressure::begin_shutdown();
                     break;
                 }
             }
@@ -437,31 +510,33 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         }
     }
     drop(listener);
+    let mut stage = stamp::Stages::start("stop admission");
+    daemon::pressure::begin_shutdown();
+    println!("[daemon] Shutting down...");
+    daemon::commands::indexing::ops::close();
+    projects.begin_shutdown();
+    maintenance.abort();
     // `performShutdown` reads `hasUnfinishedRebuild()` first, which creates
     // a missing `projects.json`.
     let _ = generation::project::rebuild_pending(&server.home);
-    println!("[daemon] Shutting down...");
-    let mut stage = stamp::Stages::start();
-    if let Some(c) = &control {
+    stage.mark("control release");
+    if let Some(c) = &mut control {
         c.begin_shutdown();
     }
-    // The socket goes whoever owns the home now, as Node's `server.close()`
-    // unlinks it; a compromised lock leaves the watcher store's daemon entry
-    // to the new owner.
     #[cfg(unix)]
-    let _ = std::fs::remove_file(&socket);
+    if control.is_none() {
+        let _ = std::fs::remove_file(&socket);
+    }
     let owns = control.as_ref().is_none_or(|c| c.owns());
-    // Shutdown's aborts: every operation's and request's stop flag, and the
-    // project locks closed, whichever way the loop ended.
     stage.mark("operation drain");
-    daemon::commands::indexing::ops::close();
     daemon::pending::shutdown().await;
     let _ = step8.await;
     daemon::pending::shutdown().await;
     if let Some(t) = sweeping {
         let _ = t.await;
     }
-    maintenance.abort();
+    stage.mark("maintenance drain");
+    let _ = maintenance.await;
     daemon::maintenance::drain(std::time::Duration::from_secs(30)).await;
     stage.mark("LLM server stop");
     daemon::commands::llm::shutdown().await;
@@ -470,6 +545,7 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     // The MLX server stops only after file embedding has drained.
     stage.mark("MLX server stop");
     daemon::mlx::stop().await;
+    stage.mark("watcher store cleanup");
     daemon::migration::close();
     // Each root left the watcher store as its watcher stopped; then the daemon's own entry.
     if owns {
@@ -480,10 +556,11 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
     let closing = store_dir.clone();
     tokio::task::spawn_blocking(move || write::index_check::close(&closing, std::time::Duration::from_secs(10))).await?;
     eprintln!("[gmaxd] {}", process_usage());
+    stage.mark("control finish");
     if let Some(c) = &control {
         c.finish();
     }
-    stage.mark("complete");
+    stage.finish();
     println!("[daemon] Shutdown complete");
     // `this.shutdown().finally(() => process.exit(0))`.
     if compromised {
@@ -496,6 +573,23 @@ async fn serve(args: &[(String, String)]) -> Result<()> {
         walk::watch::cli::exit_by_signal();
     }
     result
+}
+
+#[cfg(unix)]
+fn listen_for_stop_signals(stop: tokio::sync::mpsc::Sender<()>) -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    tokio::spawn(async move {
+        let sig = tokio::select! {
+            _ = terminate.recv() => libc::SIGTERM,
+            _ = interrupt.recv() => libc::SIGINT,
+        };
+        walk::watch::cli::record_stop_signal(sig);
+        let _ = stop.try_send(());
+    });
+    Ok(())
 }
 
 /// Peak resident memory and CPU time of this process, from /proc.

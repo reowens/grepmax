@@ -226,6 +226,7 @@ impl Embedder {
     }
 
     fn environment(ort_lib: &Path) -> Result<ort::environment::Environment> {
+        crate::assets::check_ort(ort_lib)?;
         ort::init_from(ort_lib).map_err(|e| anyhow!("{e}"))?.build().map_err(|e| anyhow!("{e}"))
     }
 

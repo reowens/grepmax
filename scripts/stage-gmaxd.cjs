@@ -30,7 +30,7 @@ const { PLATFORMS, targetKind } = require("./gmaxd-acceptance.cjs");
 const LICENSE_FILE = /^(license|licence|copying|notice|copyright|unlicense)/i;
 // The maintenance helper's reviewed upstream license texts, for crates that
 // publish none (Lance's workspace crates) and for the Rust standard library.
-const SUPPLEMENTS = path.resolve(__dirname, "../lance-maintenance/native/license-supplements");
+const SUPPLEMENTS = "lance-maintenance/native/license-supplements";
 
 function sha256(file) {
   const hash = crypto.createHash("sha256");
@@ -45,7 +45,7 @@ function sha256(file) {
 // Every crate the binary links for this target: the resolve graph from
 // gmaxd, without dev-dependencies. Build-only dependencies are kept, as the
 // maintenance helper's notices keep them.
-function notices(metadata, target) {
+function notices(metadata, target, repo = path.resolve(__dirname, "..")) {
   const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node]));
   const reached = new Set();
   const pending = [metadata.resolve.root];
@@ -59,16 +59,35 @@ function notices(metadata, target) {
   }
   const packages = metadata.packages.filter(pkg => reached.has(pkg.id) && pkg.source !== null)
     .sort((a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version));
-  const sources = JSON.parse(fs.readFileSync(path.join(SUPPLEMENTS, "sources.json"), "utf8"));
+  const supplements = path.join(repo, SUPPLEMENTS);
+  const sources = JSON.parse(fs.readFileSync(path.join(supplements, "sources.json"), "utf8"));
   const supplement = name => (sources[name] ?? []).map(entry => {
-    const file = path.join(SUPPLEMENTS, entry.file);
-    if (path.dirname(file) !== SUPPLEMENTS || fs.lstatSync(file).isSymbolicLink()) throw new Error("unsafe license supplement");
+    const file = path.join(supplements, entry.file);
+    if (path.dirname(file) !== supplements || !fs.lstatSync(file).isFile()) throw new Error("unsafe license supplement");
     return `\n--- ${entry.source} ---\n${entry.attribution ? `${entry.attribution}\n` : ""}${fs.readFileSync(file, "utf8")}`;
   });
   const sections = [`gmax native binary (gmaxd) third-party notices for ${target}\n` +
     "The exact locked crates linked for this target; build-only crates are included.\n",
   ...supplement("rust-standard-library@1.98.0").map(text => text.replace(/^\n--- /, "\n--- Rust standard library 1.98.0: "))];
   const missing = [];
+  // Cargo reports lmdb-js-sys as a local path dependency, so the registry
+  // crate loop below cannot see the C sources and dictionary it embeds.
+  const lmdb = metadata.packages.find(pkg => reached.has(pkg.id) && pkg.name === "lmdb-js-sys");
+  if (lmdb) {
+    const vendor = path.join(path.dirname(lmdb.manifest_path), "vendor", `lmdb-js-${lmdb.version}`);
+    for (const name of [
+      "NOTICES.txt",
+      "LICENSE",
+      "dependencies/lmdb/libraries/liblmdb/COPYRIGHT",
+      "dependencies/lmdb/libraries/liblmdb/LICENSE",
+      "dependencies/lz4/LICENSE",
+      "dependencies/lz4/lib/LICENSE",
+    ]) {
+      const file = path.join(vendor, name);
+      if (!fs.lstatSync(file).isFile()) throw new Error(`Invalid lmdb-js notice: ${name}`);
+      sections.push(`\n--- lmdb-js ${lmdb.version} / ${name} ---\n${fs.readFileSync(file, "utf8")}`);
+    }
+  }
   for (const pkg of packages) {
     const dir = path.dirname(pkg.manifest_path);
     const files = fs.readdirSync(dir, { withFileTypes: true })
@@ -116,7 +135,13 @@ function stage({ platform, binary, target, source, checks, out }) {
   const meta = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--filter-platform", triple],
     { cwd: crate, encoding: "utf8", maxBuffer: 256 * 1024 ** 2 });
   if (meta.status !== 0) throw new Error(`cargo metadata failed: ${(meta.stderr || "").trim().split("\n").pop()}`);
-  const notice = notices(JSON.parse(meta.stdout), triple);
+  const metadata = JSON.parse(meta.stdout);
+  const native = metadata.packages.find(pkg => pkg.id === metadata.resolve.root);
+  const results = JSON.parse(fs.readFileSync(checks, "utf8"));
+  if (native?.name !== "gmaxd" || results.version?.printed !== native.version) {
+    throw new Error(`Expected gmaxd ${native?.version} from Cargo, got ${results.version?.printed} from --version`);
+  }
+  const notice = notices(metadata, triple, repo);
   const dir = path.join(out, platform);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -133,7 +158,7 @@ function stage({ platform, binary, target, source, checks, out }) {
     size: fs.statSync(copy).size,
     sourceSha256: gmaxdSourceDigest(repo),
     notices: { crates: notice.count, withoutLicenseFile: notice.missing },
-    checks: JSON.parse(fs.readFileSync(checks, "utf8")),
+    checks: results,
   };
   fs.writeFileSync(path.join(dir, "acceptance.json"), `${JSON.stringify(proof, null, 2)}\n`);
   return { dir, proof };

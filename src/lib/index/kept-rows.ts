@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { assertOrdinarySources } from "./private-root";
 import type { VectorRecord } from "../store/types";
 import type { ReusableEmbedding } from "./embedding-reuse";
 
@@ -71,6 +72,7 @@ export interface RowWriter {
   /** Resolves false, having written nothing, when the store cannot patch. */
   patchRowPositions?(
     patches: Array<{ id: string } & RowPosition>,
+    sourcePaths: string[],
   ): Promise<boolean>;
 }
 
@@ -184,6 +186,9 @@ export async function writeRows(
   rows: RowWrite,
   deletes: string[] | (() => Promise<string[]>),
 ): Promise<void> {
+  // Queued records may predate a marker or an ancestor rename.
+  const patchPaths = rows.patches.map(({ record }) => record.path);
+  assertOrdinarySources([...rows.records.map((r) => r.path), ...patchPaths]);
   const patched =
     rows.patches.length > 0 && db.patchRowPositions
       ? await db.patchRowPositions(
@@ -191,6 +196,7 @@ export async function writeRows(
             id,
             ...rowPosition(record),
           })),
+          patchPaths,
         )
       : false;
   const records = patched
@@ -201,7 +207,10 @@ export async function writeRows(
     ...rows.keptIds,
     ...(patched ? rows.patches.map((patch) => patch.id) : []),
   ];
-  if (records.length > 0) await db.insertBatch(records);
+  if (records.length > 0) {
+    if (patchPaths.length) assertOrdinarySources(records.map((r) => r.path));
+    await db.insertBatch(records);
+  }
   const paths = typeof deletes === "function" ? await deletes() : deletes;
   if (paths.length === 0) return;
   if (keepIds.length > 0) await db.deletePathsExcludingIds(paths, keepIds);

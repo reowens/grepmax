@@ -1,12 +1,30 @@
 [package]
 name = "gmaxd"
-version = "0.1.0"
+version = "0.26.128"
 edition = "2024"
 rust-version = "1.95"
 publish = false
+default-run = "gmaxd"
 
 # Not a member of any workspace: built on its own like the prototypes.
 [workspace]
+
+[features]
+private-tools = []
+
+[[bin]]
+name = "gmaxd-private-owner"
+path = "../../private/launcher.rs"
+required-features = ["private-tools"]
+
+[[bin]]
+name = "gmax-private-scan"
+path = "../../private/scanner.rs"
+required-features = ["private-tools"]
+
+[lints.rust]
+# Only the disposable storage guest builds the synthetic project driver.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(gmax_storage_guest)'] }
 
 [dependencies]
 anyhow = "1"

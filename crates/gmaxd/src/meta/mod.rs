@@ -185,6 +185,7 @@ impl MetaCache {
     /// `new MetaCache(lmdbPath, { readOnly })`. A cache whose containment or
     /// disk check fails opens read-only, and only if it already exists.
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
+        crate::storage::ordinary(path)?;
         let allowed = store_mutation_denied_reason().is_none() && assert_fresh_disk_mutation_allowed(path).is_ok();
         let read_only = read_only || !allowed;
         if read_only {

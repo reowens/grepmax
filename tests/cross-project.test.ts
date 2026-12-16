@@ -8,6 +8,7 @@ import {
 const projects = [
   { name: "api", root: "/work/api", status: "indexed" as const },
   { name: "gateway", root: "/work/gateway", status: "indexed" as const },
+  { name: "held", root: "/work/held", status: "registered" as const },
   { name: "legacy", root: "/work/legacy", status: "error" as const },
 ];
 
@@ -30,10 +31,9 @@ describe("resolveCrossProjectScope", () => {
     expect(scope.projectRoots).toEqual([]);
   });
 
-  it("--all-projects scopes to every non-error project explicitly", () => {
+  it("--all-projects skips failed and registration-only projects", () => {
     const scope = resolveCrossProjectScope({ allProjects: true });
     expect(scope.active).toBe(true);
-    // error-status "legacy" is excluded.
     expect(scope.roots.map((r) => r.name)).toEqual(["api", "gateway"]);
     expect(scope.projectRoots).toEqual(["/work/api", "/work/gateway"]);
     expect(scope.projectRootsCsv).toBe("/work/api,/work/gateway");

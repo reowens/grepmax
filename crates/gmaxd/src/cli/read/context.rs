@@ -198,9 +198,17 @@ fn render_path_context(target: &str, abs: &str, root: &str, budget: f64) -> Resu
     state.add(format!("\n## Target\n{} [{kind}]", rel(root, abs)), budget);
 
     if meta.is_dir() {
+        if crate::walk::private::blocked(abs) {
+            return Err(Failure::Error(crate::walk::private::READ_REFUSAL.into()));
+        }
         let read = std::fs::read_dir(abs).map_err(|e| Failure::Error(node_fs_error(&e, "scandir", abs, None)))?;
         let mut entries: Vec<(String, bool)> = read
             .filter_map(Result::ok)
+            .filter(|e| match e.file_type() {
+                Ok(t) if t.is_dir() || t.is_symlink() => e.path().to_str().is_some_and(|p| !crate::walk::private::target_blocked(p)),
+                Ok(_) => true,
+                Err(_) => false,
+            })
             .map(|e| (e.file_name().to_string_lossy().into_owned(), e.file_type().is_ok_and(|t| t.is_dir())))
             .filter(|(name, _)| !name.starts_with('.'))
             .collect();

@@ -163,13 +163,28 @@ fn has_rebuild_id(e: &RawEntry) -> bool {
     e.get("rebuildId").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
 }
 
-/// `reserveProjectsForRebuild(generation)`: every registered project goes
+/// Registration-only entries stay in the registry, outside the journal and work list.
+fn save_reservation(home: &Path, entries: &[RawEntry], reserved: &[RawEntry]) -> Result<()> {
+    let by_root: HashMap<_, _> = reserved.iter().map(|e| (root_of(e), e)).collect();
+    let merged: Vec<_> = entries.iter().map(|e| by_root.get(&root_of(e)).copied().unwrap_or(e).clone()).collect();
+    save_registry(home, &merged)
+}
+
+fn registration_only(e: &RawEntry) -> bool {
+    e.get("status").and_then(Value::as_str) == Some("registered")
+}
+
+/// `reserveProjectsForRebuild(generation)`: every eligible project goes
 /// to `pending` on the target generation under 1 rebuild id, and the journal
 /// keeps the entries as they were. An unfinished journal for the same
 /// target is resumed.
 pub fn reserve_projects_for_rebuild(home: &Path, generation: &Generation) -> Result<Reservation> {
     with_registry_lock(home, || {
-        let entries = load_raw(home)?;
+        let all = load_raw(home)?;
+        let entries: Vec<_> = all.iter().filter(|e| !registration_only(e)).cloned().collect();
+        if entries.iter().filter_map(root_of).any(crate::walk::private::blocked) {
+            bail!(crate::walk::private::REFUSAL);
+        }
         if let Some(existing) = load_journal(home)? {
             if existing.get("targetFingerprint").and_then(Value::as_str) != Some(generation.fingerprint.as_str()) {
                 return Err(RegistryConflict("Configured embedding changed during an unfinished rebuild".into()).into());
@@ -188,7 +203,7 @@ pub fn reserve_projects_for_rebuild(home: &Path, generation: &Generation) -> Res
             journal.insert("previous".into(), entries_value(&previous));
             journal.insert("reserved".into(), entries_value(&resumed));
             save_journal(home, &journal)?;
-            save_registry(home, &resumed)?;
+            save_reservation(home, &all, &resumed)?;
             return Ok(Reservation { rebuild_id, previous, reserved: resumed });
         }
         if entries.iter().any(has_rebuild_id) {
@@ -206,7 +221,7 @@ pub fn reserve_projects_for_rebuild(home: &Path, generation: &Generation) -> Res
         journal.insert("previous".into(), entries_value(&entries));
         journal.insert("reserved".into(), entries_value(&reserved));
         save_journal(home, &journal)?;
-        if let Err(e) = save_registry(home, &reserved) {
+        if let Err(e) = save_reservation(home, &all, &reserved) {
             let _ = remove_journal(home, &rebuild_id);
             return Err(e);
         }
@@ -364,6 +379,28 @@ mod tests {
         assert!(!home.join(JOURNAL).exists());
         assert!(!rebuild_pending(&home));
         assert!(registry(&home).iter().all(|e| e["status"] == "indexed" && e.get("rebuildId").is_none()));
+    }
+
+    #[test]
+    fn registration_survives_reservation_resume_and_restore() {
+        let home = scratch("registration");
+        two(&home);
+        let mut initial = registry(&home);
+        initial[1].insert("status".into(), json!("registered"));
+        initial[1].insert("chunkCount".into(), json!(0));
+        save_registry(&home, &initial).unwrap();
+        let initial = registry(&home);
+        let g = embedder_generation();
+        let first = reserve_projects_for_rebuild(&home, &g).unwrap();
+        let resumed = reserve_projects_for_rebuild(&home, &g).unwrap();
+        for r in [&first, &resumed] {
+            assert_eq!(r.previous.as_slice(), &initial[..1]);
+            assert_eq!(r.reserved.len(), 1);
+            assert_eq!(registry(&home)[1], initial[1]);
+        }
+        restore_projects_after_rebuild(&home, &resumed).unwrap();
+        assert_eq!(registry(&home), initial);
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

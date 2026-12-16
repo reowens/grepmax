@@ -131,14 +131,17 @@ pub fn snapshot(home: &std::path::Path) -> Vec<RawEntry> {
 }
 
 /// Step 8b's filter: `pending` or `error`, no rebuild id, the root there.
+fn pending_root(entry: &RawEntry) -> Option<&str> {
+    if !matches!(entry.get("status").and_then(Value::as_str), Some("pending" | "error"))
+        || crate::verbs::truthy(entry.get("rebuildId")) {
+        return None;
+    }
+    let root = entry.get("root")?.as_str()?;
+    (std::path::Path::new(root).exists() && !crate::walk::private::blocked(root)).then_some(root)
+}
+
 fn pending_roots(all: &[RawEntry]) -> Vec<String> {
-    all.iter()
-        .filter(|p| matches!(p.get("status").and_then(Value::as_str), Some("pending" | "error")))
-        .filter(|p| !crate::verbs::truthy(p.get("rebuildId")))
-        .filter_map(|p| p.get("root").and_then(Value::as_str))
-        .filter(|root| std::path::Path::new(root).exists())
-        .map(str::to_string)
-        .collect()
+    all.iter().filter_map(pending_root).map(str::to_owned).collect()
 }
 
 /// Startup step 8b, once `step8` (the watches) is done: the projects of
@@ -244,8 +247,8 @@ pub async fn index_pending_project(ctx: Ctx, root: String) -> Result<()> {
     if stopping() || ctx.slot.get().is_none() {
         return Ok(());
     }
-    let status = get_project(&ctx.home, &root)?.and_then(|p| p.status);
-    if !matches!(status.as_deref(), Some("pending" | "error")) {
+    let current = get_project_raw(&ctx.home, &root)?;
+    if current.as_ref().and_then(pending_root).is_none() {
         return Ok(());
     }
     let name = basename(&root).to_string();

@@ -95,7 +95,7 @@ pub fn get_project(root: &str) -> Result<Option<ProjectEntry>, Failure> {
 
 /// `isDaemonReadableProject(root)`.
 pub fn daemon_readable(root: &str) -> Result<bool, Failure> {
-    Ok(get_project(root)?.is_some_and(|p| p.status.as_deref() != Some("error")))
+    Ok(!crate::walk::private::blocked(root) && get_project(root)?.is_some_and(|p| p.readable()))
 }
 
 // ---------- scope-filter.ts ----------
@@ -162,6 +162,9 @@ pub fn contained_file(root: &str, input: &str) -> Result<String, String> {
     if !Path::new(&canonical).starts_with(&canonical_root) || !std::fs::metadata(&canonical).is_ok_and(|m| m.is_file()) {
         return Err(format!("Path is outside project root: {candidate}"));
     }
+    if !crate::walk::private::source_readable(&candidate, &canonical) {
+        return Err(crate::walk::private::READ_REFUSAL.into());
+    }
     Ok(canonical)
 }
 
@@ -172,7 +175,13 @@ pub fn resolve_contained_file(root: &str, input: &str) -> Option<String> {
 
 /// `fs.readFileSync(p, "utf-8")`.
 pub fn read_utf8(p: &str) -> Option<String> {
-    std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+    crate::walk::private::read_source(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+pub fn retain_visible_chunks(data: &mut Vec<Value>) {
+    let mut visibility = crate::walk::private::ReadVisibility::default();
+    data.retain(|row| row.get("metadata").and_then(|m| m.get("path")).and_then(Value::as_str)
+        .is_some_and(|path| visibility.allows(path)));
 }
 
 // ---------- stale-hint.ts ----------

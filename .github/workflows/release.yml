@@ -16,6 +16,10 @@ on:
         description: SHA256 of the qualified archive attached to the draft release
         required: true
         type: string
+      receipt_sha256:
+        description: SHA256 of the approved npm and GitHub archive receipt
+        required: true
+        type: string
       verify_only:
         description: Verify an existing publication without publishing again
         required: false
@@ -33,7 +37,7 @@ jobs:
   publish-npm:
     if: github.repository == 'reowens/grepmax' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # 6 packages: the 5 native gmax platform packages, then grepmax.
+    # One npm package. Its installer downloads one published GitHub asset.
     timeout-minutes: 90
     permissions:
       contents: write
@@ -41,6 +45,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       REVIEWED_SOURCE: ${{ inputs.source_commit }}
+      RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
       ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
     steps:
       - name: Checkout publication source
@@ -57,11 +62,12 @@ jobs:
           assert re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version), 'Invalid version'
           assert re.fullmatch(r'[a-f0-9]{40}', source), 'Invalid source commit'
           assert re.fullmatch(r'[a-f0-9]{64}', digest), 'Invalid archive checksum'
+          assert re.fullmatch(r'[a-f0-9]{64}', os.environ['RECEIPT_SHA256']), 'Invalid receipt checksum'
           assert json.load(open('package.json'))['version'] == version, 'Checkout version differs'
           tag = subprocess.check_output(['git', 'rev-parse', f'v{version}^{{}}'], text=True).strip()
           assert tag == source, 'Release tag differs from reviewed source'
           subprocess.run(['git', 'merge-base', '--is-ancestor', source, 'HEAD'], check=True)
-          protected = ['src', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'README.md', 'LICENSE', 'NOTICE', 'DOCUMENT-SEARCH.md', 'licenses', 'plugins', '.claude-plugin', 'mlx-embed-server', 'lance-maintenance', 'scripts/prepare-lance-runtime.cjs', 'scripts/prepare-bounded-runtime.cjs', 'scripts/bounded-source-digest.cjs', 'scripts/postinstall.js', 'crates/gmaxd', 'scripts/prepare-gmaxd-manifest.cjs', 'scripts/gmaxd-acceptance.cjs']
+          protected = ['src', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'README.md', 'LICENSE', 'NOTICE', 'DOCUMENT-SEARCH.md', 'grammars', 'licenses', 'plugins', '.claude-plugin', 'mlx-embed-server', 'lance-maintenance', 'scripts/native-download.cjs', 'scripts/release-draft.cjs', 'scripts/prepare-bounded-runtime.cjs', 'scripts/bounded-source-digest.cjs', 'scripts/postinstall.js', 'scripts/gmax', 'scripts/prepare-npm-entry.cjs', 'scripts/pack-platforms.mjs', 'scripts/stage-gmaxd.cjs', 'scripts/assemble-gmaxd.mjs', 'crates/gmax-release', 'scripts/gmax-assets.cjs', 'crates/gmaxd', 'scripts/prepare-gmaxd-manifest.cjs', 'scripts/gmaxd-acceptance.cjs']
           subprocess.run(['git', 'diff', '--exit-code', source, 'HEAD', '--', *protected], check=True)
           print(f'Validated reviewed source {source}, version {version}, archive {digest}', flush=True)
           PY
@@ -71,52 +77,68 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "v${RELEASE_VERSION}" --repo "$GITHUB_REPOSITORY" \
-            --pattern "grepmax-${RELEASE_VERSION}.tgz" --pattern "grepmax-*-${RELEASE_VERSION}.tgz" \
+            --pattern "grepmax-${RELEASE_VERSION}.tgz" --pattern "gmax-${RELEASE_VERSION}-*.tar.gz" \
             --pattern release-SOURCE-ARTIFACT.json \
             --dir "$RUNNER_TEMP/approved"
 
       - name: Verify approved bytes and recover qualified native payloads
         run: |
           python3 - <<'PY'
-          import gzip, hashlib, json, os, pathlib, shutil, tarfile
+          import hashlib, json, os, pathlib, tarfile
           root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'approved'
           version, source, digest = (os.environ[k] for k in ('RELEASE_VERSION', 'REVIEWED_SOURCE', 'ARCHIVE_SHA256'))
           archive = root / f'grepmax-{version}.tgz'
           assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest, 'Approved archive checksum differs'
-          receipt = json.loads((root / 'release-SOURCE-ARTIFACT.json').read_text())
+          raw = (root / 'release-SOURCE-ARTIFACT.json').read_bytes()
+          assert hashlib.sha256(raw).hexdigest() == os.environ['RECEIPT_SHA256'], 'Receipt differs from approved bytes'
+          receipt = json.loads(raw)
           expected = {'version': version, 'sourceCommit': source, 'gitTag': f'v{version}', 'archive': archive.name, 'sha256': digest}
           assert all(receipt.get(k) == v for k, v in expected.items()), 'Source/archive receipt differs'
+          targets = {'darwin-arm64', 'linux-x64-gnu', 'linux-arm64-gnu', 'linux-x64-musl', 'linux-arm64-musl'}
+          downloads = receipt['downloads']
+          assert set(downloads) == targets, 'Incomplete GitHub archive set'
+          gmaxd = root / 'gmaxd'
           native = root / 'native'
+          gmaxd.mkdir()
           native.mkdir()
           with tarfile.open(archive) as package:
-              manifest = json.load(package.extractfile('package/package.json'))
-              assert manifest['name'] == 'grepmax' and manifest['version'] == version
-              for name in ['manifest.json', 'acceptance.json', 'THIRD-PARTY-NOTICES.txt', 'gmax-bounded-maintenance-darwin-arm64', 'gmax-bounded-maintenance-linux-x64']:
-                  entry = package.getmember('package/dist/vendor/maintenance/' + name)
-                  assert entry.isfile(), 'Native payload is not a regular file'
-                  (native / name).write_bytes(package.extractfile(entry).read())
-              gmaxd = root / 'gmaxd'
-              gmaxd.mkdir()
-              for name in ['manifest.json', 'acceptance.json']:
+              meta = json.load(package.extractfile('package/package.json'))
+              assert meta['name'] == 'grepmax' and meta['version'] == version and not meta.get('optionalDependencies')
+              for name in ['manifest.json', 'acceptance.json', 'downloads.json']:
                   entry = package.getmember('package/dist/vendor/gmaxd/' + name)
-                  assert entry.isfile(), 'Native gmax manifest is not a regular file'
+                  assert entry.isfile(), 'Native metadata is not a regular file'
                   (gmaxd / name).write_bytes(package.extractfile(entry).read())
-          # The 5 native gmax packages: each archive is the one the receipt
-          # names, and its binary is the one the main archive's manifest names.
-          binaries = json.loads((root / 'gmaxd/manifest.json').read_text())['binaries']
-          platforms = receipt.get('platforms', {})
-          assert sorted(platforms) == sorted(entry['package'] for entry in binaries.values()), 'Receipt and manifest name different native packages'
-          for key, entry in binaries.items():
-              signed = platforms[entry['package']]
-              assert signed['archive'] == f"{entry['package']}-{version}.tgz", 'Native package archive name differs'
-              archive = root / signed['archive']
-              assert hashlib.sha256(archive.read_bytes()).hexdigest() == signed['sha256'], f"{signed['archive']} checksum differs"
-              with tarfile.open(archive) as package:
-                  meta = json.load(package.extractfile('package/package.json'))
-                  assert meta['name'] == entry['package'] and meta['version'] == version, f"{signed['archive']} is another package"
-                  binary = package.extractfile('package/' + entry['file']).read()
-                  assert len(binary) == entry['size'] and hashlib.sha256(binary).hexdigest() == entry['sha256'], f"{signed['archive']} binary differs from the manifest"
-          print(f'Approved archive verified: {digest}; qualified native payloads retained; {len(binaries)} native gmax packages verified', flush=True)
+          assert json.loads((gmaxd / 'downloads.json').read_bytes()) == downloads, 'Installer checksums differ'
+          binaries = json.loads((gmaxd / 'manifest.json').read_bytes())['binaries']
+          assert set(binaries) == targets
+          for key, record in downloads.items():
+              name = f'gmax-{version}-{key}.tar.gz'
+              assert record['archive'] == name and (root / name).stat().st_size == record['size']
+              with (root / name).open('rb') as f:
+                  assert hashlib.file_digest(f, 'sha256').hexdigest() == record['sha256'], name
+              with tarfile.open(root / name) as payload:
+                  entries = payload.getmembers()
+                  assert all(e.isfile() and not e.name.startswith('/') and '..' not in e.name.split('/') for e in entries)
+                  raw = payload.extractfile('gmax-assets.json').read()
+                  assert hashlib.sha256(raw).hexdigest() == binaries[key]['assetsSha256']
+                  inventory = json.loads(raw)
+                  assert inventory['platform'] == key and inventory['version'] == version
+                  files = {f['path']: f for f in inventory['files']}
+                  assert len(entries) == len(files) + 1 and {e.name for e in entries} == set(files) | {'gmax-assets.json'}
+                  assert files['bin/gmaxd']['sha256'] == binaries[key]['sha256']
+                  for item in entries:
+                      if item.name == 'gmax-assets.json':
+                          continue
+                      info = files[item.name]
+                      assert item.size == info['size'] and bool(item.mode & 0o111) == info['executable']
+                      with payload.extractfile(item) as f:
+                          assert hashlib.file_digest(f, 'sha256').hexdigest() == info['sha256'], item.name
+                      if item.name.startswith('dist/vendor/maintenance/'):
+                          dest = native / pathlib.Path(item.name).name
+                          if dest.exists():
+                              assert hashlib.sha256(dest.read_bytes()).hexdigest() == info['sha256']
+                          else:
+                              dest.write_bytes(payload.extractfile(item).read())
           PY
 
       - name: Set up matching Node
@@ -140,11 +162,9 @@ jobs:
 
       - name: Build on hosted runner and require identical archive
         run: |
-          node scripts/prepare-lance-runtime.cjs
-          pnpm exec tsc
-          chmod +x dist/bin.js dist/index.js dist/launcher.js
-          node scripts/prepare-bounded-runtime.cjs "$RUNNER_TEMP/approved/native" dist/vendor/maintenance --required
+          node scripts/prepare-bounded-runtime.cjs "$RUNNER_TEMP/approved/native" "$RUNNER_TEMP/helpers" --required
           node scripts/prepare-gmaxd-manifest.cjs "$RUNNER_TEMP/approved/gmaxd/manifest.json" --required
+          node scripts/prepare-npm-entry.cjs "$RUNNER_TEMP/approved/gmaxd/downloads.json"
           mkdir "$RUNNER_TEMP/rebuilt"
           npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/rebuilt" > "$RUNNER_TEMP/pack.json"
           python3 - <<'PY'
@@ -188,90 +208,90 @@ jobs:
           print(f'Hosted build content and final archive match approved bytes: {actual}', flush=True)
           PY
 
-      # Each of the 7 grepmax-<platform> names needs its own npm trusted
-      # publisher (repository reowens/grepmax, workflow release.yml) before
-      # this step can publish it; npm accepts that setting only for a package
-      # that already exists, so each name's first version is published by hand.
-      # The platforms go first, so grepmax never names a version npm lacks; a
-      # rerun skips any already on the registry with the approved bytes.
-      - name: Publish the native gmax packages through their npm trusted publishers
+      - name: Make the verified GitHub downloads available before npm installation
+        if: ${{ !inputs.verify_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'approved'
+          version = os.environ['RELEASE_VERSION']
+          receipt_name = 'release-SOURCE-ARTIFACT.json'
+          receipt = json.loads((root / receipt_name).read_text())
+          expected = {record['archive']: record['sha256'] for record in receipt['downloads'].values()}
+          expected[receipt['archive']] = receipt['sha256']
+          expected[receipt_name] = os.environ['RECEIPT_SHA256']
+          args = [f'v{version}', '--repo', os.environ['GITHUB_REPOSITORY']]
+          release = json.loads(subprocess.check_output(['gh', 'release', 'view', *args, '--json', 'isDraft,assets']))
+          actual = {asset['name']: asset['digest'] for asset in release['assets']}
+          assert actual == {name: f'sha256:{digest}' for name, digest in expected.items()}, 'Release assets changed since approval'
+          if release['isDraft']:
+              subprocess.run(['gh', 'release', 'edit', *args, '--draft=false', '--latest'], check=True)
+          PY
+
+      - name: Publish grepmax via npm trusted publishing
         if: ${{ !inputs.verify_only }}
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, subprocess, urllib.error, urllib.request
-          root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'approved'
+          import hashlib, os, pathlib, subprocess, urllib.error, urllib.request
           version = os.environ['RELEASE_VERSION']
-          platforms = json.loads((root / 'release-SOURCE-ARTIFACT.json').read_text())['platforms']
-          for name, signed in sorted(platforms.items()):
-              try:
-                  with urllib.request.urlopen(f'https://registry.npmjs.org/{name}/{version}', timeout=20) as response:
-                      tarball = json.load(response)['dist']['tarball']
-                  with urllib.request.urlopen(tarball, timeout=120) as response:
-                      actual = hashlib.sha256(response.read()).hexdigest()
-                  assert actual == signed['sha256'], f'{name}@{version} is on the registry with other bytes: {actual}'
-                  print(f'{name}@{version} already published with the approved bytes', flush=True)
-                  continue
-              except urllib.error.HTTPError as error:
-                  error.close()
-                  if error.code != 404:
-                      raise
-              subprocess.run(['npm', 'publish', str(root / signed['archive']), '--ignore-scripts', '--access=public',
+          archive = pathlib.Path(os.environ['RUNNER_TEMP']) / 'rebuilt' / f'grepmax-{version}.tgz'
+          try:
+              response = urllib.request.urlopen(f'https://registry.npmjs.org/grepmax/-/{archive.name}', timeout=60)
+          except urllib.error.HTTPError as error:
+              error.close()
+              if error.code != 404:
+                  raise
+              subprocess.run(['npm', 'publish', str(archive), '--ignore-scripts', '--access=public',
                               '--registry=https://registry.npmjs.org', '--provenance'], check=True)
+          else:
+              with response:
+                  assert hashlib.file_digest(response, 'sha256').hexdigest() == os.environ['ARCHIVE_SHA256'], 'Version has different registry bytes'
+              print(f'grepmax@{version} already published with the approved bytes', flush=True)
           PY
-
-      - name: Publish through existing npm trusted publisher
-        if: ${{ !inputs.verify_only }}
-        run: npm publish "$RUNNER_TEMP/rebuilt/grepmax-${RELEASE_VERSION}.tgz" --ignore-scripts --access=public --registry=https://registry.npmjs.org --provenance
 
       - name: Verify registry bytes
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib, time, urllib.error, urllib.request
           version = os.environ['RELEASE_VERSION']
-          receipt = json.loads((pathlib.Path(os.environ['RUNNER_TEMP']) / 'approved/release-SOURCE-ARTIFACT.json').read_text())
-          packages = [(name, signed['sha256']) for name, signed in sorted(receipt['platforms'].items())]
-          packages.append(('grepmax', os.environ['ARCHIVE_SHA256']))
+          package, expected = 'grepmax', os.environ['ARCHIVE_SHA256']
           # Avoid cached 404s created before npm finished processing the version.
           # A package carrying both native helpers took about 14 minutes to appear.
           deadline = time.monotonic() + 1800
-          for package, expected in packages:
-            endpoint = f'https://registry.npmjs.org/{package}/{version}'
-            while True:
-              remaining = deadline - time.monotonic()
-              if remaining <= 0:
-                  raise TimeoutError('Registry verification deadline exceeded; publication must not be retried')
-              try:
-                  request_id = f'{os.environ["GITHUB_RUN_ID"]}-{time.monotonic_ns()}'
-                  with urllib.request.urlopen(endpoint + f'?verification={request_id}', timeout=min(20, remaining)) as response:
-                      metadata = json.load(response)
-                  assert metadata['version'] == version
-                  assert metadata['dist']['tarball'] == f'https://registry.npmjs.org/{package}/-/{package}-{version}.tgz'
-                  download = metadata['dist']['tarball'] + f'?verification={request_id}'
-                  remaining = deadline - time.monotonic()
-                  if remaining <= 0:
-                      raise TimeoutError('Registry verification deadline exceeded')
-                  with urllib.request.urlopen(download, timeout=min(60, remaining)) as response:
-                      actual = hashlib.sha256(response.read()).hexdigest()
-                  assert actual == expected, f'{package} registry bytes differ: {actual}'
-                  break
-              except urllib.error.HTTPError as error:
-                  error.close()
-                  if error.code not in (404, 408, 429, 500, 502, 503, 504):
-                      raise
-                  reason = f'HTTP {error.code}'
-              except (TimeoutError, urllib.error.URLError, ConnectionError) as error:
-                  reason = type(error).__name__
-              remaining = deadline - time.monotonic()
-              if remaining <= 0:
-                  raise TimeoutError('Registry verification deadline exceeded; publication must not be retried')
-              print(f'Publication accepted; registry verification pending ({reason})...', flush=True)
-              time.sleep(min(15, remaining))
-            print(f'Public {package}@{version} verified: {actual}', flush=True)
+          endpoint = f'https://registry.npmjs.org/{package}/{version}'
+          while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Registry verification deadline exceeded; publication must not be retried')
+            try:
+                request_id = f'{os.environ["GITHUB_RUN_ID"]}-{time.monotonic_ns()}'
+                with urllib.request.urlopen(endpoint + f'?verification={request_id}', timeout=min(20, remaining)) as response:
+                    metadata = json.load(response)
+                assert metadata['version'] == version
+                assert metadata['dist']['tarball'] == f'https://registry.npmjs.org/{package}/-/{package}-{version}.tgz'
+                download = metadata['dist']['tarball'] + f'?verification={request_id}'
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('Registry verification deadline exceeded')
+                with urllib.request.urlopen(download, timeout=min(60, remaining)) as response:
+                    actual = hashlib.sha256(response.read()).hexdigest()
+                assert actual == expected, f'{package} registry bytes differ: {actual}'
+                break
+            except urllib.error.HTTPError as error:
+                error.close()
+                if error.code not in (404, 408, 429, 500, 502, 503, 504):
+                    raise
+                reason = f'HTTP {error.code}'
+            except (TimeoutError, urllib.error.URLError, ConnectionError) as error:
+                reason = type(error).__name__
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Registry verification deadline exceeded; publication must not be retried')
+            print(f'Publication accepted; registry verification pending ({reason})...', flush=True)
+            time.sleep(min(15, remaining))
+          print(f'Public {package}@{version} verified: {actual}', flush=True)
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(f'## Published grepmax {version}\n\nReviewed source: `{os.environ["REVIEWED_SOURCE"]}`\n\nArchive SHA256: `{actual}`\n\nHosted build tar content and public registry exactly match the approved archive.\n\nThe {len(packages) - 1} native gmax packages on the registry match their approved archives.\n')
+              summary.write(f'## Published grepmax {version}\n\nReviewed source: `{os.environ["REVIEWED_SOURCE"]}`\n\nArchive SHA256: `{actual}`\n\nHosted build tar content and public registry exactly match the approved archive.\n')
           PY
-
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release edit "v${RELEASE_VERSION}" --repo "$GITHUB_REPOSITORY" --draft=false --latest

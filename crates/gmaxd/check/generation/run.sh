@@ -10,6 +10,7 @@
 set -u
 E=$1; FIXTURE=${2:-}
 G=$(cd "$(dirname "$0")/../../../.." && pwd)
+. "$G/crates/gmaxd/check/reference-inputs.sh" || exit 2
 C=$G/crates/gmaxd/check/generation
 TSX=$G/node_modules/.bin/tsx
 rm -rf "$E"; mkdir -p "$E"
@@ -53,7 +54,6 @@ echo "model file replaced: $F ($(stat -c %s "$F") bytes)" > "$E/model-swap.txt"
 
 # With no --generation-mark, gmaxd index refuses a configured generation its
 # embedder does not run (the standard tier), before it takes the lease.
-ORT=$G/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1
 env HOME="$SCRATCH/home" GMAX_HOME="$E/work/homes/standard" "$BIN" index --root "$E/work/homes/standard" --store "$SCRATCH/refuse-store" \
   --models "$SCRATCH/home/.gmax/models" --ort-lib "$ORT" --meta "$SCRATCH/refuse-meta/meta.lmdb" > "$E/refuse.out" 2> "$E/refuse.err"
 echo "index on a standard config: exit=$? $(tail -1 "$E/refuse.err"); store made: $([ -e "$SCRATCH/refuse-store" ] && echo yes || echo no)" | tee "$E/refuse.txt"

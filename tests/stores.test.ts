@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import { ordinaryStore, STORE_MARKER } from "../src/lib/utils/store-policy";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,6 +22,33 @@ function setup() {
   const store = { prefix: drive, home: path.join(tmp, "drive", ".gmax-store") };
   return { drive, link, store };
 }
+
+describe("ordinary store admission", () => {
+  it("checks both path spellings before creating descendants", () => {
+    const { drive, link, store } = setup();
+    fs.mkdirSync(store.home);
+    expect(ordinaryStore(store.home, tmp)).toBe(true);
+    fs.writeFileSync(path.join(drive, STORE_MARKER), "");
+    const dest = path.join(link, "future", "lancedb");
+    expect(ordinaryStore(dest, tmp)).toBe(false);
+    expect(() => matchStore(drive, [{ ...store, home: dest }])).toThrow(/refused/);
+    expect(() => matchStore(path.join(drive, "..local"), [{ ...store, home: dest }])).toThrow(/refused/);
+    expect(fs.existsSync(path.dirname(dest))).toBe(false);
+  });
+
+  it("honors host reservations when the store is absent and fails closed on bad records", () => {
+    const { store } = setup();
+    const records = path.join(tmp, ".gmax", "protected-stores");
+    fs.mkdirSync(records, { recursive: true });
+    const digest = createHash("sha256").update(store.home).digest("hex");
+    fs.writeFileSync(path.join(records, digest), "");
+    expect(ordinaryStore(path.join(store.home, "cache", "meta.lmdb"), tmp)).toBe(false);
+    expect(fs.existsSync(store.home)).toBe(false);
+    fs.rmSync(records, { recursive: true });
+    fs.writeFileSync(records, "");
+    expect(ordinaryStore(store.home, tmp)).toBe(false);
+  });
+});
 
 describe("matchStore", () => {
   it("routes a project under a store prefix to that store", () => {
@@ -74,13 +103,22 @@ describe("matchStore", () => {
 });
 
 describe("readStores and volumeOf", () => {
-  it("reads valid entries and ignores a missing or malformed file", () => {
+  it("distinguishes missing routes from malformed or ambiguous routes", () => {
     const { store } = setup();
     const file = path.join(tmp, "stores.json");
     expect(readStores(file)).toEqual([]);
     fs.writeFileSync(file, "{not json");
-    expect(readStores(file)).toEqual([]);
-    fs.writeFileSync(file, JSON.stringify({ stores: [store, { prefix: 1 }] }));
+    expect(() => readStores(file)).toThrow(/routing unavailable/);
+    for (const bad of [
+      { prefix: 1 },
+      { ...store, home: "../relative" },
+      { ...store, mode: "encrypted-shared", prefix: tmp },
+      { ...store, prefix: store.prefix + path.sep },
+    ]) {
+      fs.writeFileSync(file, JSON.stringify({ stores: [store, bad] }));
+      expect(() => readStores(file)).toThrow(/routing unavailable/);
+    }
+    fs.writeFileSync(file, JSON.stringify({ stores: [store] }));
     expect(readStores(file)).toEqual([store]);
   });
 

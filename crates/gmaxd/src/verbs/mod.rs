@@ -80,9 +80,12 @@ impl Ctx<'_> {
 
     /// Whether `root` is a registered project whose status is not `error`.
     pub fn readable(&self, root: &str) -> Result<bool, VerbError> {
+        if crate::walk::private::blocked(root) {
+            return Ok(false);
+        }
         let Some(home) = self.home else { return Ok(true) };
         let entries = crate::generation::registry::load_registry(home)?;
-        Ok(crate::daemon::eligibility::readable(&entries).contains(&root))
+        Ok(entries.iter().any(|p| p.root == root && p.readable()))
     }
 }
 
@@ -308,9 +311,15 @@ fn cell(col: &dyn Array, i: usize) -> Value {
 
 pub fn json_rows(batches: &[RecordBatch]) -> Vec<Row> {
     let mut out = Vec::new();
+    let mut visibility = crate::walk::private::ReadVisibility::default();
     for b in batches {
+        let Some(paths) = b.column_by_name("path") else { continue };
         let schema = b.schema();
         for i in 0..b.num_rows() {
+            let path = cell(paths.as_ref(), i);
+            if !path.as_str().is_some_and(|path| visibility.allows(path)) {
+                continue;
+            }
             let mut row = Map::new();
             for (f, col) in schema.fields().iter().zip(b.columns()) {
                 row.insert(f.name().clone(), cell(col.as_ref(), i));
@@ -328,14 +337,25 @@ pub async fn select_rows(
     limit: Option<usize>,
 ) -> Result<Vec<Row>> {
     use lancedb::query::{QueryBase, Select};
-    let mut q = store.table.query().select(Select::columns(columns));
+    let added_path = !columns.contains(&"path");
+    let mut projection = columns.to_vec();
+    if added_path {
+        projection.push("path");
+    }
+    let mut q = store.table.query().select(Select::columns(&projection));
     if let Some(w) = filter {
         q = q.only_if(w);
     }
     if let Some(n) = limit {
         q = q.limit(n);
     }
-    Ok(json_rows(&collect(&q).await?))
+    let mut rows = json_rows(&collect(&q).await?);
+    if added_path {
+        for row in &mut rows {
+            row.remove("path");
+        }
+    }
+    Ok(rows)
 }
 
 /// `toArr(value)` for a JSON row cell.
@@ -438,5 +458,26 @@ mod tests {
             scope_where(&s, Some("c = 1")),
             "c = 1 AND starts_with(path, '/r/') AND NOT starts_with(path, '/r/x''/') AND (starts_with(path, '/r/a/') OR starts_with(path, '/r/b/'))"
         );
+    }
+
+    #[test]
+    fn ordinary_rows_follow_current_source_exclusions() {
+        let root = std::env::temp_dir().join(format!("gmax-visible-rows-{}", uuid::Uuid::new_v4()));
+        let private = root.join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        let public_file = root.join("public.ts");
+        let private_file = private.join("missing.ts");
+        let paths = StringArray::from(vec![public_file.to_str().unwrap(), private_file.to_str().unwrap()]);
+        let content = StringArray::from(vec!["visible", "previously indexed private content"]);
+        let batch = RecordBatch::try_from_iter([
+            ("path", std::sync::Arc::new(paths) as arrow_array::ArrayRef),
+            ("content", std::sync::Arc::new(content) as arrow_array::ArrayRef),
+        ]).unwrap();
+        assert_eq!(json_rows(std::slice::from_ref(&batch)).len(), 2);
+        std::fs::write(private.join(crate::walk::private::MARKER), "").unwrap();
+        let visible = json_rows(&[batch]);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0]["content"], json!("visible"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

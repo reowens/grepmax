@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "./store-policy";
 /**
  * Global project registry — tracks all indexed projects for
  * cross-project search and dimension compatibility checking.
@@ -10,6 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import lockfile from "proper-lockfile";
 import { PATHS } from "../../config";
+import { privateRootBlocked, PRIVATE_REFUSAL } from "../index/private-root";
 import {
   computeEmbeddingFingerprint,
   type EmbeddingGenerationConfig,
@@ -26,7 +28,7 @@ export interface ProjectEntry {
   embedMode: string;
   lastIndexed: string;
   chunkCount?: number;
-  status?: "pending" | "indexed" | "error";
+  status?: "registered" | "pending" | "indexed" | "error";
   /** CONFIG.CHUNKER_VERSION at the time of the last full index. Stamped only
    * by full-sync completion paths (not incremental batches) — a mismatch with
    * the current constant means the index needs `gmax index` to pick up
@@ -38,6 +40,12 @@ export interface ProjectEntry {
   onnxProfile?: string;
   embeddingFingerprint?: string;
   rebuildId?: string;
+}
+
+/** Startup and the later project-lock admission must make the same decision. */
+export function shouldResumeIndexing(project: ProjectEntry): boolean {
+  return (project.status === "pending" || project.status === "error") &&
+    !project.rebuildId && fs.existsSync(project.root) && !privateRootBlocked(project.root);
 }
 
 const REGISTRY_PATH = path.join(PATHS.globalRoot, "projects.json");
@@ -56,6 +64,7 @@ export class ProjectRegistryConflictError extends Error {
 }
 
 function loadRegistry(registryPath = REGISTRY_PATH): ProjectEntry[] {
+  assertOrdinaryStore(registryPath);
   let raw: string;
   try {
     raw = fs.readFileSync(registryPath, "utf-8");
@@ -107,6 +116,7 @@ function isProjectEntry(entry: unknown): entry is ProjectEntry {
     typeof value.embedMode === "string" &&
     typeof value.lastIndexed === "string" &&
     (value.status === undefined ||
+      value.status === "registered" ||
       value.status === "pending" ||
       value.status === "indexed" ||
       value.status === "error") &&
@@ -186,7 +196,18 @@ function optionalNonEmptyString(value: unknown): boolean {
 function saveRegistry(entries: ProjectEntry[]): void {
   fs.mkdirSync(path.dirname(REGISTRY_PATH), { recursive: true });
   const tmp = `${REGISTRY_PATH}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(entries, null, 2)}\n`);
+  const contents = `${JSON.stringify(entries, null, 2)}\n`;
+  // The registry lock also protects recovery from an abandoned temporary file
+  // whose permissions were set by an older writer.
+  try {
+    fs.unlinkSync(tmp);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  fs.writeFileSync(tmp, contents, {
+    flag: "wx",
+    mode: 0o600,
+  });
   fs.renameSync(tmp, REGISTRY_PATH);
 }
 
@@ -221,11 +242,16 @@ function lockRegistry(): () => void {
 }
 
 function withRegistryLock<T>(fn: () => T): T {
+  assertOrdinaryStore(REGISTRY_PATH);
   // Ensure the directory exists for the lock target
   fs.mkdirSync(path.dirname(REGISTRY_PATH), { recursive: true });
   // Ensure the file exists (lockSync needs it)
   if (!fs.existsSync(REGISTRY_PATH)) {
-    fs.writeFileSync(REGISTRY_PATH, "[]\n");
+    try {
+      fs.writeFileSync(REGISTRY_PATH, "[]\n", { flag: "wx", mode: 0o600 });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
   }
   let release: (() => void) | undefined;
   try {
@@ -405,7 +431,28 @@ export function reserveProjectsForRebuild(
   generation: Readonly<EmbeddingGenerationConfig>,
 ): Readonly<ProjectRebuildReservation> {
   return withRegistryLock(() => {
-    const entries = loadRegistry();
+    // Preserve registration-only roots in place, outside the journal and work list.
+    const all = loadRegistry();
+    const entries = all.filter((p) => p.status !== "registered");
+    if (entries.some((p) => privateRootBlocked(p.root)))
+      throw new Error(PRIVATE_REFUSAL);
+    const saveReservation = (reserved: ProjectEntry[]) => {
+      const byRoot = new Map(reserved.map((p) => [p.root, p]));
+      saveRegistry(all.map((p) => byRoot.get(p.root) ?? p));
+    };
+    const reserve = (rebuildId: string): ProjectEntry[] =>
+      entries.map((entry) => ({
+        ...entry,
+        vectorDim: generation.vectorDim,
+        modelTier: generation.tier,
+        embedModel: generation.onnxModel,
+        mlxModel: generation.mlxModel,
+        colbertModel: generation.colbertModel,
+        onnxProfile: generation.onnxProfile,
+        embeddingFingerprint: generation.fingerprint,
+        status: "pending" as const,
+        rebuildId,
+      }));
     const existingJournal = loadRebuildJournal();
     if (existingJournal) {
       if (existingJournal.targetFingerprint !== generation.fingerprint) {
@@ -419,30 +466,13 @@ export function reserveProjectsForRebuild(
       const previous = immutableEntries(
         entries.map((entry) => previousByRoot.get(entry.root) ?? entry),
       );
-      const roots = new Set(entries.map((entry) => entry.root));
-      const resumed = entries.map(
-        (entry): ProjectEntry =>
-          roots.has(entry.root)
-            ? {
-                ...entry,
-                vectorDim: generation.vectorDim,
-                modelTier: generation.tier,
-                embedModel: generation.onnxModel,
-                mlxModel: generation.mlxModel,
-                colbertModel: generation.colbertModel,
-                onnxProfile: generation.onnxProfile,
-                embeddingFingerprint: generation.fingerprint,
-                status: "pending",
-                rebuildId: existingJournal.rebuildId,
-              }
-            : entry,
-      );
+      const resumed = reserve(existingJournal.rebuildId);
       saveRebuildJournal({
         ...existingJournal,
         previous,
         reserved: immutableEntries(resumed),
       });
-      saveRegistry(resumed);
+      saveReservation(resumed);
       return Object.freeze({
         rebuildId: existingJournal.rebuildId,
         previous,
@@ -457,20 +487,7 @@ export function reserveProjectsForRebuild(
 
     const rebuildId = randomUUID();
     const previous = immutableEntries(entries);
-    const reservedEntries = entries.map(
-      (entry): ProjectEntry => ({
-        ...entry,
-        vectorDim: generation.vectorDim,
-        modelTier: generation.tier,
-        embedModel: generation.onnxModel,
-        mlxModel: generation.mlxModel,
-        colbertModel: generation.colbertModel,
-        onnxProfile: generation.onnxProfile,
-        embeddingFingerprint: generation.fingerprint,
-        status: "pending",
-        rebuildId,
-      }),
-    );
+    const reservedEntries = reserve(rebuildId);
     if (!reservedEntries.every(isProjectEntry)) {
       throw new Error("Invalid rebuild generation reservation");
     }
@@ -483,7 +500,7 @@ export function reserveProjectsForRebuild(
     };
     saveRebuildJournal(journal);
     try {
-      saveRegistry(reservedEntries);
+      saveReservation(reservedEntries);
     } catch (error) {
       removeRebuildJournal(rebuildId);
       throw error;

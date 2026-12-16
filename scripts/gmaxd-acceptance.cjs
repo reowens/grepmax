@@ -27,7 +27,7 @@ const HARNESS_PLATFORM = "linux-x64-gnu";
 function targetKind(key, built) {
   const want = PLATFORMS[key].target;
   // zigbuild's glibc floor suffix (`x86_64-unknown-linux-gnu.2.28`) is the same target.
-  return built === want || (PLATFORMS[key].libc === "glibc" && built.startsWith(`${want}.`)) ? "exact" : null;
+  return built === want || (PLATFORMS[key].libc === "glibc" && built === `${want}.2.28`) ? "exact" : null;
 }
 
 /** Returns the reasons the proof for 1 platform falls short, or [] when it is accepted. */

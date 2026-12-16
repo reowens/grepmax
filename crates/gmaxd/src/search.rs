@@ -834,7 +834,7 @@ pub async fn search_embedded(
         None => None,
     };
     // As LanceDB's Node binding words a failed query (a vector of another width).
-    let vector_results = vector_out.0.map_err(|e| match e.downcast_ref::<lancedb::Error>() {
+    let mut vector_results = vector_out.0.map_err(|e| match e.downcast_ref::<lancedb::Error>() {
         Some(l) => anyhow!("Failed to execute query stream: GenericFailure, {l}"),
         None => e,
     })?;
@@ -853,6 +853,9 @@ pub async fn search_embedded(
             }
         }
     }
+    let mut visibility = crate::walk::private::ReadVisibility::default();
+    vector_results.retain(|r| visibility.allows(r.path()));
+    fts_results.retain(|r| visibility.allows(r.path()));
 
     let debug_stages = opts.debug_stages.then(|| {
         let list = |v: &[Cand]| -> Value {

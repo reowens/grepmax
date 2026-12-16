@@ -79,6 +79,13 @@ fn read_snapshot(
         Some(root) => resolve_contained_path(root, file_path, verify).map_err(|e| SnapshotError::Other(e.to_string()))?,
         None => file_path.to_string(),
     };
+    let admit = || {
+        if super::private::blocked(&super::node_path::dirname(&resolved)) {
+            return Err(SnapshotError::Other(super::private::REFUSAL.into()));
+        }
+        Ok(())
+    };
+    admit()?;
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(crate::sys::fs::O_NOFOLLOW)
@@ -116,6 +123,7 @@ fn read_snapshot(
             return Err(SnapshotError::Other("File identity changed during read".into()));
         }
     }
+    admit()?;
     Ok(Snapshot { buffer, mtime: (after.mtime(), after.mtime_nsec()), size: after.len() })
 }
 

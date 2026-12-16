@@ -1,16 +1,28 @@
 #!/usr/bin/env node
-// Plugin hook times: runs the hooks harness's timing mode (each hook against
-// the harness's fake daemon, spawn to exit, median of 3 warm runs per side)
-// with no differential cases, and appends its table to data/hooks.jsonl.
-//
-//   node benchmark/rust-vs-node/hooks-timing.mjs --rust <gmaxd> --out <scratch dir> --run <n>
+// Time the fixed hook scenarios and compare their outputs on the same inputs.
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
+import { TIMING } from "../../crates/gmaxd/check/cli/hooks/cases.mjs";
 import { REPO, append, context, loadGate, parseArgs, sha } from "./lib.mjs";
 
 const args = parseArgs(process.argv.slice(2));
+const runs = Number(args.timing ?? 15);
+if (!args.out || !args.rust || !process.env.GMAX_TS_REFERENCE || !Number.isSafeInteger(runs) || runs < 1)
+  throw new Error("Set GMAX_TS_REFERENCE and pass --out <new dir> --rust <payload/bin/gmaxd> [--timing 15]");
 const gate = await loadGate(Number(args["gate-cap"] ?? 600) * 1000);
-const r = spawnSync(process.execPath, [path.join(REPO, "crates/gmaxd/check/cli/hooks/hooks.mjs"), "--rust", args.rust, "--out", args.out, "--only", "__no_case__", "--timing", "3"], { cwd: REPO, encoding: "utf8", timeout: 15 * 60_000 });
+if (!gate.gatePassed) throw new Error("Hook block exceeded load limit");
+const binary = fs.realpathSync(args.rust);
+const out = path.resolve(args.out);
+const cases = out + ".timing-cases.json";
+fs.writeFileSync(cases, JSON.stringify(TIMING.map(([, name]) => JSON.stringify(["hooks", name, 1]))), { flag: "wx" });
+const r = spawnSync(process.execPath, [
+  path.join(REPO, "crates/gmaxd/check/cli/hooks/hooks.mjs"),
+  "--reference", process.env.GMAX_TS_REFERENCE,
+  "--payload", path.dirname(path.dirname(binary)), "--rust", binary, "--out", out,
+  "--case-ids", cases, "--timing", String(runs),
+], { cwd: REPO, encoding: "utf8", timeout: 15 * 60_000 });
+if (r.status !== 0) throw r.error ?? new Error(`Hook comparison failed: ${r.stdout}\n${r.stderr}`);
 const rows = [];
 let inTable = false;
 for (const line of r.stdout.split("\n")) {
@@ -19,7 +31,8 @@ for (const line of r.stdout.split("\n")) {
   const m = line.match(/^(.+?)\s+([\d.]+)\s+([\d.]+)\s{3}(.*)$/);
   if (m) rows.push({ hook: m[1].trim(), nodeMs: Number(m[2]), rustMs: Number(m[3]), case: m[4].trim() });
 }
-append("hooks.jsonl", { run: Number(args.run ?? 1), gate, exit: r.status, gmaxd: sha(args.rust), rows, ctx: await context() });
-console.log(`exit ${r.status}; ${rows.length} hooks`);
+if (rows.length !== TIMING.length || TIMING.some(([hook, name], i) => rows[i].hook !== hook ||
+    rows[i].case !== name || !(rows[i].nodeMs > 0 && rows[i].rustMs > 0)))
+  throw new Error("Incomplete timing table");
+append("hooks.jsonl", { run: Number(args.run ?? 1), runs, gate, exit: r.status, gmaxd: sha(binary), rows, ctx: await context() });
 for (const x of rows) console.log(x.hook.padEnd(22), x.nodeMs, x.rustMs);
-if (!rows.length) console.log(r.stdout.slice(-2000), r.stderr.slice(-2000));

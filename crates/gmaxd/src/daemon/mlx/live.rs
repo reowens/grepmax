@@ -153,6 +153,12 @@ impl Deps for Live {
     }
 
     fn server_dir(&self) -> Option<PathBuf> {
+        if let Some(payload) = crate::assets::current() {
+            return payload.mlx().unwrap_or_else(|e| {
+                eprintln!("[daemon] MLX unavailable: {e:#}");
+                None
+            });
+        }
         let root = PathBuf::from(crate::cli::admin::install_util::package_root());
         [root.join("mlx-embed-server"), root.join("dist").join("mlx-embed-server")]
             .into_iter()

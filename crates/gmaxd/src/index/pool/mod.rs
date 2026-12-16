@@ -205,9 +205,11 @@ impl<T> Pool<T> {
 
     /// `scaleUpDelayMs()`, called with no set free and fewer than
     /// `maxWorkers`: zero means make one now.
-    fn scale_up_delay(&self, st: &State<T>, now: Instant) -> Duration {
+    fn scale_up_delay(&self, st: &State<T>, now: Instant, live_backlog: usize) -> Duration {
         let live = st.sets.len() + st.starting;
-        if live == 0 || st.queue.len() > live * SCALE_UP_BACKLOG_PER_WORKER {
+        // Use the larger count because a dispatch snapshot can overlap the
+        // pool's waiting tickets. Demand only affects scale-up, never the gate.
+        if live == 0 || st.queue.len().max(live_backlog) > live * SCALE_UP_BACKLOG_PER_WORKER {
             return Duration::ZERO;
         }
         let oldest = st.queue.front().map_or(now, |q| q.1);
@@ -225,7 +227,12 @@ impl<T> Pool<T> {
 
     /// Waits for this file's turn at the gate and a free set. `None` when
     /// `stop` is set first, Node's `AbortError` for a queued task.
+    #[cfg(test)]
     pub fn acquire(&self, stop: &dyn Fn() -> bool) -> Result<Option<Checkout<'_, T>>> {
+        self.acquire_with_backlog(stop, 0)
+    }
+
+    fn acquire_with_backlog(&self, stop: &dyn Fn() -> bool, live_backlog: usize) -> Result<Option<Checkout<'_, T>>> {
         let mut st = self.lock();
         let ticket = st.next_ticket;
         st.next_ticket += 1;
@@ -254,7 +261,7 @@ impl<T> Pool<T> {
                     return Ok(Some(Checkout { pool: self, item }));
                 }
                 if st.sets.len() + st.starting < self.limits.max_workers {
-                    let delay = self.scale_up_delay(&st, Instant::now());
+                    let delay = self.scale_up_delay(&st, Instant::now(), live_backlog);
                     if delay.is_zero() {
                         st.starting += 1;
                         self.admitted(&mut st);
@@ -409,10 +416,21 @@ impl Worker for PoolWorker {
         reusable_keys: Option<&HashSet<String>>,
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
+        self.process_watched_file(abs_path, project_root, reusable_keys, 0, stop)
+    }
+
+    fn process_watched_file(
+        &self,
+        abs_path: &str,
+        project_root: &str,
+        reusable_keys: Option<&HashSet<String>>,
+        live_backlog: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<FileResult, WorkerError> {
         let Some(pool) = &self.pool else {
             return process_on(&self.embedder, abs_path, project_root, reusable_keys, stop);
         };
-        let set = match pool.acquire(stop) {
+        let set = match pool.acquire_with_backlog(stop, live_backlog) {
             Ok(Some(set)) => set,
             Ok(None) => return Err(WorkerError::Failed("Aborted".into())),
             Err(e) => return Err(WorkerError::Failed(format!("{e:#}"))),

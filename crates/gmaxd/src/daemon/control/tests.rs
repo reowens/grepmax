@@ -35,7 +35,7 @@ fn start_and_shutdown_keep_the_markers_as_node_does() {
     let (_d, paths) = home();
     let (socket, pid, lock, draining, h) =
         (paths.socket.clone(), paths.pid.clone(), paths.lock.clone(), paths.draining.clone(), paths.home.clone());
-    let c = owned(Control::acquire(paths).unwrap());
+    let mut c = owned(Control::acquire(paths).unwrap());
     assert_eq!(mode(&h), 0o700);
     assert!(lock.is_file());
     assert!(lock_path(&lock).is_dir());

@@ -351,7 +351,7 @@ it("uses the real stdio handshake and exactly the existing-only entry arguments"
   const entry = path.join(root, "bridge.cjs");
   fs.writeFileSync(
     entry,
-    `
+    `#!${process.execPath}
     const readline = require('node:readline');
     if (JSON.stringify(process.argv.slice(2)) !== '["mcp","--existing-index-only"]') process.exit(2);
     readline.createInterface({input:process.stdin}).on('line', line => {
@@ -361,6 +361,7 @@ it("uses the real stdio handshake and exactly the existing-only entry arguments"
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');
     });
   `,
+    { mode: 0o700 },
   );
   const client = new e.StdioClient(entry, root);
   try {
@@ -380,7 +381,7 @@ it("the CLI writes private checkpointed evidence without queries or bodies and r
   const payload = JSON.stringify(result([row()]));
   fs.writeFileSync(
     entry,
-    `
+    `#!${process.execPath}
     const readline=require('node:readline');
     if(JSON.stringify(process.argv.slice(2))!=='["mcp","--existing-index-only"]')process.exit(2);
     readline.createInterface({input:process.stdin}).on('line',line=>{
@@ -391,6 +392,7 @@ it("the CLI writes private checkpointed evidence without queries or bodies and r
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');
     });
   `,
+    { mode: 0o700 },
   );
   const fixturePath = path.join(root, "fixture.json");
   const bytes = Buffer.from(JSON.stringify(fixture()));
@@ -457,7 +459,9 @@ it("bounds transport buffering after a frame-limit violation", async () => {
   const entry = path.join(root, "oversized.cjs");
   fs.writeFileSync(
     entry,
-    `process.stdin.once('data',()=>process.stdout.write('x'.repeat(1024*1024+100)));`,
+    `#!${process.execPath}
+process.stdin.once('data',()=>process.stdout.write('x'.repeat(1024*1024+100)));`,
+    { mode: 0o700 },
   );
   const client = new e.StdioClient(entry, root);
   try {

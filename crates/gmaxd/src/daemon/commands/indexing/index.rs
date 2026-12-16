@@ -179,19 +179,20 @@ pub async fn index_project(ctx: Ctx, root: String, reset: bool, dry_run: bool, t
     });
     let job = Reindex { root: root.clone(), reset, dry_run, rewatch: true, shared_lease: true, stop, on_progress };
     let projects = ctx.projects.clone();
-    let slot = ctx.slot.clone();
+    let finish_ctx = ctx.clone();
+    let finish_root = root.clone();
     let handle = tokio::runtime::Handle::current();
     let synced = tokio::task::spawn_blocking(move || {
         let synced = reindex_one(&projects, job);
         if !dry_run {
-            slot.after_commit(&handle);
+            finish_ctx.slot.after_commit(&handle);
         }
-        synced
+        finish(&finish_ctx, &finish_root, reset, synced?)
     })
     .await
     .map_err(|e| anyhow::anyhow!("{e}"))
     .and_then(|r| r);
-    let answer = match synced.and_then(|s| finish(&ctx, &root, reset, s)) {
+    let answer = match synced {
         Ok(v) => v,
         Err(e) => {
             eprintln!("[daemon] indexProject failed for {}: {e:#}", basename(&root));
@@ -206,7 +207,8 @@ pub async fn index_project(ctx: Ctx, root: String, reset: bool, dry_run: bool, t
 fn finish(ctx: &Ctx, root: &str, reset: bool, s: Synced) -> Result<Value> {
     if let Some(chunk_count) = s.chunk_count {
         let project = get_project(&ctx.home, root)?;
-        let chunker_version = if reset {
+        let first_index = project.as_ref().is_some_and(|p| p.status.as_deref() == Some("registered"));
+        let chunker_version = if reset || first_index {
             crate::generation::CHUNKER_VERSION as f64
         } else {
             project.and_then(|p| p.chunker_version).unwrap_or(1.0)
@@ -225,6 +227,10 @@ fn finish(ctx: &Ctx, root: &str, reset: bool, s: Synced) -> Result<Value> {
                 expected_rebuild_id: Some(s.expectation.rebuild_id),
             },
         )?;
+        // The pre-stamp rewatch skipped this root while it was still registered.
+        if first_index && let Err(e) = ctx.projects.watch_if_wanted(root) {
+            eprintln!("[daemon] Failed to watch after first index: {e:#}");
+        }
     }
     let r = &s.result;
     Ok(json!({

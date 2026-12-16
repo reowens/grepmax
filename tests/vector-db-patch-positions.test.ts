@@ -101,13 +101,32 @@ describe("VectorDB.patchRowPositions", () => {
     { id: "a.ts-4", start_line: 42, end_line: 47, chunk_index: 5 },
   ];
 
+  it("refuses newly private sources at the LanceDB insert and patch gates", async () => {
+    const source = fs.mkdtempSync(path.join(os.tmpdir(), "gmax-source-"));
+    try {
+      await db.ensurePathIndex();
+      await db.ensureIdIndex();
+      const before = await state();
+      const held = path.join(source, "a.ts");
+      fs.writeFileSync(path.join(source, ".gmax-private"), "");
+      await expect(db.insertBatch([record(held, 10)])).rejects.toThrow(/private root policy/);
+      await expect(db.patchRowPositions(moves, moves.map(() => held)))
+        .rejects.toThrow(/private root policy/);
+      const after = await state();
+      expect(after.version).toBe(before.version);
+      expect(after.byId).toEqual(before.byId);
+    } finally {
+      fs.rmSync(source, { recursive: true, force: true });
+    }
+  });
+
   it("with id_idx, changes only the 3 position columns in place", async () => {
     await db.ensurePathIndex();
     await db.ensureIdIndex();
     const before = await state();
     expect(before.rows).toBe(10);
 
-    expect(await db.patchRowPositions(moves)).toBe(true);
+    expect(await db.patchRowPositions(moves, moves.map(() => file))).toBe(true);
 
     const after = await state();
     expect(after.version).toBeGreaterThan(before.version);
@@ -143,7 +162,7 @@ describe("VectorDB.patchRowPositions", () => {
     }
     const before = await state();
 
-    expect(await db.patchRowPositions(moves)).toBe(false);
+    expect(await db.patchRowPositions(moves, moves.map(() => file))).toBe(false);
 
     const after = await state();
     expect(after.version).toBe(before.version);

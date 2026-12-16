@@ -6,10 +6,12 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
+const { assertOrdinaryStore, ordinaryStore, readRoutes, REFUSAL } = require("./store-policy");
 const PRIMARY_HOME = path.join(os.homedir(), ".gmax");
 const MAX_METADATA_BYTES = 1024 * 1024;
 
 function readJson(file) {
+  assertOrdinaryStore(file);
   const fd = fs.openSync(file, "r");
   try {
     const stat = fs.fstatSync(fd);
@@ -49,27 +51,8 @@ function repoRootFor(dir) {
 
 function selectedHome(cwd) {
   if (process.env.GMAX_HOME) return path.resolve(process.env.GMAX_HOME);
-  let routes;
-  try {
-    routes = readJson(path.join(PRIMARY_HOME, "stores.json"));
-  } catch (error) {
-    if (error.code === "ENOENT") return PRIMARY_HOME;
-    throw error;
-  }
-  if (
-    !routes ||
-    !Array.isArray(routes.stores) ||
-    routes.stores.some(
-      (entry) =>
-        !entry ||
-        typeof entry.prefix !== "string" ||
-        !path.isAbsolute(entry.prefix) ||
-        typeof entry.home !== "string" ||
-        !path.isAbsolute(entry.home),
-    )
-  )
-    throw new Error("invalid store routes");
-  const matches = routes.stores.filter((entry) =>
+  const routes = readRoutes(path.join(PRIMARY_HOME, "stores.json"));
+  const matches = routes.filter((entry) =>
     within(canonical(entry.prefix), cwd),
   );
   matches.sort(
@@ -89,6 +72,7 @@ function settingsHome() {
 // machines want: no indexing without separate authorization, no service starts
 // during discovery, no MCP claims. Off by default.
 function readHouseRules() {
+  if (!ordinaryStore(settingsHome())) return false;
   try {
     return (
       readJson(path.join(settingsHome(), "config.json")).houseRules === true
@@ -130,6 +114,7 @@ function isDeclined(home, cwd) {
 function recordDeclined(dir = process.cwd()) {
   const root = repoRootFor(canonical(dir));
   const home = selectedHome(root);
+  assertOrdinaryStore(home);
   const roots = readDeclined(home);
   if (!roots.includes(root)) writeDeclined(home, [...roots, root]);
   return { root, home };
@@ -137,6 +122,7 @@ function recordDeclined(dir = process.cwd()) {
 
 function clearDeclined(dir, home = selectedHome(canonical(dir))) {
   const root = canonical(dir);
+  assertOrdinaryStore(home);
   const roots = readDeclined(home);
   const kept = roots.filter((entry) => !within(root, canonical(entry)));
   if (kept.length !== roots.length) writeDeclined(home, kept);
@@ -163,6 +149,10 @@ function readRepoStatus(dir = process.cwd()) {
   try {
     if (!fs.statSync(cwd).isDirectory()) return result;
     const home = selectedHome(cwd);
+    if (!ordinaryStore(home)) {
+      result.indexState = "store_unavailable";
+      return result;
+    }
     result.storeHome = home;
     // A missing secondary store is not evidence that its repo is unregistered.
     if (home !== PRIMARY_HOME && !fs.existsSync(home)) {
@@ -186,7 +176,7 @@ function readRepoStatus(dir = process.cwd()) {
           typeof entry.root !== "string" ||
           !path.isAbsolute(entry.root) ||
           (entry.status !== undefined &&
-            !["indexed", "pending", "error"].includes(entry.status)) ||
+            !["indexed", "registered", "pending", "error"].includes(entry.status)) ||
           (entry.chunkCount !== undefined &&
             (!Number.isFinite(entry.chunkCount) || entry.chunkCount < 0)),
       )
@@ -208,8 +198,10 @@ function readRepoStatus(dir = process.cwd()) {
     if (result.indexState === "indexed" && result.cachedChunks !== 0)
       result.cliHint = `gmax "<concept>" --root '${project.root.replace(/'/g, "'\\''")}' --agent`;
     return result;
-  } catch {
-    result.indexState = "metadata_unavailable";
+  } catch (error) {
+    result.indexState = error?.message === REFUSAL
+      ? "store_unavailable"
+      : "metadata_unavailable";
     return result;
   }
 }
@@ -301,6 +293,8 @@ function formatHouseContext(status, options) {
     lines.push(
       "Gmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization.",
     );
+  else if (status.indexState === "registered")
+    lines.push("Registered without indexing. Do not run gmax index without explicit permission.");
   else if (status.indexState === "indexed")
     lines.push(
       `Registry reports indexed${status.cachedChunks === null ? "" : ` (${status.cachedChunks} cached chunks)`}.`,
@@ -373,9 +367,11 @@ function formatRepoContext(status, options = {}) {
       );
     else
       lines.push(
-        `gmax has not indexed this repo. gmax searches code by meaning, which answers "where is X" or "how does Y happen" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add ${root} (if the gmax command is missing, install it first with npm install -g grepmax). If they say no, run gmax decline ${root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg.`,
+        `gmax has not indexed this repo. gmax searches code by meaning, which answers "where is X" or "how does Y happen" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add ${root} (if the gmax command is missing, restore the gmax command to PATH). If they say no, run gmax decline ${root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg.`,
       );
-  } else if (status.indexState === "indexed")
+  } else if (status.indexState === "registered")
+    lines.push("Registered without indexing. Do not run gmax index without explicit permission.");
+  else if (status.indexState === "indexed")
     lines.push(
       `Registry reports indexed${status.cachedChunks === null ? "" : ` (${status.cachedChunks} cached chunks)`}. Counts are cached and do not prove the index is current.`,
     );

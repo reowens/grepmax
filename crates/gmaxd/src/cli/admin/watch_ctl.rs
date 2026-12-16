@@ -39,11 +39,20 @@ const PIN_HOLDER: &str = "pin";
 /// released. A daemon that answers a pin without `pinned` took it as a plain
 /// lease, which is released again.
 fn pin(inv: &Invocation, pinned: bool) -> i32 {
-    let root = crate::cli::project::find_project_root(super::opt_arg(inv, 0).unwrap_or("."));
+    let target = crate::paths::resolve(&crate::cli::home::cwd(), super::opt_arg(inv, 0).unwrap_or("."));
+    let root = crate::cli::project::find_project_root(&target);
+    if pinned && (crate::walk::private::blocked(&target) || crate::walk::private::blocked(&root)) {
+        error(crate::walk::private::REFUSAL);
+        return 1;
+    }
     match crate::cli::project::list_projects() {
         Err(e) => return crate::cli::commands::uncaught(e),
         Ok(projects) if !projects.iter().any(|p| p.root == root) => {
             error(&format!("Project not registered. Run: gmax add {root}"));
+            return 1;
+        }
+        Ok(projects) if pinned && projects.iter().any(|p| p.root == root && p.status.as_deref() == Some("registered")) => {
+            error("Registered without indexing. Run gmax index to start indexing.");
             return 1;
         }
         Ok(_) => {}
@@ -402,7 +411,7 @@ fn restart(as_json: bool) -> i32 {
     if let Some(unit) = ipc::read_pid().and_then(|pid| systemd_service_unit(&pid.to_string())) {
         return refuse(format!("the daemon runs as {}, which holds its limits; restart it with: {}", unit.name, unit.restart));
     }
-    let result = restart_daemon(&shutdown_command("gmax-watch-restart"), || spawn_daemon_process(false).ok().map(|s| s.pid));
+    let result = restart_daemon(&shutdown_command("gmax-watch-restart"), false, || spawn_daemon_process(false).ok().map(|s| s.pid));
     emit(&result);
     if result.ok { 0 } else { 1 }
 }

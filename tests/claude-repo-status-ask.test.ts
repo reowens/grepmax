@@ -59,6 +59,31 @@ function contextFor(dir: string) {
 }
 
 describe("asking before indexing an unindexed repo", () => {
+  it("withholds metadata and search hints for a protected home", () => {
+    const store = path.join(repo, "protected");
+    fs.mkdirSync(store);
+    fs.writeFileSync(path.join(store, ".gmax-protected-store"), "");
+    fs.writeFileSync(
+      path.join(store, "projects.json"),
+      JSON.stringify([{ root: repo, status: "indexed", chunkCount: 7 }]),
+    );
+    vi.stubEnv("GMAX_HOME", store);
+    expect(readRepoStatus(repo)).toMatchObject({
+      indexState: "store_unavailable",
+      storeHome: null,
+      matchedRoot: null,
+      cliHint: null,
+    });
+    if (process.platform === "win32") return;
+    vi.stubEnv("GMAX_HOME", home);
+    fs.symlinkSync(path.join(store, "projects.json"), path.join(home, "projects.json"));
+    expect(readRepoStatus(repo)).toMatchObject({
+      indexState: "store_unavailable",
+      matchedRoot: null,
+      cliHint: null,
+    });
+  });
+
   it("asks once, naming gmax add for a yes and gmax decline for a no", () => {
     const status = readRepoStatus(path.join(repo, "src"));
     expect(status).toMatchObject({

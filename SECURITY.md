@@ -6,6 +6,11 @@ Only the latest published `grepmax` release on npm receives security fixes. Upgr
 `npm install -g grepmax@latest`, then run `gmax watch restart` so the running daemon picks up
 the new build.
 
+The native npm installer fetches one versioned GitHub archive. The size and
+SHA-256 come from the installed npm package. If an archive fails verification,
+stop and report the version, platform, URL without query parameters and error
+privately. Never attach credentials to a report.
+
 ## Reporting a vulnerability
 
 Please report vulnerabilities privately through GitHub:

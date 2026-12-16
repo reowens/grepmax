@@ -53,7 +53,7 @@ fn resolve_cross_project(inv: &Invocation) -> Result<CrossProject, Failure> {
 /// `resolveCrossProjectScope` once it is active, over `registered`;
 /// `projects` is the option when it is a non-empty string.
 pub fn cross_project_scope(projects: Option<&str>, exclude: Option<&str>, registered: &[crate::generation::registry::ProjectEntry]) -> CrossProject {
-    let all: Vec<_> = registered.iter().filter(|p| p.status.as_deref() != Some("error")).collect();
+    let all: Vec<_> = registered.iter().filter(|p| p.readable() && !crate::walk::private::blocked(&p.root)).collect();
     let by_name = |n: &str| all.iter().rev().find(|p| p.name == n);
     let mut warnings = vec![];
     let resolve = |csv: Option<&str>| {
@@ -204,8 +204,16 @@ pub fn run(inv: &Invocation) -> i32 {
         None => None,
     };
     let here = cwd();
+    if option_root.is_none() && crate::walk::private::blocked(&here) {
+        out::error(crate::walk::private::READ_REFUSAL);
+        return 1;
+    }
     let cwd_project_root = find_project_root(&here);
     let server_root = resolved_option_root.clone().unwrap_or_else(|| cwd_project_root.clone());
+    if !cross.active && crate::walk::private::blocked(&server_root) {
+        out::error(crate::walk::private::READ_REFUSAL);
+        return 1;
+    }
     let cwd_git_root = if cross.active { None } else { find_git_root(&here) };
     let nested = cwd_git_root.filter(|g| option_root.is_none() && *g != cwd_project_root && node_path::is_path_within(&cwd_project_root, g));
     let exec_path = exec_path.filter(|p| !p.is_empty());
@@ -292,6 +300,10 @@ pub fn run(inv: &Invocation) -> i32 {
         log_query(&pattern, &log_project, 0, started, None);
         return 1;
     };
+    if project.status.as_deref() == Some("registered") {
+        out::error("Registered without indexing. Run gmax index to start indexing.");
+        return 1;
+    }
     if project.status.as_deref() == Some("pending") {
         pre.held.push("This project is still being indexed. Results may be incomplete.\n".into());
     }
@@ -370,7 +382,7 @@ pub fn run(inv: &Invocation) -> i32 {
     cmd.insert("includeGraph".into(), json!(flag(inv, "symbol")));
 
     let daemon = if daemon_bypassed() || sync || dry_run { None } else { Some(send_search(&Value::Object(cmd.clone()), per_file.is_some())) };
-    let resp = match daemon {
+    let mut resp = match daemon {
         Some(resp) if resp.get("ok") == Some(&Value::Bool(true)) => resp,
         Some(resp) if classify(resp.get("error")) == DaemonError::Sandboxed => {
             return fail(&mut pre, &Failure::socket(), &pattern, &log_project, started);
@@ -403,6 +415,9 @@ pub fn run(inv: &Invocation) -> i32 {
             }
         }
     };
+    if let Some(data) = resp.get_mut("data").and_then(Value::as_array_mut) {
+        super::common::retain_visible_chunks(data);
+    }
 
     let r = Render::new(inv, &resp, min_score, name_regex.as_ref(), &pattern, &check_root, &project_root, cross.active.then_some(&cross.roots));
     if let Err(f) = pre.emit() {

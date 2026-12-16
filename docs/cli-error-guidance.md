@@ -26,3 +26,24 @@ embedding modes, model tiers, query-log values, or the worker-count range and
 settings, `GMAX_WORKER_THREADS` takes precedence over stored `workerThreads`;
 `gmax config --worker-threads auto` removes the stored override, so an environment
 override still applies. A daemon restart is not a remedy for invalid input.
+
+## Installation failures
+
+Use `gmax doctor` or `gmax --help` to identify the installed payload.
+`gmax repair` handles index data. An index rebuild cannot restore a
+missing executable, manifest, grammar or runtime library.
+
+- For npm, reinstall the same version of `grepmax` in its original project
+  or global prefix. Setup needs access to GitHub Releases, `tar` and write
+  access to the package. If npm skipped scripts, first use performs the
+  same one-time download. Later commands need only the installed files.
+- For a direct installation, use the GitHub installer and the original
+  prefix. Run `sh install.sh --prefix "$PREFIX" --rollback` to return
+  to a previous local release if one is available. Keep the Gmax home
+  and index intact.
+- For a standalone archive, restore the complete matching payload.
+  On musl, ONNX Runtime is a system dependency. On Alpine, install a
+  compatible version with `apk add onnxruntime`.
+
+If the entry is missing from PATH, restore the original bin directory.
+Installing a second copy can put the CLI and daemon on different releases.

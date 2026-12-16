@@ -80,6 +80,9 @@ impl Watcher {
 /// Starts the watcher thread and waits until its store is ready to open:
 /// the lease is held, the MetaCache is open and the table exists.
 pub fn spawn(options: WatchOptions) -> Result<Watcher> {
+    if crate::walk::private::blocked(&options.root) {
+        anyhow::bail!(crate::walk::private::REFUSAL);
+    }
     let (ready_tx, ready_rx) = sync_channel::<Result<(), String>>(1);
     let (go_tx, go_rx) = sync_channel::<OnCommit>(1);
     let thread = std::thread::Builder::new()

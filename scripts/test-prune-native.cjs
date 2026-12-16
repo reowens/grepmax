@@ -194,7 +194,7 @@ async function runCase(mode) {
     if (mode === "complete") {
       const marker = path.join(root,"autostart-disabled");
       fs.writeFileSync(marker,"task-owned offline fixture");
-      const preflight = childProcess.spawnSync(process.execPath,["--max-old-space-size=256",path.resolve("dist/bin.js"),
+      const preflight = childProcess.spawnSync(process.env.GMAX_BIN || path.resolve("dist/gmax"),[
         "recover","--table",tablePath,"--check","--json"],{encoding:"utf8",timeout:60000});
       assert(!preflight.error,`Real host preflight did not finish: ${preflight.error}`);
       assert([0,1].includes(preflight.status));

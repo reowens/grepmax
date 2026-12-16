@@ -9,6 +9,7 @@ export interface RepoStatus {
     | "unknown"
     | "not_registered"
     | "indexed"
+    | "registered"
     | "pending"
     | "error"
     | "legacy_unknown"

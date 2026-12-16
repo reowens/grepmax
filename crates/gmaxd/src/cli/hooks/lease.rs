@@ -1,8 +1,7 @@
 //! `plugins/grepmax/hooks/watch-lease.js`: a session's watch lease, taken at
 //! startup, renewed on activity and released at SessionEnd, over the
-//! daemon's 1-line socket protocol. It is wired to `~/.gmax` (the user's
-//! home, not `GMAX_HOME`) and keeps its own retry and autostart rules, so it
-//! does not use `cli::ipc`.
+//! daemon's 1-line socket protocol. Claude hooks use `~/.gmax`. Droid and OpenCode use the
+//! active Gmax home. The lease protocol has its own retry and autostart rules.
 
 use super::input::{Crash, Dir, process_cwd};
 use crate::cli::footer::truthy;
@@ -41,6 +40,7 @@ fn errno(e: &std::io::Error) -> Option<i32> {
 /// `~/.gmax` with `~` from `HOME`, as `os.homedir()` reads it.
 pub struct Leases {
     gmax: String,
+    wait_for_start: bool,
 }
 
 impl Leases {
@@ -49,7 +49,11 @@ impl Leases {
     }
 
     pub fn at(gmax: &str) -> Leases {
-        Leases { gmax: gmax.to_string() }
+        Leases { gmax: gmax.to_string(), wait_for_start: false }
+    }
+
+    pub fn active_home() -> Leases {
+        Leases { gmax: crate::cli::home::global_root().to_string_lossy().into_owned(), wait_for_start: true }
     }
 
     fn socket(&self) -> String {
@@ -152,7 +156,20 @@ impl Leases {
             return Ok(false);
         }
         if let Dir::Path(cwd) = dir {
-            spawn_daemon(cwd);
+            if self.wait_for_start {
+                // These hosts have no activity hook to retry after a cold start.
+                // Reuse this native executable and wait for lease support.
+                let Ok(exe) = std::env::current_exe() else { return Ok(false) };
+                spawn_daemon(crate::sys::process::gmax_cli(exe), cwd);
+                let ready = self.send_line(&json!({"cmd":"ping"}), 2500)?;
+                if truthy(ready.as_ref().and_then(|r| r.pointer("/capabilities/watchLeases")))
+                    && !self.autostart_disabled()
+                {
+                    return self.acquire(input, dir, LEASE_REPLY_MS);
+                }
+            } else {
+                spawn_daemon(std::process::Command::new("gmax"), cwd);
+            }
         }
         // A cold daemon takes seconds to answer; later activity takes the lease.
         Ok(false)
@@ -187,6 +204,11 @@ impl Leases {
 
     /// `isAutostartDisabled()`.
     pub fn autostart_disabled(&self) -> bool {
+        if crate::storage::ordinary(&self.gmax).is_err()
+            || std::env::var("GMAX_HOME").is_ok_and(|h| !h.is_empty() && crate::storage::ordinary(h).is_err())
+        {
+            return true;
+        }
         let env_is = |k: &str| std::env::var(k).as_deref() == Ok("1");
         if env_is("GMAX_NO_AUTOSTART") || env_is("GMAX_NO_DAEMON") || env_is("GMAX_GEMMA_PROFILE") {
             return true;
@@ -206,18 +228,23 @@ impl Leases {
     /// containing `dir`, from the raw registry with no realpath.
     pub fn registered_root_for(&self, dir: &Dir) -> Option<String> {
         let Dir::Path(dir) = dir else { return None };
+        crate::storage::ordinary(&self.gmax).ok()?;
         let raw = std::fs::read(node_path::join(&self.gmax, "projects.json")).ok()?;
         let projects: Value = serde_json::from_str(&String::from_utf8_lossy(&raw)).ok()?;
         let cwd = process_cwd();
         let resolved = crate::paths::resolve(&cwd, dir);
-        let mut matches: Vec<&str> = projects
+        if crate::walk::private::blocked(&resolved) {
+            return None;
+        }
+        let mut matches: Vec<_> = projects
             .as_array()?
             .iter()
-            .filter_map(|p| p.get("root").and_then(Value::as_str))
-            .filter(|root| is_within(&crate::paths::resolve(&cwd, root), &resolved))
+            .filter_map(|p| Some((p.get("root")?.as_str()?, p.get("status").and_then(Value::as_str))))
+            .filter(|(root, _)| is_within(&crate::paths::resolve(&cwd, root), &resolved))
             .collect();
-        matches.sort_by_key(|root| std::cmp::Reverse(root.encode_utf16().count()));
-        matches.first().map(|r| r.to_string())
+        matches.sort_by_key(|(root, _)| std::cmp::Reverse(root.encode_utf16().count()));
+        let &(root, status) = matches.first()?;
+        (status != Some("registered") && !crate::walk::private::blocked(root)).then(|| root.to_string())
     }
 
     /// `sendOnce(cmd, timeoutMs)`.
@@ -296,9 +323,21 @@ impl Sent {
     }
 }
 
+// The lease key compares timestamp strings verbatim. For fractional
+// milliseconds the JSON formatter breaks shortest-decimal ties to even
+// like JS, whereas Rust Display can choose the higher last digit.
+fn socket_ctime_ms(sec: i64, nsec: i64) -> String {
+    let ms = time_ms(sec, nsec);
+    if ms.fract() == 0.0 {
+        js_number(ms)
+    } else {
+        Value::from(ms).to_string()
+    }
+}
+
 /// `${stat.dev}:${stat.ino}:${stat.ctimeMs}`.
 fn identity(md: &std::fs::Metadata) -> String {
-    format!("{}:{}:{}", js_number(md.dev() as f64), js_number(md.ino() as f64), js_number(time_ms(md.ctime(), md.ctime_nsec())))
+    format!("{}:{}:{}", js_number(md.dev() as f64), js_number(md.ino() as f64), socket_ctime_ms(md.ctime(), md.ctime_nsec()))
 }
 
 /// The state file's name: sha256 of `JSON.stringify([holder, root])`.
@@ -367,9 +406,8 @@ fn is_within(root: &str, dir: &str) -> bool {
 /// `spawn("gmax", ["watch", "--daemon", "-b"], { detached, stdio: "ignore",
 /// cwd })` with `GMAX_DAEMON_START_ONLY=1`, not waited on. A failure to
 /// start is ignored, as the JS catches it.
-fn spawn_daemon(cwd: &str) {
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new("gmax");
+fn spawn_daemon(mut cmd: std::process::Command, cwd: &str) {
+    use std::process::Stdio;
     cmd.args(["watch", "--daemon", "-b"])
         .current_dir(cwd)
         .env("GMAX_DAEMON_START_ONLY", "1")
@@ -393,8 +431,10 @@ mod tests {
 
     #[test]
     fn times_fold_as_node_does() {
-        assert_eq!(js_number(time_ms(1765400000, 123456789)), "1765400000123.4568");
-        assert_eq!(js_number(time_ms(1765400000, 0)), "1765400000000");
+        assert_eq!(socket_ctime_ms(1765400000, 123456789), "1765400000123.4568");
+        assert_eq!(socket_ctime_ms(1765400000, 0), "1765400000000");
+        assert_eq!(socket_ctime_ms(1797400284, 125_781_250), "1797400284125.7812");
+        assert_eq!(socket_ctime_ms(1797400326, 434_906_250), "1797400326434.9062");
     }
 
     #[test]

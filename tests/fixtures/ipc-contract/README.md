@@ -7,20 +7,25 @@ daemon can be checked against the same answers.
 
 ## The rule
 
-A change to an IPC command (`src/lib/daemon/ipc-handler.ts`), a read verb
-(`src/lib/daemon/read-verbs.ts` and the `*-handler.ts` files it registers) or
-the store schema updates its fixture in the same commit. Rerun the recorder,
-read the diff, and commit the changed fixtures with the code:
+The checked-in JSON is the historical contract. Record deliberate native
+protocol or store changes separately and document which expectation changed.
+For a separately authorized legacy capture, set `GMAX_TS_REFERENCE` to the
+[clean, prebuilt pin](../../../crates/gmaxd/check/cli/README.md) and use an empty
+directory outside the committed fixtures. Compare the output before adopting
+any changes. The default output is `ipc-capture` in the working directory.
 
 ```bash
-node --import tsx scripts/record-ipc-fixtures.ts
+node --import tsx scripts/record-ipc-fixtures.ts --out "$NEW_DIR"
 ```
 
-The check is opt-in, because it starts a real daemon with worker processes and
-the small ONNX embedding models:
+The opt-in check uses the same clean, prebuilt `GMAX_TS_REFERENCE` and
+starts a daemon with workers and the small ONNX embedding models.
+For offline cleanup, set `GMAX_IPC_CLEANUP_ENV` to a prepared Python
+environment matching the reference's maintenance lock. The recorder copies
+it into the temporary home and the daemon checks it with `uv`.
 
 ```bash
-GMAX_TEST_IPC_FIXTURES=1 pnpm vitest run tests/ipc-contract-fixtures.test.ts
+GMAX_TEST_IPC_FIXTURES=1 pnpm test tests/ipc-contract-fixtures.test.ts
 ```
 
 ## What is here
@@ -39,7 +44,7 @@ GMAX_TEST_IPC_FIXTURES=1 pnpm vitest run tests/ipc-contract-fixtures.test.ts
 
 `scripts/record-ipc-fixtures.ts` writes 2 small projects (TypeScript, Python,
 Swift and Markdown files whose symbols call each other) under the fixed path
-`/tmp/gmax-ipc-contract`, starts `src/bin.ts watch --daemon` with `HOME` and
+`/tmp/gmax-ipc-contract`, starts the pinned `dist/bin.js watch --daemon` with `HOME` and
 `GMAX_HOME` inside that directory, and copies the ONNX models and grammars
 there from `~/.gmax`. It embeds on CPU with 1 worker. It never touches the live
 `~/.gmax` home, its socket or its store. The LLM is off, and its model, binary

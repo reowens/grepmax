@@ -30,7 +30,7 @@ fn head16(s: &str, n: usize) -> String {
 
 /// `fs.readFileSync(p, "utf-8")`.
 fn read_utf8(p: &str) -> std::io::Result<String> {
-    std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned())
+    crate::walk::private::read_source(p).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 /// `p.startsWith(root) ? p.slice(root.length + 1) : p`.
@@ -203,6 +203,9 @@ pub fn code_skeleton(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -> 
         let opts = crate::paths::ContainOptions { verify_existing_target: true, ..Default::default() };
         let abs = crate::paths::resolve_contained_path(&root, &target, opts).map_err(|e| Failure::Error(e.to_string()))?;
         if std::fs::metadata(&abs).is_ok_and(|m| m.is_dir()) {
+            if crate::walk::private::blocked(&abs) {
+                return Err(Failure::Error(crate::walk::private::READ_REFUSAL.into()));
+            }
             let mut entries: Vec<(String, bool)> = std::fs::read_dir(&abs)
                 .map_err(|e| Failure::Error(fs_error(&e, "scandir", &abs)))?
                 .filter_map(|e| e.ok())

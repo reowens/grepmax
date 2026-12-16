@@ -29,7 +29,7 @@ use super::control::{AbortReason, BatchControl, Clock};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 pub const DEBOUNCE_MS: u64 = 2000;
 pub const MAX_RETRIES: u32 = 5;
@@ -41,6 +41,11 @@ pub const SAVE_QUIET_MS: u64 = 2000;
 pub const SAVE_MAX_WAIT_MS: u64 = 10_000;
 const RECENT_BATCH_WINDOW: usize = 5;
 const FILES_PER_BATCH_SLOT: usize = 4;
+
+pub(crate) fn bench_timing() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("GMAX_BENCH_TIMING").is_some_and(|v| v == "1"));
+    *ON
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FileEvent {
@@ -157,8 +162,8 @@ pub enum WriteError {
 /// thread.
 pub type Then<P> = Box<dyn FnOnce(&mut P, &BatchControl) -> FileOutcome<<P as FileProcessor>::Meta> + Send>;
 
-/// A file's worker step, run on a thread of its own.
-pub type Work<P> = Box<dyn FnOnce(&BatchControl) -> Then<P> + Send>;
+/// A file's worker step and the number of live files waiting for dispatch.
+pub type Work<P> = Box<dyn FnOnce(&BatchControl, usize) -> Then<P> + Send>;
 
 /// [`FileProcessor::begin`]: the file's outcome, or its worker step.
 pub enum Begun<P: FileProcessor> {
@@ -167,8 +172,8 @@ pub enum Begun<P: FileProcessor> {
 }
 
 /// The worker step under `catch_unwind`: a panic fails the file.
-fn run_work<P: FileProcessor>(work: Work<P>, control: &BatchControl) -> Then<P> {
-    catch_unwind(AssertUnwindSafe(|| work(control))).unwrap_or_else(|panic| {
+fn run_work<P: FileProcessor>(work: Work<P>, control: &BatchControl, live_backlog: usize) -> Then<P> {
+    catch_unwind(AssertUnwindSafe(|| work(control, live_backlog))).unwrap_or_else(|panic| {
         let message = panic_message(panic.as_ref());
         Box::new(move |_: &mut P, _: &BatchControl| FileOutcome::Failed(message))
     })
@@ -733,15 +738,23 @@ impl Queue {
         let files: Vec<(String, FileEvent)> = batch.iter().map(|(p, e)| (p.clone(), *e)).collect();
         let names: Vec<&str> = batch.keys().map(|p| basename(p)).collect();
         self.log(format!("Processing {} changed files: {}", batch.len(), names.join(", ")));
-        // The line prints before the processor's own lines for the batch.
-        drain(self, proc);
         let concurrency = if kind == WorkKind::Live { self.concurrency } else { self.concurrency.min(self.background_allowance) }
             .min(batch.len().div_ceil(FILES_PER_BATCH_SLOT).max(1));
+        if bench_timing() {
+            let queued_at = batch_work.values().map(|work| work.queued_at).min().unwrap_or(now);
+            self.log(format!(
+                "bench dispatch kind={} files={} concurrency={concurrency} oldest_queued_ms={}",
+                kind.name(), batch.len(), now.saturating_sub(queued_at)
+            ));
+        }
+        // The lines print before the processor's own lines for the batch.
+        drain(self, proc);
 
         let start = self.now();
         let mut st = BatchRun::<P::Meta>::new(start);
         let result =
             self.run_files(proc, drain, &mut batch, &batch_work, &batch_force, kind, fair_background, disk_critical, concurrency, &mut st);
+        let completed_live_batch = kind == WorkKind::Live && result.is_ok() && st.requeued == 0;
         self.control.end_batch();
         let mut backoff_override: u64 = 0;
         match result {
@@ -787,7 +800,13 @@ impl Queue {
             if backoff_override > 0 {
                 self.batch_not_before = self.batch_not_before.max(self.now() + backoff_override);
             }
-            self.schedule_pending_batch(if backoff_override > 0 { 0 } else { DEBOUNCE_MS });
+            // Edits that already passed the per-path save window can use the
+            // next batch immediately. Paths with newer saves remain ineligible.
+            let now = self.now();
+            let ready_save = completed_live_batch && self.pending_work.iter().any(|(path, work)| {
+                work.kind == WorkKind::Live && work.save.is_some() && self.eligible_at(path) <= now
+            });
+            self.schedule_pending_batch(if backoff_override > 0 || ready_save { 0 } else { DEBOUNCE_MS });
         }
         if !self.is_closed() {
             self.notices.push(Notice::BatchSettled);
@@ -850,14 +869,15 @@ impl Queue {
                     match self.begin(proc, &abs_path, event, force, disk_critical) {
                         Begun::Done(outcome) => break 'next (abs_path, outcome),
                         Begun::Work(work) if concurrency == 1 => {
-                            let then = run_work(work, &control);
+                            let then = run_work(work, &control, 0);
                             let outcome = self.finish(proc, then);
                             break 'next (abs_path, outcome);
                         }
                         Begun::Work(work) => {
+                            let live_backlog = if kind == WorkKind::Live { queued.len() } else { 0 };
                             let (tx, control) = (back_tx.clone(), control.clone());
                             std::thread::spawn(move || {
-                                let then = run_work(work, &control);
+                                let then = run_work(work, &control, live_backlog);
                                 let _ = tx.send((abs_path, then));
                             });
                             in_flight += 1;
@@ -1313,6 +1333,31 @@ mod tests {
     }
 
     #[test]
+    fn ready_live_edits_continue_without_resetting_quiet_for_new_saves() {
+        let (clock, mut q, mut stub) = setup();
+        let root = q.policy.project_root.clone();
+        for i in 0..=MAX_BATCH_SIZE {
+            q.handle_file_event(FileEvent::Change, &format!("{root}/f{i}.ts"), EventOptions::default(), &|_| false);
+        }
+        let due = q.due().unwrap();
+        clock.set(due);
+        let newest = format!("{root}/new.ts");
+        let mut delivered = false;
+        let first = q.fire(&mut stub, &mut |q, _| {
+            if !delivered {
+                q.handle_file_event(FileEvent::Change, &newest, EventOptions::default(), &|_| false);
+                delivered = true;
+            }
+        }).unwrap();
+        assert_eq!(first.settled, MAX_BATCH_SIZE);
+        assert_eq!(q.due(), Some(due));
+
+        let second = q.fire(&mut stub, &mut |_, _| {}).unwrap();
+        assert_eq!(second.files, [(format!("{root}/f{MAX_BATCH_SIZE}.ts"), FileEvent::Change)]);
+        assert_eq!(q.due(), Some(due + SAVE_QUIET_MS));
+    }
+
+    #[test]
     fn the_processing_line_is_drained_before_the_first_file() {
         let (clock, mut q, mut stub) = setup();
         let file = format!("{}/a.ts", q.policy.project_root);
@@ -1580,7 +1625,7 @@ mod tests {
         fn begin(&mut self, path: &str, _: FileEvent, _: bool, _: bool, _: &BatchControl) -> Begun<Self> {
             use std::sync::atomic::Ordering::SeqCst;
             let (running, peak, panics) = (self.running.clone(), self.peak.clone(), self.panic_on == Some(basename(path)));
-            Begun::Work(Box::new(move |_: &BatchControl| {
+            Begun::Work(Box::new(move |_: &BatchControl, _| {
                 let now = running.fetch_add(1, SeqCst) + 1;
                 peak.fetch_max(now, SeqCst);
                 std::thread::sleep(std::time::Duration::from_millis(40));

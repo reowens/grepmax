@@ -110,7 +110,7 @@ fn try_install() -> Result<(), JsError> {
         let differs = !stdio || {
             let t = transport.unwrap();
             let command = t.get("command").map(js_string).unwrap_or_else(|| "undefined".into());
-            super::basename(&command) != "gmax" || t.get("args") != Some(&json!(["mcp"]))
+            !crate::sys::process::named_gmax(&command) || t.get("args") != Some(&json!(["mcp"]))
         };
         if differs {
             return Err(JsError::error("Existing gmax MCP launch differs; review it before replacing"));

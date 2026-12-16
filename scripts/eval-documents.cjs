@@ -511,21 +511,6 @@ function summarize(samples) {
   };
 }
 
-/** Whether `file` starts with `#!`, as the launcher does and the native binary does not. */
-function isScript(file) {
-  try {
-    const fd = fs.openSync(file, "r");
-    try {
-      const head = Buffer.alloc(2);
-      return fs.readSync(fd, head, 0, 2, 0) === 2 && head.toString("latin1") === "#!";
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return true;
-  }
-}
-
 class StdioClient {
   constructor(entry, root) {
     this.pending = new Map();
@@ -533,17 +518,13 @@ class StdioClient {
     this.buffer = Buffer.alloc(0);
     this.stderrBytes = 0;
     this.failed = false;
-    // The installed `dist/launcher.js` is a Node script, or the native
-    // binary itself once postinstall linked it in, which runs as `gmax`.
     const options = {
       cwd: root,
       env: { ...process.env, GMAX_SECONDARY_STORE: "0" },
       stdio: ["pipe", "pipe", "pipe"],
     };
     const args = ["mcp", "--existing-index-only"];
-    this.child = isScript(entry)
-      ? spawn(process.execPath, [entry, ...args], options)
-      : spawn(entry, args, { ...options, argv0: "gmax" });
+    this.child = spawn(entry, args, { ...options, argv0: "gmax" });
     this.child.stderr.on("data", (b) => {
       this.stderrBytes += b.length;
     });
@@ -677,7 +658,7 @@ async function main() {
   });
   if (values.help) {
     console.log(
-      "node scripts/eval-documents.cjs --fixture <frozen-json> --sha256 <digest> --root <existing-project> --entry <installed/dist/launcher.js> --output <new-json> [--repeats 1-3]",
+      "node scripts/eval-documents.cjs --fixture <frozen-json> --sha256 <digest> --root <existing-project> --entry <installed/dist/gmax> --output <new-json> [--repeats 1-3]",
     );
     return;
   }

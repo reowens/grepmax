@@ -414,10 +414,8 @@ async function checkNpm(root, { fetchJson, now }) {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const workspace = readWorkspace(fs.readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8"));
   const lock = readPnpmLock(fs.readFileSync(path.join(root, "pnpm-lock.yaml"), "utf8"));
-  // This package's own native platform packages ship at its version and are not in the lockfile.
   const names = ["dependencies", "devDependencies", "optionalDependencies"]
-    .flatMap(section => Object.keys(manifest[section] ?? {}))
-    .filter(name => !name.startsWith(`${manifest.name}-`));
+    .flatMap(section => Object.keys(manifest[section] ?? {}));
   const lines = [];
   const missing = names.filter(name => !lock.get(name)?.version);
   for (const name of missing) lines.push(`npm ${name} is in package.json but has no version in pnpm-lock.yaml`);

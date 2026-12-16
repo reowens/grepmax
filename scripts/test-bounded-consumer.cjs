@@ -1,12 +1,12 @@
-// Run from audit-consumer's isolated installed project. Real packaged binaries,
-// pinned Python and Node readers; every mutable store belongs to this fixture.
+// The pinned readers supply historical fixtures. The installed package supplies native executables.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const referenceRoot = require("./reference.cjs").reference().root;
 const packageRoot = path.dirname(require.resolve("grepmax/package.json", { paths: [process.cwd()] }));
 assert(packageRoot.startsWith(path.join(process.cwd(), "node_modules") + path.sep));
-const load = file => require(path.join(packageRoot, "dist/lib/store", file));
-const { prepareBoundedMaintenanceRuntime } = load("bounded-runtime.js");
+const load = file => require(path.join(referenceRoot, "dist/lib/store", file));
+const { verifyBoundedRuntimeAt } = load("bounded-runtime.js");
 const { runBoundedMaintenance } = load("bounded-maintenance.js");
 const { prepareCleanupRuntime, runCleanupProcess } = load("lance-cleanup.js");
 const { StoreLease } = load("store-lease.js");
@@ -37,7 +37,7 @@ print(json.dumps({'version': ds.version, 'rows': len(rows), 'deletedRows': sum(f
 `;
 
 (async () => {
-  const native = await prepareBoundedMaintenanceRuntime();
+  const native = await verifyBoundedRuntimeAt(path.join(packageRoot, "native/dist/vendor/maintenance"), process.platform + "-" + process.arch);
   assert(native, "Accepted bundled native maintenance artifact is required; this is not a skip qualification");
   const python = await prepareCleanupRuntime();
   const evidence = [];
@@ -48,7 +48,7 @@ print(json.dumps({'version': ds.version, 'rows': len(rows), 'deletedRows': sum(f
     const store = fs.mkdtempSync(path.join(process.cwd(), "bounded-consumer-"));
     stores.push(store);
     const table = path.join(store, "chunks.lance");
-    const prepared = await prepareNodeBoundedFixture(lance, store, packageRoot);
+    const prepared = await prepareNodeBoundedFixture(lance, store, referenceRoot);
     const pythonBaseline = JSON.parse(await runCleanupProcess(python.python, ["-I", "-c", baseline, table]));
     assert.equal(pythonBaseline.version, prepared.version);
     assert.equal(pythonBaseline.rows, prepared.rows);

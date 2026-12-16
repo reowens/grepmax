@@ -4,6 +4,7 @@
 // and releases it at SessionEnd. Other MCP clients own separate leases. A hook
 // cannot import from dist, so this speaks the one-line Unix socket protocol.
 const { spawn } = require("node:child_process");
+const { ordinaryStore } = require("./store-policy");
 const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
@@ -117,6 +118,7 @@ function markerPresentOrUnknown(file) {
 }
 
 function isAutostartDisabled() {
+  if (!ordinaryStore(GMAX_DIR) || (process.env.GMAX_HOME && !ordinaryStore(process.env.GMAX_HOME))) return true;
   // GMAX_NO_DAEMON=1 also keeps hooks from starting a daemon (daemonBypassNotice).
   if (
     process.env.GMAX_NO_AUTOSTART === "1" ||
@@ -178,6 +180,7 @@ function isWithin(root, dir) {
 
 /** The most specific registered project containing `dir`, or null. */
 function registeredRootFor(dir) {
+  if (!ordinaryStore(GMAX_DIR)) return null;
   try {
     const projects = JSON.parse(
       fs.readFileSync(path.join(GMAX_DIR, "projects.json"), "utf-8"),
@@ -187,7 +190,7 @@ function registeredRootFor(dir) {
       .filter((p) => p && typeof p.root === "string")
       .filter((p) => isWithin(path.resolve(p.root), resolved))
       .sort((a, b) => b.root.length - a.root.length);
-    return matches.length > 0 ? matches[0].root : null;
+    return matches.length > 0 && matches[0].status !== "registered" ? matches[0].root : null;
   } catch {
     return null;
   }

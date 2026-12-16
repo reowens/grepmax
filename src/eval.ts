@@ -587,7 +587,7 @@ export function evaluateCase(
 }
 
 async function run() {
-  const root = process.cwd();
+  const root: string = require("../scripts/reference.cjs").corpus();
   const searchRoot = root;
   const projectRoot = findProjectRoot(searchRoot) ?? searchRoot;
   const paths = ensureProjectPaths(projectRoot);

@@ -10,7 +10,7 @@
  "allowUnknownOption": false,
  "allowExcessArguments": false,
  "defaultCommand": "search",
- "version": "0.26.127",
+ "version": null,
  "arguments": [],
  "options": [
   {

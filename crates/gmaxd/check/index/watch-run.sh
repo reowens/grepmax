@@ -15,11 +15,11 @@
 set -u
 RUN=$1; E=$2
 G=$(cd "$(dirname "$0")/../../../.." && pwd)
+. "$G/crates/gmaxd/check/reference-inputs.sh" || exit 2
 C=$G/crates/gmaxd/check
 CAP="systemd-run --user --scope --quiet -p CPUQuota=400% -p MemoryMax=8G nice -n 10"
 ENVS="GMAX_NO_DAEMON=1 GMAX_SECONDARY_STORE=1 GMAX_WORKER_THREADS=1"
 D=$SCRATCH/watch; rm -rf "$D" "$E"; mkdir -p "$D" "$E" "$SCRATCH/tmp"
-ORT=$G/node_modules/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1
 # A socket path must fit in 108 bytes.
 SOCK=/run/user/$(id -u)/gmaxd-r62e-$$.sock
 

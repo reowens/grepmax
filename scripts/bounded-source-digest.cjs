@@ -30,11 +30,11 @@ function nativeSourceDigest(root) {
 
 // The gmaxd binary also embeds files beside its Rust source: the command
 // table and MCP catalog, the vendored lmdb-js and grammar crates, its link
-// flags, and from the repo root the package version, the gemma2 contract
-// and the Swift grammar. Names are framed relative to the repo root.
+// flags, the gemma2 contract and the Swift grammar. Cargo.toml supplies
+// the native version. Names are framed relative to the repo root.
 const GMAXD = "crates/gmaxd";
 const GMAXD_FILES = [`${GMAXD}/Cargo.toml`, `${GMAXD}/Cargo.lock`, `${GMAXD}/.cargo/config.toml`,
-  "package.json", "mlx-embed-server/gemma-contract.json", "grammars/tree-sitter-swift.wasm"];
+  "mlx-embed-server/gemma-contract.json", "grammars/tree-sitter-swift.wasm"];
 function gmaxdSourceDigest(repo) {
   const files = [...GMAXD_FILES];
   walk(repo, `${GMAXD}/src`, name => name.endsWith(".rs") || name.endsWith(".json") || name.endsWith(".txt"), files);

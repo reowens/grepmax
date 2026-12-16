@@ -205,7 +205,25 @@ pub struct WriteTable {
 }
 
 impl WriteTable {
+    /// Only the isolated storage worker can construct this permit. Bootstrap
+    /// without a seed row so cancellation can never leave a searchable seed.
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn connect_encrypted(permit: &crate::storage::DatabasePermit<'_>) -> Result<Self> {
+        let dir = permit.lance()?;
+        let db = lancedb::connect(&dir).execute().await?;
+        let writer = Self { db, vector_dim: VECTOR_DIM as i32, dir };
+        permit.check()?;
+        if writer.open_existing().await?.is_none() {
+            permit.before_create()?;
+            let schema = Arc::new(build_schema(writer.vector_dim));
+            writer.db.create_empty_table(TABLE_NAME, schema).execute().await?;
+        }
+        permit.check()?;
+        Ok(writer)
+    }
+
     pub async fn connect(dir: &str) -> Result<Self> {
+        crate::storage::lance(dir)?;
         let db = lancedb::connect(dir).execute().await.context("connect")?;
         Ok(Self { db, vector_dim: VECTOR_DIM as i32, dir: dir.to_string() })
     }
@@ -326,6 +344,7 @@ impl WriteTable {
         let table = self.ensure_table().await?;
         let schema = table.schema().await?;
         let batch = records_batch(&schema, records)?;
+        crate::walk::private::check_sources(records.iter().map(|r| r.path.as_str()))?;
         table.add(batch).execute().await.map_err(|e| {
             let msg = e.to_string();
             if msg.to_lowercase().contains("found field not in schema") {
@@ -415,7 +434,8 @@ impl WriteTable {
     /// `id` that updates `start_line`, `end_line` and `chunk_index`. Only
     /// while a single-column index on `id` is listed (without one Lance's
     /// merge rewrites whole rows); otherwise writes nothing and answers false.
-    pub async fn patch_row_positions(&self, patches: &[(String, RowPosition)]) -> Result<bool> {
+    pub async fn patch_row_positions(&self, patches: &[(String, RowPosition)], paths: &[&str]) -> Result<bool> {
+        anyhow::ensure!(patches.len() == paths.len(), "Missing patch source path");
         if patches.is_empty() {
             return Ok(true);
         }
@@ -439,6 +459,7 @@ impl WriteTable {
         let batch = RecordBatch::try_new(source.clone(), arrays)?;
         let mut merge = table.merge_insert(&["id"]);
         merge.when_matched_update_all(None);
+        crate::walk::private::check_sources(paths.iter().copied())?;
         merge.execute(Box::new(RecordBatchIterator::new(vec![Ok(batch)], source))).await?;
         Ok(true)
     }
@@ -565,7 +586,7 @@ fn is_query_timeout(msg: &str) -> bool {
 }
 
 /// The records as one batch in the table's own column order and types.
-fn records_batch(schema: &SchemaRef, records: &[Record]) -> Result<RecordBatch> {
+pub(crate) fn records_batch(schema: &SchemaRef, records: &[Record]) -> Result<RecordBatch> {
     let mut arrays = Vec::with_capacity(schema.fields().len());
     for field in schema.fields() {
         let r = records;
@@ -779,11 +800,11 @@ mod tests {
 
         let moved = vec![(a[1].id.clone(), RowPosition { start_line: 40, end_line: 42, chunk_index: Some(5) })];
         let v = version(&db).await;
-        assert!(!db.patch_row_positions(&moved).await.unwrap(), "no id index: no patch");
+        assert!(!db.patch_row_positions(&moved, &["/r/a.ts"]).await.unwrap(), "no id index: no patch");
         assert_eq!(version(&db).await, v);
         assert_eq!(db.ensure_scalar_index("id", "id_idx").await.unwrap(), "built");
         assert_eq!(db.ensure_scalar_index("id", "id_idx").await.unwrap(), "current");
-        assert!(db.patch_row_positions(&moved).await.unwrap());
+        assert!(db.patch_row_positions(&moved, &["/r/a.ts"]).await.unwrap());
         let stored = db.get_stored_rows("/r/a.ts").await.unwrap();
         let s = stored.rows.iter().find(|s| s.id == a[1].id).unwrap();
         assert_eq!(s.position, moved[0].1);

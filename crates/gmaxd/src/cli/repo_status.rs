@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 
+fn metadata_failure(error: &str) -> Value {
+    if error == crate::storage::REFUSAL { json!("store_unavailable") } else { json!("metadata_unavailable") }
+}
+
 fn primary_home() -> String {
     node_path::join(&crate::sys::host::home_dir(), ".gmax")
 }
@@ -23,6 +27,7 @@ fn env_set(name: &str) -> Option<String> {
 /// `readJson(file)`: `Err((true, _))` for ENOENT, else `Err((false, message))`
 /// with the message Node's throw carries.
 fn read_json(file: &str) -> Result<Value, (bool, String)> {
+    crate::storage::ordinary(file).map_err(|e| (false, e.to_string()))?;
     let mut f = std::fs::File::open(file).map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, super::out::node_fs_error(&e, "open", file, None)))?;
     let md = f.metadata().map_err(|e| (false, super::out::node_fs_error(&e, "fstat", file, None)))?;
     if !md.is_file() || md.len() > MAX_METADATA_BYTES {
@@ -67,26 +72,13 @@ pub fn repo_root_for(dir: &str) -> String {
 /// `selectedHome(cwd)`, with its throw's message.
 pub fn selected_home(dir: &str) -> Result<String, String> {
     if let Some(h) = std::env::var("GMAX_HOME").ok().filter(|v| !v.is_empty()) {
-        return Ok(node_path::resolve(&h));
+        return Ok(crate::paths::resolve(&cwd(), &h));
     }
     let primary = primary_home();
-    let routes = match read_json(&node_path::join(&primary, "stores.json")) {
-        Ok(v) => v,
-        Err((true, _)) => return Ok(primary),
-        Err((false, m)) => return Err(m),
-    };
-    let invalid = || "invalid store routes".to_string();
-    let stores = routes.get("stores").and_then(Value::as_array).ok_or_else(invalid)?;
-    let mut entries: Vec<(&str, &str)> = vec![];
-    for s in stores {
-        let prefix = s.get("prefix").and_then(Value::as_str).filter(|p| node_path::is_absolute(p));
-        let home = s.get("home").and_then(Value::as_str).filter(|p| node_path::is_absolute(p));
-        match (prefix, home) {
-            (Some(p), Some(h)) => entries.push((p, h)),
-            _ => return Err(invalid()),
-        }
-    }
-    let mut matches: Vec<(&str, &str)> = entries.into_iter().filter(|(p, _)| within(&canonical(p), dir)).collect();
+    let routes = crate::storage::routes(&Path::new(&primary).join("stores.json")).map_err(|e| e.to_string())?;
+    let mut matches: Vec<_> = routes.iter()
+        .filter(|s| within(&canonical(&s.prefix), dir))
+        .map(|s| (s.prefix.as_str(), s.home.as_str())).collect();
     matches.sort_by_key(|(p, _)| std::cmp::Reverse(canonical(p).encode_utf16().count()));
     Ok(matches.first().map(|(_, h)| h.to_string()).unwrap_or(primary))
 }
@@ -96,6 +88,7 @@ fn settings_home() -> String {
 }
 
 fn read_house_rules() -> bool {
+    if crate::storage::ordinary(settings_home()).is_err() { return false; }
     read_json(&node_path::join(&settings_home(), "config.json")).is_ok_and(|c| c.get("houseRules") == Some(&Value::Bool(true)))
 }
 
@@ -127,7 +120,7 @@ fn valid_project(entry: &Value) -> bool {
     let root_ok = o.get("root").and_then(Value::as_str).is_some_and(node_path::is_absolute);
     let status_ok = match o.get("status") {
         None => true,
-        Some(Value::String(s)) => matches!(s.as_str(), "indexed" | "pending" | "error"),
+        Some(Value::String(s)) => matches!(s.as_str(), "indexed" | "registered" | "pending" | "error"),
         Some(_) => false,
     };
     let chunks_ok = match o.get("chunkCount") {
@@ -162,10 +155,17 @@ pub fn read_repo_status(dir: Option<&str>) -> Map<String, Value> {
             return r;
         }
     }
-    let Ok(home) = selected_home(&cwd) else {
-        r.insert("indexState".into(), json!("metadata_unavailable"));
-        return r;
+    let home = match selected_home(&cwd) {
+        Ok(home) => home,
+        Err(error) => {
+            r.insert("indexState".into(), metadata_failure(&error));
+            return r;
+        }
     };
+    if crate::storage::ordinary(&home).is_err() {
+        r.insert("indexState".into(), json!("store_unavailable"));
+        return r;
+    }
     r.insert("storeHome".into(), json!(home));
     if home != primary_home() && !Path::new(&home).exists() {
         r.insert("indexState".into(), json!("store_unavailable"));
@@ -178,8 +178,8 @@ pub fn read_repo_status(dir: Option<&str>) -> Map<String, Value> {
             r.insert("declined".into(), json!(is_declined(&home, &cwd)));
             return r;
         }
-        Err((false, _)) => {
-            r.insert("indexState".into(), json!("metadata_unavailable"));
+        Err((false, error)) => {
+            r.insert("indexState".into(), metadata_failure(&error));
             return r;
         }
     };
@@ -368,6 +368,7 @@ fn format_house_context(st: &Map<String, Value>, audience: Audience) -> String {
     let mut lines = vec![header(st)];
     match s(st, "indexState") {
         "not_registered" => lines.push("Gmax is not set up for this repo. Other registered projects do not cover it; do not silently search another project. Adding/indexing requires separate authorization.".into()),
+        "registered" => lines.push("Registered without indexing. Do not run gmax index without explicit permission.".into()),
         "indexed" => lines.push(format!("Registry reports indexed{}.", cached(st))),
         _ => lines.push("Current-repo search readiness is unverified. Pending, error, offline and legacy/unknown metadata do not mean the repo is not set up.".into()),
     }
@@ -407,9 +408,12 @@ pub fn format_repo_context(st: &Map<String, Value>, audience: Audience) -> Strin
             } else if audience == Audience::NoPersonSession {
                 lines.push("gmax (search code by meaning) has not indexed this repo. Use Grep and rg here. Do not run gmax add: whether to index is the person's choice, and no person is at this session to ask.".into());
             } else {
-                lines.push(format!("gmax has not indexed this repo. gmax searches code by meaning, which answers \"where is X\" or \"how does Y happen\" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add {root} (if the gmax command is missing, install it first with npm install -g grepmax). If they say no, run gmax decline {root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg."));
+                let hint = crate::assets::current().map(|p| p.installation().path_hint())
+                    .unwrap_or("restore the gmax command to PATH");
+                lines.push(format!("gmax has not indexed this repo. gmax searches code by meaning, which answers \"where is X\" or \"how does Y happen\" questions when you do not know the names to grep for. Ask the person once whether to index this repo with gmax (it runs locally; the first index of a large repo can take a while). If they say yes, run gmax add {root} (if the gmax command is missing, {hint}). If they say no, run gmax decline {root} so later sessions do not ask again. Do not index without a yes; until then use Grep and rg."));
             }
         }
+        "registered" => lines.push("Registered without indexing. Do not run gmax index without explicit permission.".into()),
         "indexed" => lines.push(format!("Registry reports indexed{}. Counts are cached and do not prove the index is current.", cached(st))),
         _ => lines.push("Current-repo search readiness is unverified. Pending, error, offline and legacy/unknown metadata do not mean the repo is not set up; if a search fails, use Grep.".into()),
     }

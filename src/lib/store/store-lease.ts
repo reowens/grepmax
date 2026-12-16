@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "../utils/store-policy";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -571,6 +572,8 @@ export class StoreLease {
   }
 
   private static context(options: StoreLeaseOptions) {
+    assertOrdinaryStore(path.join(options.storeDir, "chunks.lance"));
+    assertOrdinaryStore(storeLeasePaths(options.storeDir).root);
     const pid = options.pid ?? process.pid;
     const nonce = options.nonce ?? randomUUID();
     if (!/^[A-Za-z0-9._-]+$/.test(nonce)) {

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { assertOrdinaryStore, ordinaryStore } from "./store-policy";
 import { PATHS } from "../../config";
 import { type GlobalConfig, readGlobalConfig } from "../index/index-config";
 import { listProjects, type ProjectEntry } from "./project-registry";
@@ -22,6 +23,7 @@ export function storeInventory(
   const homes = new Map<string, StoreInventory>();
   for (const store of stores) {
     const home = path.resolve(store.home);
+    if (!ordinaryStore(home)) continue;
     const prior = homes.get(home);
     if (prior) {
       prior.prefixes.push(store.prefix);
@@ -77,6 +79,7 @@ export function withStoreContext<T>(
   }
   const home =
     match.kind === "store" ? path.resolve(match.store.home) : PATHS.globalRoot;
+  assertOrdinaryStore(home);
   const context: StoreContext = {
     home,
     root,

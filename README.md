@@ -19,15 +19,13 @@
   </a>
 </div>
 
-Natural-language code search that works like `grep`, built for coding agents. It runs on your machine, as 1 native binary.
+Search code by meaning, trace callers and find related tests from your terminal or coding agent. Gmax indexes your projects locally. The CLI, daemon, MCP server and hooks share one Rust binary.
 
-- **Semantic:** finds concepts ("where do transactions get created?"), not only strings.
-- **Call graph:** `trace` maps callers and callees, `test` finds tests, `impact` measures the blast radius of a change.
-- **Roles:** tells `ORCHESTRATION` (high-level logic) from `DEFINITION` (types and classes) and `IMPLEMENTATION`.
-- **Local and private:** embeddings run locally through ONNX on the CPU, or MLX on an Apple silicon GPU.
-- **1 index:** everything lives in `~/.gmax/`; index once and search from anywhere.
-- **Agent output:** `--agent` prints 1 line per hit (path:line, score, symbol) instead of code.
-- **Native:** the CLI, the daemon, the MCP server and the agent hooks are 1 Rust binary.
+[Install](#install) · [Upgrade from Node](#migrating-existing-services-and-agent-paths) · [CLI examples](#for-coding-agents) · [Performance](#node-against-rust)
+
+- Ask “where do transactions get created?” to find relevant code even when the names differ.
+- Follow a change with `trace`, `test` and `impact`. Use `--role` to narrow a search to orchestration, definitions or implementations.
+- Use `--agent` for compact results with paths, line numbers and symbol hints. Use `extract` to read the full implementation.
 
 ## For coding agents
 
@@ -51,36 +49,56 @@ gmax status --current --json              # is this repo indexed? (opens no inde
 
 ## Install
 
-```bash
-npm install -g grepmax                      # 1. install
-cd my-repo && gmax add                      # 2. add and index this repo
-gmax "where do we handle auth?" --agent     # 3. search
-gmax plugin add                             # 4. optional: wire up the agents found on this machine
+These instructions cover the native release. The GitHub command requires the installer on `main` and a [published release](https://github.com/reowens/grepmax/releases/latest) with `release-SOURCE-ARTIFACT.json`. Earlier releases use a different layout.
+
+**Upgrading an existing service or agent?** [Preview the migration](#migrating-existing-services-and-agent-paths) before replacing the old package. Otherwise choose one installation method.
+
+### From GitHub without Node
+
+Use a POSIX shell, `curl` and Python 3.9+ for setup. The installer selects the archive for this machine and installs both commands under `~/.local/bin`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/reowens/grepmax/main/scripts/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Requires **Node.js 22.12.0 or newer**, for npm and the small launcher behind `gmax`; the work itself runs in the native binary. gmax picks the GPU on Apple silicon and the CPU elsewhere. Models download the first time indexing or search needs them; `gmax status --current` never downloads anything.
+### From npm
 
-### The platform packages
+Install one package with Node.js 22.12.0 or newer and `tar`. If install scripts are disabled, the first invocation completes setup. Keep Node available until then.
 
-`grepmax` lists 1 package per platform in `optionalDependencies`, the way LanceDB ships its native module. Each declares its `os`, `cpu` and, on Linux, `libc`, so npm installs only the one that matches the host. All 7 carry the same version as `grepmax`.
-
-| Package                    | Platform                         | Binary      |
-| -------------------------- | -------------------------------- | ----------- |
-| `grepmax-darwin-arm64`     | macOS, Apple silicon             | `gmaxd`     |
-| `grepmax-linux-x64-gnu`    | Linux x64, glibc 2.28 or newer   | `gmaxd`     |
-| `grepmax-linux-arm64-gnu`  | Linux arm64, glibc 2.28 or newer | `gmaxd`     |
-| `grepmax-linux-x64-musl`   | Linux x64, musl (Alpine)         | `gmaxd`     |
-| `grepmax-linux-arm64-musl` | Linux arm64, musl (Alpine)       | `gmaxd`     |
-
-**The launcher.** `gmax` on PATH is `dist/launcher.js`. It finds the platform package, checks that its version matches, checks the binary's size and SHA-256 against the manifest `grepmax` carries, and runs it with the same arguments, passing stdio, the exit code and signals through. The first call hashes the binary and runs its `--version`, and records the result beside the manifest; later calls skip both while the file is unchanged. In a dry run of the packages on 1 Linux machine, the first `gmax --version` took 0.21 s and later ones 0.05 s. An install folder the launcher cannot write to (a root-owned global install) cannot record the result, so every call pays the hash.
-
-If the platform package is missing (`--omit=optional`, a failed optional install) or its binary fails the check, the launcher prints 1 line on stderr and exits 1; Node's CLI no longer ships, so nothing else runs. For a missing package the line names it and the install command:
-
-```
-gmax: grepmax-linux-x64-gnu is not installed; install it with: npm install -g grepmax-linux-x64-gnu@<version>
+```sh
+npm install -g grepmax
 ```
 
-**The postinstall link.** On Linux and macOS, when npm runs `grepmax`'s `postinstall`, it checks the binary the same way and replaces `dist/launcher.js` with a hard link to it (a copy when the link fails), so `gmax` on PATH is the binary and a call starts no Node. Any failure keeps the launcher. npm 12 runs the script only when you allow `grepmax`'s install scripts, and other package managers keep the launcher, since their bin shims can run `node <file>`.
+### First search
+
+Both methods provide `gmax` and `grepmax`. After setup, neither needs Node to run the CLI, daemon, MCP server or hooks.
+
+```sh
+gmax doctor                               # check the installation
+cd my-repo
+gmax add                                  # register and index this project
+gmax "where do we handle auth?" --agent
+gmax plugin add                           # optional, connect local agents
+```
+
+### How the native download works
+
+Both installers need HTTPS access to GitHub Releases and its download hosts. Each detects your operating system, CPU and Linux C library, then downloads **one** archive. A Linux x64 machine with glibc, for example, gets `gmax-<version>-linux-x64-gnu.tar.gz`.
+
+| Host | Archive suffix |
+| --- | --- |
+| macOS on Apple silicon | `darwin-arm64` |
+| Linux x64 with glibc 2.28+ | `linux-x64-gnu` |
+| Linux arm64 with glibc 2.28+ | `linux-arm64-gnu` |
+| Linux x64 with musl | `linux-x64-musl` |
+| Linux arm64 with musl | `linux-arm64-musl` |
+
+Direct setup reads the expected archive size and SHA-256 from the GitHub release receipt. The npm package includes those values. Both installers verify the download, check the extracted files against the inventory and confirm the executable's version. Direct setup selects the verified release through `~/.local/lib/gmax/current`. npm keeps it under `grepmax/native/`.
+
+For a read-only npm deployment, run `gmax doctor` while the package is writable and GitHub is reachable. This completes any deferred download before you lock down the installation.
+
+Gmax uses ONNX on the CPU and can use MLX on Apple silicon. Models download the first time indexing or search needs them. `gmax status --current` never downloads a model.
 
 **Alpine and other musl systems.** The musl binaries load the system's ONNX Runtime, so install it first:
 
@@ -88,53 +106,77 @@ gmax: grepmax-linux-x64-gnu is not installed; install it with: npm install -g gr
 apk add onnxruntime
 ```
 
-The binary needs ONNX Runtime 1.30 or newer, which Alpine edge ships; Alpine 3.23's 1.23 is too old and is refused. The musl binary looks for `libonnxruntime.so.1` in `/usr/lib`, `/usr/local/lib` and `/lib`, and `add`, `index` and `search` name `apk add onnxruntime` when it is missing. On glibc Linux, macOS and Windows, ONNX Runtime comes from the `onnxruntime-node` dependency, with nothing to install.
+The binary needs ONNX Runtime 1.30 or newer, which Alpine edge ships; Alpine 3.23's 1.23 is too old and is refused. The musl binary looks for `libonnxruntime.so.1` in `/usr/lib`, `/usr/local/lib` and `/lib`, and `add`, `index` and `search` name `apk add onnxruntime` when it is missing. On glibc Linux and macOS, the matching archive includes the native library in `lib/`.
 
-**macOS** binaries carry an ad hoc signature. **Windows** has no native package in this release: `gmax` there prints that the native manifest has no binary for the platform and exits 1.
+**Moving an installation.** Keep `bin/gmaxd`, `gmax-assets.json` and the listed files together. The CLI and daemon follow symlinks to find that directory. An explicit `GMAX_PACKAGE_ROOT` must be an absolute path to a matching payload. The npm launcher requires that path to resolve to the installed `native/` directory. An invalid override stops startup. The daemon accepts `--ort-lib` independently of the maintenance helper. For that helper, `--bounded-helper` takes precedence over `GMAX_BOUNDED_HELPER_DIR`, followed by the manifest.
 
-**Upgrading.** After `npm install -g grepmax@latest`, run `gmax plugin update` to refresh the agent integrations. Installing never edits your agent configuration or your gmax home.
+The native release supports Apple silicon and the four Linux targets above. Windows and Intel Macs are outside this release.
+
+### Updates and installation repair
+
+`gmax doctor` shows the installed runtime and how to update it. `gmax repair` works on index data. For missing application files, use the same installation method and location.
+
+- **Direct** users can repeat the GitHub command to update. To choose a prefix or version, save the script with `curl -fsSL https://raw.githubusercontent.com/reowens/grepmax/main/scripts/install.sh -o install.sh`. Run `sh install.sh --prefix "$HOME/.local" --version X.Y.Z` with a published version. Use `sh install.sh --prefix "$HOME/.local" --rollback` to return to the previous local release under that prefix. Use a separate prefix if another installation owns either command.
+- **npm** users can upgrade a global installation with `npm install -g grepmax@latest`. For a project dependency, run `npm install grepmax@latest` in that project. To restore a specific version, replace `latest` with that version.
+- **Download failures** usually need access to the versioned GitHub release and a writable installation. If verification fails, keep the error and use the same installer to retry. Never substitute another platform's archive.
+
+### Migrating existing services and agent paths
+
+Run these helpers from a **source checkout**. Preview any custom paths before upgrading. A direct install leaves services alone.
+
+**Managed npm services.** For a user `gmax.service` or `com.grepmax.gmax` LaunchAgent, use the absolute prefix that owns the old package or native links. This can differ from `npm prefix -g`. Preview the service, both command names and any `gmaxd` override.
+
+```bash
+prefix="$HOME/.local"   # replace with the prefix used by your service
+node scripts/migrate-service.cjs --preview --prefix "$prefix"
+```
+
+Check the proposed executable and arguments. From the checkout matching the published version, stage the package, back up the old installation and switch the service.
+
+```bash
+bash scripts/postrelease.sh --install --migrate-service --prefix "$prefix"
+```
+
+The migration backs up the existing installation and replaces recognized paths while preserving service limits. A stopped service stays stopped. For a running service, the helper checks the new daemon’s version after restart and attempts to roll back a failed switch. To restore later, pass the printed backup directory to `node scripts/migrate-service.cjs --restore /absolute/path/to/backup`. Changes made since migration can block an automatic restore.
+
+**Agent settings.** After upgrading, use `gmax plugin update` for managed integrations, including Droid. For settings you maintain yourself, name only the existing files you want to migrate. Examples include `~/.codex/config.toml`, `~/.codex/hooks.json` and `~/.config/opencode/opencode.json`. The Python 3.11+ helper prints a count for each file.
+
+```bash
+python3 scripts/migrate-client-paths.py ~/.claude/settings.json .mcp.json
+```
+
+Once the new `gmax` is available, choose a stable `--bin` path accessible to the client or omit it to use `gmax` on PATH.
+
+```bash
+python3 scripts/migrate-client-paths.py --bin "$HOME/.local/bin/gmax" --apply ~/.claude/settings.json .mcp.json
+```
+
+The helper saves a private `.gmax-backup-…` copy beside each changed file. It recognizes Gmax MCP registrations using `node …/dist/bin.js`, packaged JavaScript hooks and unmodified Droid scripts. It refuses duplicate hooks and a target that still resolves to the old Node entry. Check custom wrappers yourself and keep their arguments when switching to `gmax` or `gmax hook <name>`.
 
 ## What the Rust binary changes
 
-The CLI, the daemon, the MCP server and the hooks were a Node program. They are now 1 Rust binary, `gmaxd`, which reads the name it was called by: called as `gmax` it is the CLI, and `gmax watch --daemon` runs the same file as the daemon.
-
-- **Same index, no rebuild.** The binary reads and writes the same `~/.gmax` store, registry, metadata cache and socket. An existing index keeps working.
-- **Same agent output.** `--agent`, `--json` and the MCP tools are ported to answer with the Node version's bytes, and the port is checked against Node's output with recorded cases.
-- **Plainer terminal views.** On a terminal, `search` prints the plain view (as `--plain` did) instead of syntax-highlighted code. `setup` keeps its interactive prompts but draws no colors or spinners.
-- **Fast start.** A CLI call, an MCP server and a hook start in milliseconds, with no JavaScript runtime to load ([measured below](#node-against-rust)). Through npm's `gmax` without the postinstall link, the launcher's Node start comes first; see [the launcher](#the-platform-packages).
-- **Less memory.** On the CPU path the daemon embeds in its own process instead of in Node worker processes. On Apple silicon's GPU path it uses the MLX sidecar, as before.
-- **Full-text catch-up.** Every 10 minutes the daemon checks how many rows are outside the full-text index and, at 5,000 or more, adds them in bounded batches while reads keep answering.
-- **A different build for the daemon.** On Linux and Windows, `"gmaxd": "/absolute/path/to/gmaxd"` in `~/.gmax/config.json` runs that binary as the daemon instead of the installed one.
+- **Existing projects.** Gmax reuses the default `~/.gmax` store, project registry and socket. Switching runtimes alone does not require reindexing. Use matching CLI and daemon builds.
+- **Commands and integrations.** The `gmax` and `grepmax` commands run the native CLI. OpenCode runs its TypeScript adapter inside the host.
+- **Daemon paths.** `gmax watch --daemon` uses the installed executable by default. On Linux, a `gmaxd` override in `~/.gmax/config.json` must point to an absolute executable path that matches the installed binary. An old pin can prevent startup even if the version string matches.
+- **Full-text indexing.** By default, the daemon checks every 10 minutes for at least 5,000 rows missing from the full-text index. It processes them in bounded batches while reads continue.
+- **Agent output.** The [comparison suite](https://github.com/reowens/grepmax/blob/main/crates/gmaxd/check/cli/README.md) checks CLI output, MCP replies and hook behavior against a fixed TypeScript reference. It checks intentional differences separately, including installation guidance and privacy refusals.
+- **Terminal output.** Interactive search uses plain text. Setup keeps its prompts without colors or spinners.
 
 ## Node against Rust
 
-Measured on 1 Linux workstation (24 cores, 61 GiB of memory), each side in its own scratch home with the same models and settings. These are early numbers, not a controlled benchmark.
+With the daemon running, `gmax search --agent` took **87% less time on Rust** in this comparison. That includes starting the CLI and printing the results. The gap was smaller for warm queries sent directly to the daemon.
 
-| Measure                                    | Node     | Rust   | How it was measured                 |
-| ------------------------------------------ | -------- | ------ | ----------------------------------- |
-| CLI start                                  | 538 ms   | 7 ms   | 1 run, at a load average of 4 to 40 |
-| MCP server start                           | 214 ms   | 7.7 ms | 1 run, at a load average of 4 to 40 |
-| MCP server memory                          | 87 MB    | 29 MB  | 1 run, at a load average of 4 to 40 |
-| Daemon peak memory, indexing the gmax repo | 1,959 MB | 735 MB | 1 run, at a load average of 4 to 40 |
+| Median time | Node | Rust |
+| --- | ---: | ---: |
+| `gmax search --agent` with a running daemon | 288 ms | 37 ms |
+| Warm search sent directly to the daemon | 32 ms | 26 ms |
+| MCP server launch to initialization reply | 116 ms | 8 ms |
+| Daemon launch to ready with an existing index | 310 ms | 356 ms |
+| Daemon launch to first search result with that index | 722 ms | 404 ms |
 
-The machine was busy with other builds and tests during these runs, so they were not counted as results; the controlled rounds have not run yet.
+Rust opens its embedding sessions during startup. It reported ready later and returned the first result sooner in all eight indexed launch pairs. Watched edits took slightly longer on Rust. In one 100-file burst, all edits became searchable in 8.22 seconds on Rust and 7.87 seconds on Node.
 
-The hooks were timed separately, 15 runs of each, as median (max), with the same output from each side:
-
-| Hook             | Node           | Rust          |
-| ---------------- | -------------- | ------------- |
-| `pre-grep`       | 20.0 ms (24.0) | 4.6 ms (6.1)  |
-| `activity`       | 27.9 ms (31.3) | 4.7 ms (4.9)  |
-| `subagent-start` | 23.1 ms (44.1) | 8.2 ms (21.9) |
-| `cwd-changed`    | 39.1 ms (43.5) | 8.3 ms (10.6) |
-
-All of these called the binary directly. Through npm's `gmax` without the postinstall link, each call also starts the launcher (0.05 s per call in the package dry run above); with the link, `gmax` is the binary.
-
-<div align="center">
-  <img src="benchmark/rust-vs-node/charts/live-24h.svg" alt="The live daemon over 24 hours, Node against Rust, uncontrolled" width="100%" />
-</div>
-
-The chart is the live daemon on the same workstation over 24 hours of real sessions, sampled each minute: the memory of the daemon's cgroup and its CPU, for Node and 2 Rust runs. It is uncontrolled: other work ran on the machine, and Node's record has only 25 samples.
+The [December 16, 2026 comparison](https://github.com/reowens/grepmax/tree/main/benchmark/rust-vs-node/2026-12-16-followup) used a native development build and a pinned TypeScript reference on one Linux x64 workstation with cached CPU models. The [full measurements](https://github.com/reowens/grepmax/blob/main/benchmark/rust-vs-node/2026-12-16-followup/results.md) cover five CLI searches, three MCP sessions and eight indexed launches per side, plus 116 paired queries. Timings exclude installation and model downloads.
 
 ## The tokens gmax adds to a session
 
@@ -181,9 +223,9 @@ Claude updates keep the existing marketplace source, installation scope and disa
 ### How it works per client
 
 - **Claude Code:** the plugin starts `gmax mcp` with the `core` tool profile, so `semantic_search` is in the agent's tool list when `gmax` is on PATH. The [hooks](#hooks) report the current repo's setup and, in an indexed repo, tell the agent to use gmax for where and how questions. In a repo gmax has not indexed, the main session asks you once whether to index it. Nothing is indexed without your yes. See [House rules](#house-rules) for stricter wording.
-- **OpenCode:** a tool shim with a dynamic skill and a session plugin that starts the daemon.
+- **OpenCode** runs the TypeScript adapter in its own host. The adapter asks the active native `gmax` for its skill, runs commands in the project directory and uses native watch leases. After changing installation paths, run `gmax plugin update opencode` and reload OpenCode. The [shared V1/V2 plugin format](https://opencode.ai/docs/build/plugins/migrate-v1#support-v1-and-v2-from-one-package) requires OpenCode 1.18.29 or newer on V1.
 - **Codex:** an MCP server registration and `AGENTS.md` instructions.
-- **Factory Droid:** skills and SessionStart/SessionEnd hooks for the daemon's lifecycle.
+- **Factory Droid** installs a skill and runs `gmax hook droid-start` and `gmax hook droid-stop` from PATH. In an indexed project, the hooks acquire and release a watch lease for the Droid session. Without a session ID they do nothing. After upgrading, `gmax plugin update droid` migrates the managed Node commands and preserves custom hooks.
 
 ### Current-repo status
 
@@ -266,7 +308,7 @@ The Claude Code plugin registers 7 hooks, served by the same binary:
 | `PreToolUse` (Grep and Bash)      | Suggests gmax when a recursive grep looks like a where or how question. |
 | `UserPromptSubmit`, `PostToolUse` | Renew the session's lease while it is active.                            |
 
-Their times are in [Node against Rust](#node-against-rust) and their text sizes in [Tokens](#the-tokens-gmax-adds-to-a-session).
+See [Tokens](#the-tokens-gmax-adds-to-a-session) for the amount of text hooks add to a session.
 
 ## Commands
 
@@ -467,6 +509,29 @@ docs/generated/
 fixtures/
 ```
 
+### Registering without indexing
+
+Use `gmax add --no-index` for a new project you want to index later. It records
+the project name and path in the ordinary registry with status `registered`.
+Run `gmax index` explicitly to begin. Older `pending` entries can still be
+retried on startup. Use matching CLI and daemon versions because older
+readers may reject the new status.
+
+To keep a directory out of ordinary indexing, place an empty
+`.gmax-private` file in it **before** adding it or a parent. The updated
+indexers skip that subtree, including when an ignore rule would include it.
+Keep the marker in place. Older writers can ignore it.
+
+Neither option encrypts files, hides existing results or removes copies
+already stored. Private vaults and agent permissions are still in development.
+
+Ordinary Gmax refuses a store marked with `.gmax-protected-store`. This is
+an exclusion marker only. It cannot protect data from older versions or
+other programs. The existing `.gmax-store` directory name remains valid.
+If you use secondary stores, keep `~/.gmax/stores.json` a regular file
+with unique absolute prefixes and absolute homes. Invalid routes stop
+selection to avoid writing to the wrong store.
+
 ### House rules
 
 `gmax config --house-rules on` sets `"houseRules": true` in `config.json`. Session text then says that indexing needs separate permission, that discovery never starts services or loads models, and that other projects never stand in for the current one, and the hooks claim no MCP attachment. Off by default; `--house-rules off` turns it off.
@@ -600,6 +665,8 @@ The shared data lives in `~/.gmax/`; a configured secondary store keeps its own 
 
 See [CLAUDE.md](CLAUDE.md) for development setup, the Rust crate (`crates/gmaxd`), the harnesses that compare it with the TypeScript reference, and the release route. [AGENTS.md](AGENTS.md) holds the release rules. The sections below are for maintainers working in a source checkout.
 
+See the [comparison and tooling guide](https://github.com/reowens/grepmax/blob/main/crates/gmaxd/check/cli/README.md) for the pinned TypeScript checkout, native candidate inputs, compatibility tests and developer commands. Shared developer tools remain in `src/`. Compatibility tests combine `compat/src/` with the historical sources in a temporary workspace. The npm wrapper ships no TypeScript application.
+
 ### Local worker commands
 
 In the source checkout, select a user-owned roster machine explicitly:
@@ -648,8 +715,10 @@ separate from cleanup and final observations.
 
 Two retrieval evaluation harnesses emit JSON via `:json` variants. Additional token and experimental-orientation harnesses are available as `bench:tokens` and `bench:surprises`.
 
+Recall and token cases refer to files in the pinned TypeScript checkout. Set `GMAX_TS_REFERENCE` to its absolute path and use its matching index. Set `GMAX_BIN` to the native CLI or prepare `dist/gmax` in the candidate checkout. The Mac engine comparison also needs a clean, prebuilt reference.
+
 ```bash
-pnpm bench:recall          # 97-case internal eval against gmax's own repo
+pnpm bench:recall          # internal evaluation against the pinned source
 pnpm bench:recall:json
 pnpm bench:oss             # P1 definition-lookup across express, lodash, platform (sverklo-bench fixtures)
 pnpm bench:oss:json
@@ -689,14 +758,14 @@ Each traced candidate also has an `outcome`: returned, stage-one/pooled cut, ded
 
 #### Existing-index document retrieval evaluation
 
-In a source checkout, [scripts/eval-documents.cjs](scripts/eval-documents.cjs) measures the released [document MCP contract](DOCUMENT-SEARCH.md) through an explicit installed entry point. The entry is the installed `dist/launcher.js`, which is the launcher script or, after postinstall linked it in, the native binary; the script runs either. It uses only Node built-ins and sequential `document_search_status` / `semantic_search` calls. It performs no model warmup, daemon startup, indexing, refusal retries or fallback to normal hybrid search.
+In a source checkout, [scripts/eval-documents.cjs](scripts/eval-documents.cjs) measures the released [document MCP contract](DOCUMENT-SEARCH.md) through an explicit installed entry point. Use the prepared npm `dist/gmax` or the direct installation's `bin/gmax`. The evaluation uses only Node built-ins and sequential `document_search_status` / `semantic_search` calls. It performs no model warmup, daemon startup, indexing, refusal retries or fallback to normal hybrid search.
 
 ```bash
 node scripts/eval-documents.cjs \
   --fixture docs/measurements/documents/fixture-v1.json \
   --sha256 <reviewed-fixture-digest> \
   --root /absolute/already-indexed/project \
-  --entry /absolute/installed/grepmax/dist/launcher.js \
+  --entry /absolute/installed/grepmax/dist/gmax \
   --output docs/measurements/documents/baseline-v1.json
 ```
 
@@ -712,7 +781,7 @@ To investigate scope competition, [scripts/eval-document-scopes.cjs](scripts/eva
 node scripts/eval-document-scopes.cjs \
   --fixture docs/measurements/documents/fixture-v1.json --sha256 <digest> \
   --root /absolute/already-indexed/project \
-  --entry /absolute/installed/grepmax/dist/launcher.js \
+  --entry /absolute/installed/grepmax/dist/gmax \
   --output docs/measurements/documents/paired-scope-v1.json \
   --narrow-prefix docs/services --narrow-prefix docs/modules
 ```
@@ -746,7 +815,7 @@ Lexical metrics cover cases whose frozen targets match the snapshot. Archive rep
 NODE_OPTIONS=--max-old-space-size=384 node scripts/eval-document-fusion.cjs \
   --mode live --design <frozen-design.json> --design-sha256 <digest> \
   --fixture <frozen-fixture.json> --fixture-sha256 <digest> \
-  --entry /absolute/path/to/installed/grepmax/dist/launcher.js --entry-sha256 <digest> \
+  --entry /absolute/path/to/installed/grepmax/dist/gmax --entry-sha256 <digest> \
   --snapshot <new-private-snapshot-directory> --output <new-private-report.json>
 ```
 

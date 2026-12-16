@@ -1,0 +1,40 @@
+// Executed inside OpenCode. Only the native gmax entry runs out of process.
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+
+const installed = @GMAX_BIN@;
+const binary = () => installed !== "gmax" && existsSync(installed) ? installed : "gmax";
+
+function skill() {
+  try {
+    return execFileSync(binary(), ["hook", "opencode-skill"], {
+      encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch {
+    return "Semantic code search. Run gmax 'query' --agent";
+  }
+}
+
+function run(argv: string[], cwd: string, signal?: AbortSignal, input?: string) {
+  return new Promise<string>((resolve, reject) => {
+    const child = execFile(binary(), argv, {
+      cwd, signal, encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
+      timeout: input === undefined ? 0 : 10000,
+    }, (error, stdout, stderr) => {
+      if (error) reject(signal?.aborted ? error : new Error(stderr.trim() || error.message));
+      else resolve(stdout.trim());
+    });
+    child.stdin?.on("error", reject);
+    child.stdin?.end(input);
+  });
+}
+
+async function search(argv: string[], cwd: string, signal?: AbortSignal) {
+  if (!Array.isArray(argv) || !argv.every(arg => typeof arg === "string"))
+    throw new Error("Expected an array of gmax arguments");
+  const text = await run(argv, cwd, signal);
+  if (/Indexing|Building|Syncing/.test(text))
+    return "WARN: The index is currently updating.\n\nOutput so far:\n" + text +
+      "\n\nPlease wait for indexing to complete before searching.";
+  return text;
+}

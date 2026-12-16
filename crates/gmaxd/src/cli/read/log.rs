@@ -258,6 +258,9 @@ fn log_command(inv: &Invocation, root: &str) -> Result<i32, Failure> {
         .into_iter()
         .find(|c| std::path::Path::new(c).exists());
     if let Some(resolved) = resolved {
+        if crate::walk::private::target_blocked(&resolved) {
+            return Err(Failure::Error(crate::walk::private::READ_REFUSAL.into()));
+        }
         let is_dir = std::fs::metadata(&resolved).is_ok_and(|m| m.is_dir());
         let paths = [resolved.clone()];
         let opts = HistoryOpts {

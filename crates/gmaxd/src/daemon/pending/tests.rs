@@ -34,11 +34,14 @@ fn startup_indexes_pending_and_error_roots_that_are_there_with_no_rebuild() {
     let base = std::env::var_os("TMPDIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
     let dir = base.join(format!("gmaxd-pending-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    for name in ["p", "e", "i", "r", "s", "n"] {
+    for name in ["p", "e", "i", "r", "s", "n", "held", "marked"] {
         std::fs::create_dir_all(dir.join(name)).unwrap();
     }
+    std::fs::write(dir.join("marked/.gmax-private"), "").unwrap();
     let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
     let all = vec![
+        entry(json!({"root": at("held"), "status": "registered"})),
+        entry(json!({"root": at("marked"), "status": "pending"})),
         entry(json!({"root": at("p"), "status": "pending"})),
         entry(json!({"root": at("e"), "status": "error"})),
         entry(json!({"root": at("i"), "status": "indexed"})),
@@ -48,6 +51,9 @@ fn startup_indexes_pending_and_error_roots_that_are_there_with_no_rebuild() {
         entry(json!({"root": at("gone"), "status": "pending"})),
     ];
     assert_eq!(pending_roots(&all), vec![at("p"), at("e"), at("s")]);
+    std::fs::write(dir.join("p/.gmax-private"), "").unwrap();
+    assert!(pending_root(&all[2]).is_none());
+    assert_eq!(pending_roots(&all), vec![at("e"), at("s")]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

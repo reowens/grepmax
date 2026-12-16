@@ -1,5 +1,10 @@
 # The gmaxd cutover on the P3
 
+> **Historical Node-to-Rust rehearsal.** See the [P3 deployment record](../../../../docs/plans/gmax-delivery.md#december-15-rust-cutover-on-p3)
+> for the live Rust service. The Node entry point, rollback assumptions and
+> feature gaps below describe the rehearsal builds. Do not use this sequence
+> to upgrade or roll back the current native unit.
+
 The flip that makes `gmaxd` serve the live socket in place of Node's daemon, and its rollback. The switch is `config.json`'s `"gmaxd"` key (gmax `a43cf3a9`, `src/lib/utils/rust-daemon.ts`): the foreground `watch --daemon` that `gmax.service`'s `ExecStart` runs reads it and replaces itself with `gmaxd serve --control 1` through `process.execve`, so the PID, cgroup, CPU quota, environment, socket, store and MetaCache stay the unit's. No unit drop-in is needed. Nothing here has been run against the live service; every step was rehearsed on a scratch home (`~/.local/state/gmax-handover/r6-3q/rehearse.sh`).
 
 Run every command as the unit's user, in a shell whose `HOME` is that user's home. `G` is the gmax checkout and `ROOT` the largest registered project, the one searches are timed on:

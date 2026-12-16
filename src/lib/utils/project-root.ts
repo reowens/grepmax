@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "./store-policy";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS } from "../../config";
@@ -80,6 +81,7 @@ export function ensureProjectPaths(
   if (!options?.dryRun) {
     // Ensure centralized directories exist
     for (const dir of [PATHS.lancedbDir, PATHS.cacheDir]) {
+      assertOrdinaryStore(dir);
       fs.mkdirSync(dir, { recursive: true });
     }
   }

@@ -1,0 +1,2 @@
+# Preserve the byte-for-byte upstream inputs and notices across checkouts.
+lmdb-js-3.5.12/** -text

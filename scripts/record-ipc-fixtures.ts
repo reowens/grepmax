@@ -3,7 +3,7 @@
 // normalized fixture, plus the store schema. tests/ipc-contract-fixtures.test.ts
 // reruns it and compares. See tests/fixtures/ipc-contract/README.md.
 //
-//   node --import tsx scripts/record-ipc-fixtures.ts            # rewrite the fixtures
+//   node --import tsx scripts/record-ipc-fixtures.ts            # new ipc-capture directory
 //   node --import tsx scripts/record-ipc-fixtures.ts --out DIR  # write elsewhere
 //   ... --stop-after STEP --keep   # stop after STEP and keep the store there
 //   ... --prepare                   # write a fresh, empty recording root and
@@ -16,13 +16,15 @@
 // temp directory, gets a copy of the ONNX models and grammars, embeds on CPU,
 // and has the LLM disabled. No model larger than the small embedding pair loads.
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
-const GMAX_ROOT = path.resolve(__dirname, "..");
-const DEFAULT_OUT = path.join(GMAX_ROOT, "tests", "fixtures", "ipc-contract");
+const reference = require("./reference.cjs").reference();
+const GMAX_ROOT = reference.root;
+const DEFAULT_OUT = path.resolve("ipc-capture");
 
 // --- Fixture repositories ----------------------------------------------------
 
@@ -292,6 +294,8 @@ function normalizeValue(value: unknown, n: Normalizer, key?: string): unknown {
   }
   if (typeof value === "string") return normalizeString(value, n);
   if (typeof value === "number") {
+    // A volume with 1–10 TB free falls in the epoch-millisecond range.
+    if (key === "freeBytesBefore" || key === "freeBytesAfter") return "<number>";
     if (Number.isInteger(value) && value >= 1e12 && value < 1e13)
       return "<epoch-ms>";
     if (key !== undefined && VOLATILE_NUMBER_KEY.test(key)) return "<number>";
@@ -379,6 +383,9 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const outIdx = args.indexOf("--out");
   const outDir = path.resolve(outIdx >= 0 ? args[outIdx + 1] : DEFAULT_OUT);
+  if (!args.includes("--prepare") && fs.existsSync(outDir) && fs.readdirSync(outDir).length)
+    throw new Error("Record into a new or empty directory. Keep committed IPC expectations immutable.");
+  console.error(`IPC reference ${reference.commit} dist ${reference.distSha256}`);
   const rawIdx = args.indexOf("--raw");
   const rawDir = rawIdx >= 0 ? path.resolve(args[rawIdx + 1]) : null;
   const keep = args.includes("--keep");
@@ -421,7 +428,7 @@ async function main(): Promise<void> {
 
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (!k.startsWith("GMAX_") && !k.startsWith("VITEST")) env[k] = v;
+    if (!/^(GMAX_|VITEST|NODE_OPTIONS$|NODE_PATH$)/.test(k)) env[k] = v;
   }
   Object.assign(env, daemonOverrides(root));
 
@@ -431,13 +438,11 @@ async function main(): Promise<void> {
   const daemon: ChildProcess = spawn(
     process.execPath,
     [
-      "--import",
-      require.resolve("tsx"),
-      path.join(GMAX_ROOT, "src", "bin.ts"),
+      reference.entry,
       "watch",
       "--daemon",
     ],
-    { cwd: tmp, env, stdio: ["ignore", logFd, logFd] },
+    { cwd: tmp, env: { ...env, GMAX_PACKAGE_ROOT: GMAX_ROOT, GMAX_NODE_ENTRY: reference.entry }, stdio: ["ignore", logFd, logFd] },
   );
   let exited = false;
   const exitPromise = new Promise<void>((resolve) =>
@@ -706,6 +711,22 @@ function prepareRoot(): RecordingRoot {
   fs.cpSync(realGrammars, path.join(root.home, ".gmax", "grammars"), {
     recursive: true,
   });
+  // The pinned daemon checks this copy against its own lock with uv offline.
+  // Never let an optimize request install into the caller's environment.
+  const runtime = process.env.GMAX_IPC_CLEANUP_ENV;
+  if (runtime) {
+    const project = path.join(GMAX_ROOT, "lance-maintenance");
+    const digest = createHash("sha256")
+      .update(fs.readFileSync(path.join(project, "pyproject.toml")))
+      .update(fs.readFileSync(path.join(project, "uv.lock")))
+      .digest("hex")
+      .slice(0, 16);
+    const target = path.join(root.home, ".gmax", "runtimes", `lance-cleanup-${digest}`);
+    fs.cpSync(fs.realpathSync(runtime), target, {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+  }
   writeTree(root.repo, REPO_FILES);
   writeTree(root.scratch, SCRATCH_FILES);
   return root;
@@ -776,7 +797,7 @@ async function settle(socketPath: string): Promise<void> {
 }
 
 async function readStoreSchema(lancedbDir: string, n: Normalizer) {
-  const { connect } = await import("../src/lib/store/lance-sdk");
+  const { connect } = require(path.join(GMAX_ROOT, "dist/lib/store/lance-sdk.js"));
   const db = await connect(lancedbDir);
   const tables: Record<string, unknown> = {};
   for (const name of (await db.tableNames()).sort()) {

@@ -360,7 +360,8 @@ it("uses actual existing-only stdio, checkpoints interrupted work and never acce
   const entry = path.join(root, "bridge.cjs");
   fs.writeFileSync(
     entry,
-    `const fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path'),rl=require('node:readline');
+    `#!${process.execPath}
+const fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path'),rl=require('node:readline');
     if(JSON.stringify(process.argv.slice(2))!=='["mcp","--existing-index-only"]')process.exit(2);
     const root=${JSON.stringify(root)},caps=${JSON.stringify(caps)},base={contractVersion:1,capabilities:caps,state:'ready',generation:1};let statuses=0;
     rl.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(!m.id)return;let result;
@@ -369,6 +370,7 @@ it("uses actual existing-only stdio, checkpoints interrupted work and never acce
       else if(m.params.name==='document_search_status'){if(++statuses===2)process.exit(0);result={structuredContent:{...base,project:{root,store:'/fixture/store'},embeddingReady:true,queryState:'ready',coverage:{requested:1,indexed:1,partial:false},covered:m.params.arguments.paths.map(p=>({path:p,hash:crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),hashAlgorithm:'sha256-bytes'}))}};}
       else{const p=path.join(root,'docs/services/one.md');result={structuredContent:{...base,root,store:'/fixture/store',matches:[{path:p,startLine:2,endLine:2,score:.8,hash:crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'),hashAlgorithm:'sha256-bytes'}]}};}
       process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`,
+    { mode: 0o700 },
   );
   const argv = args("live", [
     "--entry",

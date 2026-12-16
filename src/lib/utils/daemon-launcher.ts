@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { nativeCli } from "./native-cli";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { PATHS } from "../../config";
@@ -31,8 +32,8 @@ export async function spawnDaemon(): Promise<number | null> {
     out = openRotatedLog(logFile);
 
     const child = spawn(
-      process.argv[0],
-      [process.argv[1], "watch", "--daemon", "-b"],
+      nativeCli(),
+      ["watch", "--daemon", "-b"],
       { detached: true, stdio: ["ignore", out, out] },
     );
     await new Promise<void>((resolve, reject) => {
@@ -86,9 +87,8 @@ export async function spawnDaemonProcess(
   const out = openRotatedLog(logFile);
   try {
     const child = spawn(
-      process.argv[0],
+      nativeCli(),
       [
-        process.argv[1],
         "watch",
         "--daemon",
         ...(options.readOnly ? ["--read-only"] : []),

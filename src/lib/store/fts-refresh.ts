@@ -1,3 +1,4 @@
+import { assertOrdinaryStore } from "../utils/store-policy";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -275,6 +276,7 @@ export interface FtsRefreshRequest {
  * Native execution is explicit only; there is no scheduling or optimize fallback. */
 export async function refreshFtsStore(request: FtsRefreshRequest) {
   request.signal?.throwIfAborted();
+  assertOrdinaryStore(request.table);
   const table = localTable(request.table);
   const store = path.dirname(table);
   const state = readFtsRefreshState(store);

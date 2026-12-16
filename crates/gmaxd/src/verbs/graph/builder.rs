@@ -6,7 +6,7 @@ use crate::search::num;
 use crate::store::Store;
 use crate::verbs::builtins::is_builtin_callee;
 use crate::walk::node_path::is_sep;
-use crate::verbs::{Row, escape_sql, js_to_string, json_rows, locale_compare, str_list, truthy};
+use crate::verbs::{Row, escape_sql, js_to_string, locale_compare, select_rows, str_list, truthy};
 use anyhow::Result;
 use futures::future::BoxFuture;
 use indexmap::{IndexMap, IndexSet};
@@ -107,12 +107,7 @@ fn bare_call(name: &str, content: &str) -> bool {
 }
 
 pub async fn query(store: &Store, columns: &[&str], filter: &str, limit: Option<usize>) -> Result<Vec<Row>> {
-    use lancedb::query::{QueryBase, Select};
-    let mut q = store.table.query().select(Select::columns(columns)).only_if(filter);
-    if let Some(n) = limit {
-        q = q.limit(n);
-    }
-    Ok(json_rows(&crate::store::collect(&q).await?))
+    select_rows(store, columns, Some(filter), limit).await
 }
 
 // ---------- nodes ----------

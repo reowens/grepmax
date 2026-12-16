@@ -1,0 +1,15 @@
+[n1]
+2026-12-16T10:59:33 [daemon] Version cleanup deferred: Cleanup process could not start (ENOENT)
+2026-12-16T11:02:36 [watch:express] Batch complete: 3 settled, 3 reindexed, 0 requeued (0.5s) — 84 remaining
+2026-12-16T11:02:36 [watch:lodash] Batch complete: 13 settled, 13 reindexed, 0 requeued (0.9s)
+2026-12-16T11:02:40 [watch:express] Batch complete: 50 settled, 50 reindexed, 0 requeued (2.8s) — 34 remaining
+2026-12-16T11:02:44 [watch:express] Batch complete: 34 settled, 34 reindexed, 0 requeued (1.7s)
+2026-12-16T11:15:24 [daemon] Version cleanup deferred: Cleanup process could not start (ENOENT)
+[r1]
+2026-12-16T11:10:18 [daemon] Version cleanup completed: {"status":"completed","reason":"old versions reclaimed without rewriting data","at":1797448218732,"attempts":1,"elapsedMs":813,"rewritten":false,"versionsRemoved":12,"eligibleVersionsRemaining":0,"diskBytesBefore":489689088,"diskBytesAfter":489578496,"freeBytesBefore":1456331644928,"freeBytesAfter":1456331751424,"bytesReclaimed":41096,"netBytesReclaimed":110592,"cleanupPasses":1}
+2026-12-16T11:11:54 [watch:lodash] Batch complete: 3 settled, 3 reindexed, 0 requeued (0.8s) — 10 remaining
+2026-12-16T11:11:56 [watch:express] Batch complete: 22 settled, 22 reindexed, 0 requeued (3.2s) — 65 remaining
+2026-12-16T11:11:57 [watch:lodash] Batch complete: 10 settled, 10 reindexed, 0 requeued (1.5s)
+2026-12-16T11:12:06 [watch:express] Batch complete: 50 settled, 50 reindexed, 0 requeued (7.9s) — 15 remaining
+2026-12-16T11:12:10 [watch:express] Batch complete: 15 settled, 15 reindexed, 0 requeued (1.9s)
+2026-12-16T11:15:27 [daemon] Version cleanup completed: {"status":"completed","reason":"old versions reclaimed without rewriting data","at":1797448527584,"attempts":1,"elapsedMs":1391,"rewritten":false,"versionsRemoved":16,"eligibleVersionsRemaining":0,"diskBytesBefore":494690304,"diskBytesAfter":494452736,"freeBytesBefore":1456293171200,"freeBytesAfter":1456317149184,"bytesReclaimed":139924,"netBytesReclaimed":237568,"cleanupPasses":1}

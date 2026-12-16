@@ -1,6 +1,5 @@
-//! R6-4b, the plugin hooks as `gmaxd hook <name>`, each reading the hook's
-//! JSON on stdin as `plugins/grepmax/hooks/<name>.js` does. They are not
-//! `gmax hook ...`: Node reads that as a search for "hook".
+//! Native session hooks for Claude Code, Factory Droid and OpenCode. Both the CLI
+//! and daemon entry accept `hook <name>` and read the event from stdin.
 
 mod input;
 mod lease;
@@ -12,12 +11,21 @@ use input::{Crash, Dir, field, read_hook_input};
 use lease::Leases;
 use serde_json::{Map, Value, json};
 
-const USAGE: &str = "usage: gmaxd hook <start|stop|cwd-changed|subagent-start|pre-grep|activity|repo-status|watch-lease>";
+const USAGE: &str = "usage: gmaxd hook <start|stop|droid-start|droid-stop|opencode-start|opencode-stop|opencode-skill|cwd-changed|subagent-start|pre-grep|activity|repo-status|watch-lease>";
 
 pub fn run(argv: &[String]) -> i32 {
     let result = match argv.first().map(String::as_str) {
         Some("start") => start(),
         Some("stop") => stop(),
+        Some("droid-start") => host_lease("droid", true),
+        Some("droid-stop") => host_lease("droid", false),
+        Some("opencode-start") => host_lease("opencode", true),
+        Some("opencode-stop") => host_lease("opencode", false),
+        Some("opencode-skill") => {
+            let skill = super::admin::install_util::load_skill(&["Semantic code search. Run gmax 'query' --agent"]);
+            super::out::stdout(&skill);
+            Ok(())
+        }
         Some("cwd-changed") => cwd_changed(),
         Some("subagent-start") => subagent_start(),
         Some("pre-grep") => pre_grep::run(),
@@ -52,6 +60,24 @@ fn session() -> Audience {
 /// `getRepoStatus(dir)`.
 fn repo_status(dir: &Dir) -> Result<Map<String, Value>, Crash> {
     Ok(get_repo_status(Some(&dir.status_path()?)))
+}
+
+// These hosts expect a quiet command. An unidentified session cannot safely
+// own or release a watch. Never fall back to stopping all clients.
+fn host_lease(host: &str, starting: bool) -> Result<(), Crash> {
+    let input = read_hook_input(1000);
+    let Some(id) = input.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let cwd = Dir::first_truthy(&[input.get("cwd")]);
+    let session = json!({"session_id": format!("{host}:{id}")});
+    let leases = Leases::active_home();
+    if starting {
+        leases.ensure(&session, &cwd, true, false)?;
+    } else {
+        leases.release(&session, &cwd)?;
+    }
+    Ok(())
 }
 
 /// `start.js`: take the session's lease (only in a registered project) and

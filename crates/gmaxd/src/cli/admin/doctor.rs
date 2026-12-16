@@ -154,7 +154,12 @@ fn doctor(out: &mut Out, fix: bool, agent: bool) -> i32 {
     }
 
     if !agent {
-        out.line(format!("\nSystem: {} {} | Node: {}", node_platform(), node_arch(), node_version()));
+        out.line(format!("\nSystem: {} {} | gmax: {}", platform(), arch(), crate::cli::table::version()));
+        if let Some(payload) = crate::assets::current() {
+            out.line(payload.installation().guidance());
+            let ort = if payload.bundled_ort().is_some() { "bundled" } else { "system" };
+            out.line(format!("Native assets: {} | ONNX Runtime: {ort}", payload.root.display()));
+        }
     }
     code
 }
@@ -315,7 +320,7 @@ fn dechunk(mut data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn node_platform() -> &'static str {
+fn platform() -> &'static str {
     match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -323,24 +328,13 @@ fn node_platform() -> &'static str {
     }
 }
 
-fn node_arch() -> &'static str {
+fn arch() -> &'static str {
     match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         "x86" => "ia32",
         other => other,
     }
-}
-
-/// `process.version` of the `node` on PATH, the one Node's CLI runs under.
-fn node_version() -> String {
-    std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "unknown".into())
 }
 
 // --- Claude Code sandbox --------------------------------------------------

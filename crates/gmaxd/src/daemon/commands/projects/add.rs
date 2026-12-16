@@ -97,6 +97,15 @@ pub async fn run(ctx: Ctx, root: String, kind: Kind, tx: UnboundedSender<Value>)
     if stop.load(Ordering::SeqCst) {
         return;
     }
+    if crate::walk::private::blocked(&root) {
+        let _ = tx.send(done(failed(crate::walk::private::REFUSAL)));
+        return;
+    }
+    // Only the explicit index operation may activate a registration-only root.
+    if matches!(get_project(&ctx.home, &root), Ok(Some(p)) if p.status.as_deref() == Some("registered")) {
+        let _ = tx.send(done(failed("Registered without indexing. Run gmax index to start indexing.")));
+        return;
+    }
     let answer = match kind {
         Kind::Add => add(&ctx, &root, &stop, &tx).await,
         Kind::Ensure => ensure(&ctx, &root, &stop, &tx).await,

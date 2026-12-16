@@ -348,7 +348,8 @@ export function verifySkiplist(model: string, expected: string | null): void {
 }
 
 export function installedRuntime(packageRoot: string, snapshot: Snapshot) {
-  need(canonicalExisting(packageRoot), "Supply the canonical installed Gmax package root");
+  need(canonicalExisting(packageRoot), "Supply the canonical frozen Gmax reference root");
+  need(packageRoot === process.env.GMAX_TS_REFERENCE, "Select the frozen TypeScript runtime explicitly with GMAX_TS_REFERENCE");
   const source = path.join(packageRoot, "package.json");
   const runtimeRequire = createRequire(source);
   const pkg = json<{ name: string; version: string; optionalDependencies: Record<string, string> }>(

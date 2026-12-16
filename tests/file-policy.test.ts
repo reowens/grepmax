@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -6,6 +7,8 @@ import {
   IgnorePolicyReadError,
   ProjectFilePolicy,
 } from "../src/lib/index/file-policy";
+import { privateRootBlocked, privateRootExcluded } from "../src/lib/index/private-root";
+import { readFileSnapshot } from "../src/lib/utils/file-utils";
 import { createWalkState, walk } from "../src/lib/index/walker";
 
 describe("ProjectFilePolicy", () => {
@@ -25,6 +28,86 @@ describe("ProjectFilePolicy", () => {
     fs.writeFileSync(target, content);
     return target;
   }
+
+  it("keeps PDF candidates separate from source walks and honors exclusions", async () => {
+    root = fs.realpathSync(root);
+    write(".gmaxignore", "ignored.pdf\n");
+    const file = write("reports/labs.PDF");
+    const large = write("large.pdf");
+    fs.truncateSync(large, 16 * 1024 * 1024 + 1);
+    const policy = new ProjectFilePolicy(root);
+    const candidate = async (name: string) =>
+      (await policy.classifyPdfCandidate(name)).status;
+    expect((await policy.classifyFile(file)).status).toBe("excluded");
+    expect(await candidate(file)).toBe("indexable");
+    for (const excluded of [
+      write("notes.ts"), write("ignored.pdf"), write("empty.pdf", ""), large,
+    ]) {
+      expect(await candidate(excluded)).toBe("excluded");
+    }
+    write("reports/.gmax-private", "");
+    expect(await candidate(file)).toBe("excluded");
+    write("store/.gmax-protected-store", "");
+    expect(await candidate(write("store/report.pdf"))).toBe("excluded");
+  });
+
+  it("checks host records for both path spellings and refuses malformed host state", () => {
+    const host = path.join(root, ".gmax", "private-roots");
+    const protectedRoot = path.join(root, "protected");
+    const nested = path.join(protectedRoot, "child");
+    const alias = path.join(root, "alias");
+    const key = createHash("sha256").update(protectedRoot).digest("hex");
+    fs.mkdirSync(host, { recursive: true });
+    fs.writeFileSync(path.join(host, key), "");
+    expect(privateRootExcluded(nested, alias, root)).toBe(true);
+    expect(privateRootExcluded(alias, nested, root)).toBe(true);
+    expect(privateRootExcluded(alias, alias, root)).toBe(false);
+    fs.rmSync(host, { recursive: true });
+    fs.writeFileSync(host, "");
+    expect(() => privateRootExcluded(alias, alias, root)).toThrow(/private root policy/);
+  });
+
+  it("prunes marked subtrees even after loading their ignore rules", async () => {
+    const file = write("nested/src/main.ts");
+    const sibling = write("sibling.ts");
+    const policy = new ProjectFilePolicy(root);
+    expect((await policy.classifyFile(file)).status).toBe("indexable");
+    const marker = write("nested/.gmax-private", "");
+    expect(policy.isPolicyFile(marker)).toBe(true);
+    expect((await policy.classifyDirectory(path.dirname(marker))).status).toBe("excluded");
+    expect((await policy.classifyFile(file)).status).toBe("excluded");
+    expect((await policy.classifyFile(sibling)).status).toBe("indexable");
+
+    const alias = path.join(root, "alias");
+    fs.symlinkSync(path.dirname(file), alias, "junction");
+    const nested = new ProjectFilePolicy(alias);
+    expect((await nested.classifyFile(path.join(alias, "main.ts"))).status).toBe("excluded");
+  });
+
+  it("keeps private sources out of parent walks, aliased roots and delayed snapshots", async () => {
+    root = fs.realpathSync(root);
+    const file = write("vault/src/notes.ts");
+    const visible = write("ordinary.ts");
+    const policy = new ProjectFilePolicy(root);
+    expect((await policy.classifyFile(file)).status).toBe("indexable");
+    write("vault/.gmax-private", "");
+    const alias = path.join(root, "alias");
+    fs.symlinkSync(path.dirname(file), alias, "junction");
+    const walked: string[] = [];
+    for await (const entry of walk(root, { policy })) walked.push(entry);
+    expect(walked).toEqual([path.basename(visible)]);
+    for (const [projectRoot, source] of [[root, file], [alias, path.join(alias, "notes.ts")]]) {
+      await expect(readFileSnapshot(source, { projectRoot })).rejects.toThrow(/private root policy/);
+    }
+    expect(privateRootBlocked(path.join(alias, "gone", "nested"))).toBe(true);
+    expect((await readFileSnapshot(visible, { projectRoot: root })).size).toBeGreaterThan(0);
+  });
+
+  it("refuses a dangling project alias even below a missing directory", () => {
+    const alias = path.join(root, "alias");
+    fs.symlinkSync(path.join(root, "gone"), alias, "junction");
+    expect(privateRootBlocked(path.join(alias, "src"))).toBe(true);
+  });
 
   it.each([
     ["src/main.ts", "indexable"],

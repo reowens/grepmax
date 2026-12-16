@@ -23,8 +23,9 @@ use anyhow::{Result, bail};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::lease::lock::{acquire, lock_path, set_times};
 use crate::lease::now_ms;
@@ -79,8 +80,13 @@ pub struct Control {
     /// Set once `onCompromised` ran: the main loop shuts down.
     compromised: Arc<AtomicBool>,
     listening: Arc<AtomicBool>,
-    stop: Arc<AtomicBool>,
-    refresher: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    refresher: Option<Refresher>,
+    released: bool,
+}
+
+struct Refresher {
+    stop: Sender<()>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 pub enum Start {
@@ -108,14 +114,14 @@ impl Control {
                 return Err(e.into());
             }
         };
-        let control = Control {
+        let mut control = Control {
             paths,
             lock_dir,
             owned: Arc::new(AtomicBool::new(true)),
             compromised: Arc::new(AtomicBool::new(false)),
             listening: Arc::new(AtomicBool::new(false)),
-            stop: Arc::new(AtomicBool::new(false)),
-            refresher: std::sync::Mutex::new(None),
+            refresher: None,
+            released: false,
         };
         // The previous owner releases its lock before its drain ends.
         assert_startup_available(&control.paths)?;
@@ -127,42 +133,43 @@ impl Control {
     /// after the lock, then after each update, or 1 s after a failure to
     /// retry), and the heartbeat's `daemon.lock` mtime every `update` ms once
     /// the socket listens.
-    fn start_refresher(&self, mut keeper: keeper::Keeper, update: u64) {
-        let (lock, listening, stop, owned, compromised) = (
+    fn start_refresher(&mut self, mut keeper: keeper::Keeper, update: u64) {
+        let (lock, listening, owned, compromised) = (
             self.paths.lock.clone(),
             self.listening.clone(),
-            self.stop.clone(),
             self.owned.clone(),
             self.compromised.clone(),
         );
-        let handle = std::thread::spawn(move || {
-            let tick = update.min(250);
-            let (mut delay, mut waited, mut beat) = (update, 0, 0);
-            while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(tick));
-                waited += tick;
-                beat += tick;
-                if beat >= update {
-                    beat = 0;
+        let (stop, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let update = Duration::from_millis(update);
+            let mut refresh_at = Instant::now() + update;
+            let mut heartbeat_at = refresh_at;
+            while let Err(RecvTimeoutError::Timeout) =
+                rx.recv_timeout(refresh_at.min(heartbeat_at).saturating_duration_since(Instant::now()))
+            {
+                let now = Instant::now();
+                if now >= heartbeat_at {
+                    heartbeat_at = now + update;
                     if listening.load(Ordering::SeqCst) {
                         let _ = set_times(&lock, now_ms());
                     }
                 }
-                if waited < delay {
+                if now < refresh_at {
                     continue;
                 }
-                waited = 0;
-                match keeper.update() {
-                    keeper::Step::Updated => delay = update,
-                    keeper::Step::Retry => delay = keeper::RETRY_MS,
+                let delay = match keeper.update() {
+                    keeper::Step::Updated => update,
+                    keeper::Step::Retry => Duration::from_millis(keeper::RETRY_MS),
                     keeper::Step::Compromised(_) => {
                         on_compromised(&owned, &compromised);
                         return;
                     }
-                }
+                };
+                refresh_at = Instant::now() + delay;
             }
         });
-        *self.refresher.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        self.refresher = Some(Refresher { stop, thread });
     }
 
     /// Whether this daemon still owns the home's control state: false after
@@ -198,29 +205,22 @@ impl Control {
 
     /// Shutdown's start: the draining marker, then the socket and the pid
     /// gone, then the lock released.
-    pub fn begin_shutdown(&self) {
-        if !self.owned.load(Ordering::SeqCst) {
+    pub fn begin_shutdown(&mut self) {
+        if let Some(Refresher { stop, thread }) = self.refresher.take() {
+            let _ = stop.send(());
+            let _ = thread.join();
+        }
+        if self.released || !self.owns() {
             return;
         }
+        self.released = true;
         let marker = format!("{{\"pid\":{},\"ts\":{}}}", std::process::id(), now_ms());
         let _ = std::fs::create_dir_all(&self.paths.home);
         let _ = std::fs::write(&self.paths.draining, marker);
-        self.release();
-    }
-
-    fn release(&self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(h) = self.refresher.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = h.join();
-        }
         // A named pipe leaves no file behind.
         #[cfg(unix)]
         let _ = std::fs::remove_file(&self.paths.socket);
         let _ = std::fs::remove_file(&self.paths.pid);
-        // A lock found compromised meanwhile is not ours to remove.
-        if self.compromised() {
-            return;
-        }
         if let Err(e) = std::fs::remove_dir(&self.lock_dir) {
             if e.kind() != io::ErrorKind::NotFound {
                 eprintln!("[daemon] could not release {}: {e}", self.lock_dir.display());

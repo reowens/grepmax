@@ -5,16 +5,6 @@ use crate::daemon::{Cmd, Reply};
 use crate::generation::project::{ProjectGeneration, rebuild_pending};
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
-
-/// `DAEMON_VERSION`: gmax's package version, which the CLI compares with its
-/// own to decide whether the daemon needs a restart (`commands/watch.ts`).
-static DAEMON_VERSION: LazyLock<String> = LazyLock::new(|| {
-    serde_json::from_str::<Value>(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../package.json")))
-        .ok()
-        .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| "unknown".into())
-});
 
 /// `EXCLUSIVE_GENERATION_REBUILD_PROTOCOL`.
 const EXCLUSIVE_GENERATION_REBUILD_PROTOCOL: u32 = 1;
@@ -44,7 +34,19 @@ fn ping(server: &crate::Server) -> Value {
     m.insert("ready".into(), json!(true));
     m.insert("pid".into(), json!(std::process::id()));
     m.insert("uptime".into(), json!(server.started.elapsed().as_secs()));
-    m.insert("version".into(), json!(crate::daemon::control::version().unwrap_or(&DAEMON_VERSION)));
+    m.insert("version".into(), json!(crate::daemon::control::version().unwrap_or(env!("CARGO_PKG_VERSION"))));
+    if let Some(payload) = crate::assets::current() {
+        use sha2::{Digest, Sha256};
+        m.insert("assetsSha256".into(), json!(payload.inventory_sha256));
+        m.insert("payloadRoot".into(), json!(payload.root));
+        let standalone = std::env::var("GMAX_BACKGROUND").as_deref() == Ok("true")
+            && ["INVOCATION_ID", "LAUNCH_JOBKEY_LABEL", "NOTIFY_SOCKET"].iter().all(|key| std::env::var_os(key).is_none());
+        m.insert("standaloneBackground".into(), json!(standalone));
+        if let Some(token) = crate::HANDOVER.get() {
+            let id: String = Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            m.insert("handoverId".into(), json!(id));
+        }
+    }
     m.insert("operationStatus".into(), json!(crate::daemon::commands::indexing::ops::status()));
     m.insert("service".into(), crate::daemon::commands::projects::service::service_status());
     // A pause drops the resources (`this.resources = null`).

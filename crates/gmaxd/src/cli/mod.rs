@@ -61,12 +61,12 @@ pub fn json_pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
-/// The command line after `gmax`, as typed: `gmax ...` is args[1..],
-/// `gmaxd gmax ...` args[2..].
+/// Strip the extra CLI selector only for `gmaxd gmax ...`. The first
+/// argument of `grepmax gmax` is a literal search query.
 pub(crate) fn original_argv() -> Vec<String> {
     let args: Vec<String> = std::env::args().collect();
-    let argv0 = args.first().map(|a| crate::walk::node_path::basename(a).to_string()).unwrap_or_default();
-    let skip = if argv0 != "gmax" && args.get(1).map(String::as_str) == Some("gmax") { 2 } else { 1 };
+    let direct = args.first().is_some_and(crate::sys::process::named_gmax);
+    let skip = if !direct && args.get(1).map(String::as_str) == Some("gmax") { 2 } else { 1 };
     args.into_iter().skip(skip).collect()
 }
 
@@ -76,57 +76,43 @@ pub(crate) fn refuse(what: &str) -> i32 {
     2
 }
 
-/// The grepmax package's folder, where ONNX Runtime (`node_modules/onnxruntime-node`),
-/// the grammars, the plugin and `mlx-embed-server` are: `GMAX_PACKAGE_ROOT`
-/// (the launcher sets it), else found from this binary (a postinstall link
-/// inside the package, or the platform package beside or below it), else
-/// npm's global folder.
+/// Installed binaries use only the validated platform payload. Raw developer
+/// builds can still use their own checkout or the differential harness root.
 pub(crate) fn package_root() -> String {
-    if let Some(root) = std::env::var("GMAX_PACKAGE_ROOT").ok().filter(|v| !v.is_empty()) {
-        return root;
-    }
-    if let Some(root) = std::env::current_exe().ok().and_then(|e| std::fs::canonicalize(e).ok()).and_then(|e| package_root_above(&e)) {
-        return root.display().to_string();
-    }
-    global_package_root(std::env::var("APPDATA").ok(), &crate::sys::host::home_dir(), cfg!(windows))
-}
-
-/// The first folder above `exe` that is the grepmax package, or a
-/// `node_modules` holding it: `<grepmax>/dist/launcher.js` (the postinstall
-/// link), `<grepmax>/node_modules/grepmax-<platform>/gmaxd` and
-/// `<node_modules>/grepmax-<platform>/gmaxd`.
-fn package_root_above(exe: &std::path::Path) -> Option<std::path::PathBuf> {
-    let is_grepmax = |dir: &std::path::Path| {
-        std::fs::read_to_string(dir.join("package.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .is_some_and(|v| v.get("name").and_then(Value::as_str) == Some("grepmax"))
-    };
-    exe.ancestors().skip(1).find_map(|dir| {
-        if is_grepmax(dir) {
-            return Some(dir.to_path_buf());
-        }
-        let sibling = dir.join("grepmax");
-        (dir.file_name().is_some_and(|n| n == "node_modules") && is_grepmax(&sibling)).then_some(sibling)
-    })
-}
-
-/// npm's global folder is `{prefix}/lib/node_modules` on Unix, here with
-/// the prefix `~/.local`, and `{prefix}\node_modules` on Windows, with no
-/// `lib`, where the prefix is `%APPDATA%\npm`.
-fn global_package_root(appdata: Option<String>, home: &str, windows: bool) -> String {
-    if windows {
-        let appdata = appdata.filter(|v| !v.is_empty()).unwrap_or_else(|| format!(r"{home}\AppData\Roaming"));
-        return format!(r"{appdata}\npm\node_modules\grepmax");
-    }
-    format!("{home}/.local/lib/node_modules/grepmax")
+    crate::assets::root().display().to_string()
 }
 
 /// The hook names `gmax hook <name>` runs (`plugins/grepmax/hooks.json`).
-const HOOKS: &[&str] = &["start", "stop", "cwd-changed", "subagent-start", "pre-grep", "activity", "repo-status", "watch-lease"];
+const HOOKS: &[&str] = &["start", "stop", "droid-start", "droid-stop", "opencode-start", "opencode-stop", "opencode-skill", "cwd-changed", "subagent-start", "pre-grep", "activity", "repo-status", "watch-lease"];
 
 /// `gmax <argv>`; the process exit code.
 pub fn main(argv: Vec<String>) -> i32 {
+    // Internal npm handover probes. Never select a project, open a store
+    // or autostart a service while deciding whether a restart is allowed.
+    if argv.as_slice() == ["--service-start-allowed"] {
+        if ipc::daemon_start_denied_reason().is_some()
+            || std::env::var("GMAX_NO_DAEMON").as_deref() == Ok("1")
+            || std::env::var("GMAX_SECONDARY_STORE").as_deref() == Ok("1")
+        {
+            return 1;
+        }
+        println!("allowed");
+        return 0;
+    }
+    if argv.as_slice() == ["--service-version"] {
+        let pong = ipc::send(&serde_json::json!({"cmd": "ping"}), Some(3000));
+        if pong["ok"] != true { return 1; }
+        let Some(version) = pong["version"].as_str() else { return 1 };
+        println!("{version}");
+        return 0;
+    }
+    if argv.first().is_some_and(|s| s == "pdf") {
+        return crate::pdf::run(&argv[1..]);
+    }
+    // Storage management must work even when the current store cannot open.
+    if argv.first().is_some_and(|s| s == "storage") {
+        return crate::storage::run(&argv[1..]);
+    }
     if argv.first().map(String::as_str) == Some("hook") && argv.get(1).is_some_and(|h| HOOKS.contains(&h.as_str())) {
         return hooks::run(&argv[1..]);
     }
@@ -173,39 +159,5 @@ pub fn main(argv: Vec<String>) -> i32 {
         mcp::run(&inv)
     } else {
         refuse(&format!("{name} is not a gmax command; run gmax --help for the list"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{global_package_root, package_root_above};
-
-    #[test]
-    fn the_global_package_root_is_npms_global_folder() {
-        assert_eq!(global_package_root(None, "/home/ana", false), "/home/ana/.local/lib/node_modules/grepmax");
-        assert_eq!(
-            global_package_root(Some(r"C:\Users\ana\AppData\Roaming".into()), r"C:\Users\ana", true),
-            r"C:\Users\ana\AppData\Roaming\npm\node_modules\grepmax"
-        );
-        assert_eq!(global_package_root(None, r"C:\Users\ana", true), r"C:\Users\ana\AppData\Roaming\npm\node_modules\grepmax");
-    }
-
-    #[test]
-    fn the_package_root_is_found_above_the_binary() {
-        let dir = std::env::temp_dir().join(format!("gmax-package-root-{}", std::process::id()));
-        let modules = dir.join("lib").join("node_modules");
-        let grepmax = modules.join("grepmax");
-        let nested = grepmax.join("node_modules").join("grepmax-linux-x64-gnu");
-        let hoisted = modules.join("grepmax-linux-x64-gnu");
-        for d in [&grepmax.join("dist"), &nested, &hoisted] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        std::fs::write(grepmax.join("package.json"), r#"{"name":"grepmax"}"#).unwrap();
-        std::fs::write(nested.join("package.json"), r#"{"name":"grepmax-linux-x64-gnu"}"#).unwrap();
-        assert_eq!(package_root_above(&grepmax.join("dist").join("launcher.js")), Some(grepmax.clone()));
-        assert_eq!(package_root_above(&nested.join("gmaxd")), Some(grepmax.clone()));
-        assert_eq!(package_root_above(&hoisted.join("gmaxd")), Some(grepmax.clone()));
-        assert_eq!(package_root_above(&dir.join("gmaxd")), None);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -149,6 +149,7 @@ impl WatcherStore {
     /// `getDb()`: `<home>/cache/watchers.lmdb`, its folder made first. Opened
     /// whatever the daemon's containment or disk state, as Node opens it.
     pub fn open(home: &Path) -> Result<Self> {
+        crate::storage::ordinary(home.join("cache"))?;
         let dir = home.join("cache");
         std::fs::create_dir_all(&dir)?;
         Self::open_at(&dir.join("watchers.lmdb"), std::process::id() as f64)

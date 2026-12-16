@@ -56,6 +56,28 @@ unsafe impl Sync for Env {}
 
 impl Env {
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
+        crate::storage::ordinary(path)?;
+        Self::open_path(path, read_only, 0o664)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_encrypted(permit: &crate::storage::DatabasePermit<'_>) -> Result<Self> {
+        let path = permit.metadata()?;
+        let env = Self::open_path(&path, false, 0o600)?;
+        permit.check()?;
+        Ok(env)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sync_encrypted(&self) -> Result<()> {
+        if self.wrote.load(Ordering::Relaxed) {
+            // SAFETY: the supervised worker still owns the environment.
+            check(unsafe { mdb_env_sync(self.env, 1) }, "mdb_env_sync")?;
+        }
+        Ok(())
+    }
+
+    fn open_path(path: &Path, read_only: bool, mode: libc::c_uint) -> Result<Self> {
         let c_path = CString::new(path.as_os_str().as_encoded_bytes())?;
         let mut env = ptr::null_mut();
         unsafe {
@@ -71,7 +93,7 @@ impl Env {
                 } else {
                     flags |= MDB_OVERLAPPINGSYNC | MDB_PREVSNAPSHOT;
                 }
-                check(mdb_env_open(env, c_path.as_ptr(), flags, 0o664), "mdb_env_open")?;
+                check(mdb_env_open(env, c_path.as_ptr(), flags, mode), "mdb_env_open")?;
                 let mut got: c_uint = 0;
                 check(mdb_env_get_flags(env, &mut got), "mdb_env_get_flags")?;
                 let mut dead = 0;

@@ -74,7 +74,11 @@ pub fn tool_error(prefix: &str, f: &Failure) -> Value {
 /// checks around the stage).
 pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
     let start = std::time::Instant::now();
-    let project_root = crate::cli::project::find_project_root(&crate::cli::home::cwd());
+    let cwd = crate::cli::home::cwd();
+    if !args.contains_key("root") && crate::walk::private::blocked(&cwd) {
+        return err(crate::walk::private::READ_REFUSAL);
+    }
+    let project_root = crate::cli::project::find_project_root(&cwd);
     let mut target = project_root.clone();
     if let Err(e) = exec.check() {
         return failed(name, &args, start, &e, &target);
@@ -89,7 +93,11 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
                     Ok(p) => p,
                     Err(e) => return failed(name, &args, start, &e, &target),
                 };
-                projects.extend(exec::store_inventory().into_iter().flat_map(|s| s.projects));
+                let inventory = match exec::store_inventory() {
+                    Ok(stores) => stores,
+                    Err(e) => return err(&format!("Tool failed: {e}")),
+                };
+                projects.extend(inventory.into_iter().flat_map(|s| s.projects));
                 let mut unique: Vec<Project> = vec![];
                 for p in projects {
                     if !unique.iter().any(|u| u.root() == p.root()) {
@@ -161,7 +169,9 @@ pub fn call(name: &str, mut args: Map<String, Value>, exec: &Exec) -> Value {
 
 fn failed(name: &str, args: &Map<String, Value>, start: std::time::Instant, message: &str, root: &str) -> Value {
     let result = err(&format!("Tool failed: {message}"));
-    exec::log_tool_call(name, args, start, &result, root);
+    if !matches!(message, crate::storage::REFUSAL | crate::storage::ROUTE_ERROR | crate::walk::private::READ_REFUSAL) {
+        exec::log_tool_call(name, args, start, &result, root);
+    }
     result
 }
 
@@ -171,7 +181,7 @@ fn list_projects(ctx: &StoreCtx, args: &Map<String, Value>) -> Result<Value, Fai
 }
 
 fn list_projects_text(ctx: &StoreCtx, args: &Map<String, Value>) -> Result<Value, String> {
-    let inventory = if args.contains_key("root") { vec![] } else { exec::store_inventory() };
+    let inventory = if args.contains_key("root") { vec![] } else { exec::store_inventory()? };
     let mut projects: Vec<&Project> = ctx.projects.iter().collect();
     projects.extend(inventory.iter().filter(|s| s.home != ctx.home).flat_map(|s| s.projects.iter()));
     if projects.is_empty() && inventory.is_empty() {

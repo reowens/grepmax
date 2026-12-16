@@ -126,23 +126,9 @@ pub struct Context {
     pub last_indexed: Option<String>,
 }
 
-/// `readStores(file)`: entries with a string prefix and home; anything
-/// unreadable is none.
-fn read_stores(file: &Path) -> Vec<String> {
-    let Ok(raw) = std::fs::read(file) else { return Vec::new() };
-    let Ok(parsed) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&raw)) else { return Vec::new() };
-    let Some(stores) = parsed.get("stores").and_then(Value::as_array) else { return Vec::new() };
-    stores
-        .iter()
-        .filter(|s| s.get("prefix").is_some_and(Value::is_string) && s.get("home").is_some_and(Value::is_string))
-        .filter_map(|s| s["prefix"].as_str().map(str::to_string))
-        .collect()
-}
-
 /// `within(child, parent)` of `stores.ts`.
 pub(crate) fn within(child: &str, parent: &str) -> bool {
-    let rel = node_path::relative(parent, child);
-    rel.is_empty() || (!rel.starts_with("..") && !node_path::is_absolute(&rel))
+    node_path::is_path_within(parent, child)
 }
 
 /// `candidates(target)` of `stores.ts`: the path, its real path, and the
@@ -180,7 +166,8 @@ pub(crate) fn candidates(target: &str) -> Vec<String> {
 /// holds any candidate. An offline store is not primary either, so the
 /// volume check does not change the answer.
 fn is_primary(target: &str, stores_file: &Path) -> bool {
-    let prefixes: Vec<String> = read_stores(stores_file).iter().map(|p| node_path::resolve(p)).collect();
+    let Ok(routes) = crate::storage::routes(stores_file) else { return false };
+    let prefixes: Vec<_> = routes.into_iter().map(|s| s.prefix).collect();
     if prefixes.is_empty() {
         return true;
     }
@@ -191,6 +178,9 @@ fn is_primary(target: &str, stores_file: &Path) -> bool {
 /// holds the checkout. `stores_file` is `storesFilePath()`, under the user's
 /// home, and `secondary` is `GMAX_SECONDARY_STORE === "1"`.
 pub fn select_context(home: &str, cwd: &str, stores_file: &Path, secondary: bool) -> Result<Context, Fail> {
+    if crate::walk::private::blocked(cwd) {
+        return Err(fail("no_coverage"));
+    }
     let checkout = realpath(cwd).map_err(io_fail)?;
     match std::fs::metadata(stores_file) {
         Ok(md) if md.len() > LIMIT_FRAME_BYTES => return Err(fail("store_unavailable")),
@@ -198,7 +188,7 @@ pub fn select_context(home: &str, cwd: &str, stores_file: &Path, secondary: bool
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(io_fail(e)),
     }
-    if !is_primary(&checkout, stores_file) || secondary {
+    if crate::storage::ordinary(home).is_err() || !is_primary(&checkout, stores_file) || secondary {
         return Err(fail("store_unavailable"));
     }
     let registry = node_path::join(home, "projects.json");
@@ -213,11 +203,11 @@ pub fn select_context(home: &str, cwd: &str, stores_file: &Path, secondary: bool
     let mut roots: Vec<(String, String, Option<String>)> = Vec::new();
     for project in &projects {
         let Some(wire) = project.get("root").and_then(Value::as_str) else { continue };
-        if !project.is_object() || !node_path::is_absolute(wire) || project.get("status").and_then(Value::as_str) == Some("error") {
+        if !project.is_object() || !node_path::is_absolute(wire) || matches!(project.get("status").and_then(Value::as_str), Some("registered" | "error")) {
             continue;
         }
         let Ok(root) = realpath(wire) else { continue };
-        if inside(&root, &checkout) {
+        if inside(&root, &checkout) && !crate::walk::private::blocked(wire) {
             roots.push((root, wire.to_string(), indexed_at(project.get("lastIndexed"))));
         }
     }
@@ -258,6 +248,9 @@ fn resolve_paths(value: Option<&Value>, ctx: &Context, limit: usize, allow_missi
         };
         if !asked.contains(&input) {
             asked.push(input);
+        }
+        if crate::walk::private::target_blocked(input) {
+            return Err(no());
         }
         let real = match realpath(input) {
             Ok(r) => r,
@@ -446,6 +439,7 @@ pub fn canonical_pointer(input: &str, ctx: &Context) -> Option<String> {
     (inside(&ctx.checkout, &real)
         && inside(&ctx.root, &real)
         && is_md(&real)
+        && crate::walk::private::source_readable(input, &real)
         && std::fs::metadata(&real).is_ok_and(|m| m.is_file()))
     .then_some(real)
 }

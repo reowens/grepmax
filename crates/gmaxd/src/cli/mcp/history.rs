@@ -77,8 +77,9 @@ fn meta_files(ctx: &StoreCtx, prefix: &str) -> anyhow::Result<Vec<(String, f64)>
         return Ok(files);
     }
     let cache = crate::meta::MetaCache::open(&path, true)?;
+    let mut visibility = crate::walk::private::ReadVisibility::default();
     cache.for_each_entry(|p, entry| {
-        if p.starts_with(prefix) {
+        if p.starts_with(prefix) && visibility.allows(p) {
             files.push((p.to_string(), entry.mtime_ms().unwrap_or(f64::NAN)));
         }
         Ok(())
@@ -103,11 +104,13 @@ fn changed_files(reference: Option<&str>, cwd: &str) -> Vec<String> {
     let Some(output) = output else { return vec![] };
     let Some(top) = git(&["rev-parse", "--show-toplevel"]) else { return vec![] };
     let top = crate::rank::js_trim(&top).to_string();
+    let mut visibility = crate::walk::private::ReadVisibility::default();
     let files: IndexSet<String> = output
         .split('\n')
         .map(crate::rank::js_trim)
         .filter(|f| !f.is_empty())
         .map(|f| crate::paths::resolve(&top, f))
+        .filter(|f| visibility.allows(f))
         .collect();
     files.into_iter().collect()
 }

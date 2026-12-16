@@ -124,6 +124,9 @@ pub fn semantic_search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>) -
                 node_path::basename(&here)
             )));
         };
+        if proj.entry.status.as_deref() == Some("registered") {
+            return Ok(err("Registered without indexing. Run gmax index to start indexing."));
+        }
         if proj.raw.get("status") == Some(&json!("pending")) || proj.raw.get("chunkCount") == Some(&json!(0)) {
             return Ok(err("Project not indexed yet. It is registered; search works once indexing finishes (see `gmax status`)."));
         }
@@ -244,11 +247,12 @@ fn search(exec: &Exec, ctx: &StoreCtx, args: &Map<String, Value>, query: &str, a
     };
     let found = exec::read_store(ctx, "search", &mut || exec::send_mcp_command(exec, &cmd, 60_000), &mut in_process, &mut render, Some(&search_error))?;
     let Some(Found { data, warnings }) = found else { return Ok(err(&format!("gmax: semantic_search {}", exec::NO_LOCAL_SEARCH))) };
+    let mut visibility = crate::walk::private::ReadVisibility::default();
     let data: Vec<Value> = data
         .into_iter()
         .filter(|r| {
             let candidate = chunk_abs_path(r);
-            !candidate.is_empty() && allowed.iter().any(|root| node_path::is_path_within(root, &candidate))
+            allowed.iter().any(|root| node_path::is_path_within(root, &candidate)) && visibility.allows(&candidate)
         })
         .collect();
     let notes: Vec<&String> = warnings.iter().filter(|w| !w.is_empty()).collect();

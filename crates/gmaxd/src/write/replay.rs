@@ -134,6 +134,7 @@ pub fn run(args: &[(String, String)]) -> Result<()> {
         args.iter().find(|(a, _)| a == k).map(|(_, v)| v.clone()).ok_or_else(|| anyhow!("--{k} is required\n{USAGE}"))
     };
     let store = get("store")?;
+    crate::storage::lance(&store)?;
     let states = get("states")?;
     let id_index = args.iter().any(|(k, v)| k == "id-index" && v != "0");
     let embedder = Embedder::new(Path::new(&get("models")?), Path::new(&get("ort-lib")?))?;

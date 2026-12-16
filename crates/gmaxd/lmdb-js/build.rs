@@ -1,11 +1,11 @@
-//! Compiles liblmdb from lmdb-js 3.5.12 (`node_modules/lmdb` in the gmax
-//! repo, or `GMAX_LMDB_JS_DIR`) with `MDB_MAXKEYSIZE=0` and `MDB_USE_ROBUST`,
+//! Compiles liblmdb from the vendored lmdb-js 3.5.12 subset or a verified
+//! `GMAX_LMDB_JS_DIR` override with `MDB_MAXKEYSIZE=0` and `MDB_USE_ROBUST`,
 //! as its binding.gyp does on Linux. Every source is checked against the
 //! 3.5.12 release's checksum, so a package upgrade cannot change the on-disk
 //! or lock-file format unnoticed. Its LZ4 (`dependencies/lz4/lib`), also
 //! pinned, is compiled through `lz4js.c`.
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 const PINNED: &[(&str, &str)] = &[
     ("dependencies/lmdb/libraries/liblmdb/mdb.c", "24f71e088da67e76eebacf11e201a8524cdc8b7e614de7a87189f833eca409b4"),
@@ -19,25 +19,43 @@ const PINNED: &[(&str, &str)] = &[
     ("dependencies/lz4/lib/lz4.h", "774f26afe507c3ea4e781faca51dfcad719f60804526cef7fe223e3c3e534eef"),
 ];
 
-fn sha256(path: &Path) -> String {
-    let out = Command::new("sha256sum").arg(path).output().expect("sha256sum");
-    String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap_or("").to_string()
+fn verify_input(root: &Path, relative: &str, expected: &str) {
+    let file = root.join(relative);
+    // The override root may be a package-manager link. Require plain files
+    // and directories below it so includes cannot escape the selected tree.
+    let mut path = root.to_path_buf();
+    for component in Path::new(relative).components() {
+        path.push(component);
+        let kind = path
+            .symlink_metadata()
+            .unwrap_or_else(|err| {
+                panic!("{}: {err} (expected {} with SHA-256 {expected})", path.display(), file.display())
+            })
+            .file_type();
+        assert!(
+            if path == file { kind.is_file() } else { kind.is_dir() },
+            "invalid lmdb-js input at {} (expected {} with SHA-256 {expected})",
+            path.display(), file.display()
+        );
+    }
+    let bytes = std::fs::read(&file)
+        .unwrap_or_else(|err| panic!("{}: {err} (expected SHA-256 {expected})", file.display()));
+    let actual: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(actual == expected, "{}: expected SHA-256 {expected}, got {actual}", file.display());
+    println!("cargo:rerun-if-changed={}", file.display());
 }
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let lmdb_js = std::env::var("GMAX_LMDB_JS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| manifest.join("../../../node_modules/lmdb"));
+    let lmdb_js = match std::env::var_os("GMAX_LMDB_JS_DIR") {
+        Some(dir) => {
+            assert!(!dir.is_empty(), "GMAX_LMDB_JS_DIR must name the lmdb-js 3.5.12 source directory");
+            std::path::absolute(&dir).expect("resolve GMAX_LMDB_JS_DIR")
+        }
+        None => manifest.join("vendor/lmdb-js-3.5.12"),
+    };
     for (rel, sum) in PINNED {
-        let file = lmdb_js.join(rel);
-        assert!(
-            file.exists(),
-            "{} not found; run pnpm install in the gmax repo or set GMAX_LMDB_JS_DIR to lmdb-js 3.5.12",
-            file.display()
-        );
-        assert_eq!(&sha256(&file), sum, "{} is not lmdb-js 3.5.12's", file.display());
-        println!("cargo:rerun-if-changed={}", file.display());
+        verify_input(&lmdb_js, rel, sum);
     }
     let src = lmdb_js.join("dependencies/lmdb/libraries/liblmdb");
     cc::Build::new()

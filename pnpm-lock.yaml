@@ -179,10 +179,6 @@ overrides:
 importers:
 
   .:
-    dependencies:
-      onnxruntime-node:
-        specifier: 1.30.0
-        version: 1.30.0
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.10
@@ -256,6 +252,9 @@ importers:
       numkong:
         specifier: ^7.8.7
         version: 7.8.7
+      onnxruntime-node:
+        specifier: 1.30.0
+        version: 1.30.0
       openai:
         specifier: 7.69.0
         version: 7.69.0(undici@8.12.3)(zod@4.6.7)

@@ -1,41 +1,19 @@
-//! `src/commands/droid.ts`: `gmax install-droid` writes the daemon hook
-//! scripts and the skill under `~/.factory` and merges the hooks into its
+//! `src/commands/droid.ts`: `gmax install-droid` registers native session
+//! hooks and writes the skill under `~/.factory` and merges the hooks into its
 //! settings.json; `gmax uninstall-droid` takes back only gmax's entries.
 
-use super::install_util::{exists, home, join, js_string_of, js_trim, load_skill, mkdirp, parse_json, read, resolve_gmax_bin, rm_rf, truthy, write, JsError, Stop};
+use super::install_util::{exists, home, join, js_trim, load_skill, mkdirp, parse_json, read, truthy, write, JsError, Stop};
 use crate::cli::out::{log, warn};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-const START_SCRIPT: &str = r##"const { execFileSync } = require("child_process");
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
+// SHA-256 of the two retired templates, with the installation path normalized.
+const LEGACY_START: &str = "bb9d2dff7a4690437dc90758e3042eb53bafc042c16f8c72c6be95d5657c9e3c";
+const LEGACY_STOP: &str = "07f2d88380fd97482556b84c336b822edf2ddccbd00962084c8b2b8c729071d9";
 
-const BIN = "@GMAX_BIN@";
-
-function resolveGmax() {
-  if (fs.existsSync(BIN)) return BIN;
-  try {
-    return require("child_process").execSync("which gmax", { encoding: "utf-8" }).trim();
-  } catch { return null; }
-}
-
-function isProjectRegistered() {
-  try {
-    const projectsPath = path.join(os.homedir(), ".gmax", "projects.json");
-    const projects = JSON.parse(fs.readFileSync(projectsPath, "utf-8"));
-    const cwd = process.cwd();
-    return projects.some((p) => cwd.startsWith(p.root));
-  } catch { return false; }
-}
-
-const bin = resolveGmax();
-if (bin && isProjectRegistered() && process.env.GMAX_NO_DAEMON !== "1") {
-  try { execFileSync(bin, ["watch", "--daemon", "-b"], { timeout: 5000, stdio: "ignore" }); } catch {}
-}"##;
-
-const STOP_SCRIPT: &str = r##"const { execFileSync } = require("child_process");
-try { execFileSync("gmax", ["watch", "stop", "--all"], { stdio: "ignore", timeout: 5000 }); } catch {}"##;
+const EVENTS: [(&str, &str, &str); 2] = [
+    ("SessionStart", "gmax_start.js", "gmax hook droid-start"),
+    ("SessionEnd", "gmax_stop.js", "gmax hook droid-stop"),
+];
 
 pub fn install_cmd() -> i32 {
     super::install_util::finish(install())
@@ -89,63 +67,87 @@ fn load_settings(settings_path: &str) -> Result<Value, JsError> {
     })
 }
 
-/// `v[key]` on a value that is not null or undefined.
-fn prop(v: &Value, key: &str) -> Option<Value> {
-    match v {
-        Value::Object(m) => m.get(key).cloned(),
-        Value::Array(a) => key.parse::<usize>().ok().and_then(|i| a.get(i).cloned()),
-        Value::String(s) => key.parse::<usize>().ok().and_then(|i| s.encode_utf16().nth(i)).map(|u| Value::String(String::from_utf16_lossy(&[u]))),
-        _ => None,
+// Only edit commands owned by this integration, even when the same entry
+// also contains user commands. Keep unrelated matchers and events intact.
+fn reconcile(settings: &mut Value, dir: &str, install: bool) -> Result<bool, JsError> {
+    let obj = settings.as_object_mut().ok_or_else(|| JsError::error("Expected a Droid settings object"))?;
+    if !truthy(obj.get("hooks")) {
+        if !install { return Ok(false); }
+        obj.insert("hooks".into(), json!({}));
     }
-}
-
-/// `v[key]`, throwing as V8 does when `v` is null or undefined.
-fn read_prop(v: Option<&Value>, key: &str) -> Result<Option<Value>, JsError> {
-    match v {
-        None => Err(JsError::type_error(format!("Cannot read properties of undefined (reading '{key}')"))),
-        Some(Value::Null) => Err(JsError::type_error(format!("Cannot read properties of null (reading '{key}')"))),
-        Some(v) => Ok(prop(v, key)),
-    }
-}
-
-/// `obj[key] = value` in strict mode on a value that is not an object.
-fn cannot_create(key: &str, on: &Value) -> JsError {
-    JsError::type_error(format!("Cannot create property '{key}' on {} '{}'", super::install_util::js_type(on), js_string_of(on)))
-}
-
-/// `mergeHooks(existing, incoming)`: incoming entries whose first command
-/// is not already present are appended to their event.
-fn merge_hooks(existing: Option<&Value>, incoming: Vec<(&str, Value)>) -> Result<Value, JsError> {
-    let mut merged = if truthy(existing) { existing.cloned().unwrap() } else { json!({}) };
-    for (event, entry) in incoming {
-        let current_value = prop(&merged, event);
-        let mut current = match current_value {
-            Some(Value::Array(a)) => a,
-            v if truthy(v.as_ref()) => return Err(JsError::type_error("current.some is not a function")),
-            _ => vec![],
-        };
-        let cmd = entry["hooks"][0]["command"].clone();
-        let mut present = false;
-        for c in &current {
-            let hooks = read_prop(Some(c), "hooks")?;
-            let first = read_prop(hooks.as_ref(), "0")?;
-            if read_prop(first.as_ref(), "command")?.as_ref() == Some(&cmd) {
-                present = true;
-                break;
-            }
-        }
-        if !present {
-            current.push(entry);
-        }
-        match &mut merged {
-            Value::Object(m) => {
-                m.insert(event.to_string(), Value::Array(current));
-            }
-            Value::Array(_) => {}
-            other => return Err(cannot_create(event, other)),
+    let events = obj.get_mut("hooks").and_then(Value::as_object_mut)
+        .ok_or_else(|| JsError::error("Expected a Droid hooks object"))?;
+    let mut changed = false;
+    for (event, script, command) in EVENTS {
+        if !install && !events.contains_key(event) { continue; }
+        let entries = events.entry(event).or_insert_with(|| json!([])).as_array_mut()
+            .ok_or_else(|| JsError::error(format!("Expected an array for {event}")))?;
+        let old = format!("node \"{}\"", join(&[dir, script]));
+        let mut found = false;
+        let mut removed = false;
+        entries.retain_mut(|entry| {
+            let matcher = entry.get("matcher").filter(|m| !m.is_null());
+            if (event == "SessionStart" && matcher.and_then(Value::as_str) != Some("startup|resume"))
+                || (event == "SessionEnd" && matcher.is_some()) { return true; }
+            let Some(hooks) = entry.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
+            let before = hooks.len();
+            hooks.retain_mut(|hook| {
+                if hook.get("type").is_some_and(|t| t.as_str() != Some("command")) { return true; }
+                let Some(cmd) = hook.get("command").and_then(Value::as_str) else { return true };
+                if cmd != command && cmd != old { return true; }
+                if !install || found {
+                    removed = true;
+                    return false;
+                }
+                found = true;
+                if cmd != command {
+                    hook["command"] = json!(command);
+                    changed = true;
+                }
+                true
+            });
+            before == 0 || !hooks.is_empty()
+        });
+        changed |= removed;
+        if install && !found {
+            let mut entry = json!({});
+            if event == "SessionStart" { entry["matcher"] = json!("startup|resume"); }
+            entry["hooks"] = json!([{"type":"command", "command":command, "timeout":10}]);
+            entries.push(entry);
+            changed = true;
+        } else if removed && entries.is_empty() {
+            events.shift_remove(event);
         }
     }
-    Ok(merged)
+    if changed && events.is_empty() { obj.shift_remove("hooks"); }
+    Ok(changed)
+}
+
+// Never recursively delete a user hook directory or remove a customized
+// script. Clean up only after settings have been saved successfully.
+fn retire_scripts(dir: &str, settings: &Value) {
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return; }
+    let remaining = settings.to_string();
+    for (_, script, _) in EVENTS {
+        let path = join(&[dir, script]);
+        if remaining.contains(script) || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 65536) {
+            continue;
+        }
+        let Ok(mut text) = fs::read_to_string(&path) else { continue };
+        let expected = if script == "gmax_start.js" {
+            let Some((prefix, tail)) = text.split_once("const BIN = \"") else { continue };
+            let Some((_, rest)) = tail.split_once("\";\n") else { continue };
+            text = format!("{prefix}const BIN = \"@GMAX_BIN@\";\n{rest}");
+            LEGACY_START
+        } else { LEGACY_STOP };
+        let digest: String = Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        if digest == expected {
+            let _ = fs::remove_file(path);
+        }
+    }
+    let _ = fs::remove_dir(dir);
 }
 
 /// `installPlugin()`.
@@ -153,35 +155,16 @@ pub fn install() -> Result<(), Stop> {
     let root = droid_root()?;
     let settings_path = join(&[&root, "settings.json"]);
     let mut settings = load_settings(&settings_path)?;
-    let gmax_bin = resolve_gmax_bin(true);
     let hooks_dir = join(&[&root, "hooks", "gmax"]);
     let skills_dir = join(&[&root, "skills", "gmax"]);
-    let start_js = join(&[&hooks_dir, "gmax_start.js"]);
-    let stop_js = join(&[&hooks_dir, "gmax_stop.js"]);
-    write_if_changed(&start_js, &START_SCRIPT.replace("@GMAX_BIN@", &gmax_bin))?;
-    write_if_changed(&stop_js, STOP_SCRIPT)?;
+    reconcile(&mut settings, &hooks_dir, true)?;
+    settings["enableHooks"] = json!(true);
+    settings["allowBackgroundProcesses"] = json!(true);
     let skill = load_skill(&["---", "name: gmax", "description: Semantic code search.", "---", "", "Use `gmax \"query\" --agent` for semantic search."]);
     write_if_changed(&join(&[&skills_dir, "SKILL.md"]), js_trim(&skill))?;
 
-    let command = |script: &str| json!({ "type": "command", "command": format!("node \"{script}\""), "timeout": 10 });
-    let incoming = vec![
-        ("SessionStart", json!({ "matcher": "startup|resume", "hooks": [command(&start_js)] })),
-        ("SessionEnd", json!({ "hooks": [command(&stop_js)] })),
-    ];
-    match &mut settings {
-        Value::Object(m) => {
-            m.insert("enableHooks".into(), Value::Bool(true));
-            m.insert("allowBackgroundProcesses".into(), Value::Bool(true));
-            let merged = merge_hooks(m.get("hooks"), incoming)?;
-            m.insert("hooks".into(), merged);
-        }
-        Value::Array(_) => {
-            merge_hooks(None, incoming)?;
-        }
-        Value::Null => return Err(JsError::type_error("Cannot set properties of null (setting 'enableHooks')").into()),
-        other => return Err(cannot_create("enableHooks", other).into()),
-    }
     save_settings(&settings_path, &settings)?;
+    retire_scripts(&hooks_dir, &settings);
     log("✅ gmax installed for Factory Droid (Hooks + Skill)");
     Ok(())
 }
@@ -192,117 +175,26 @@ fn save_settings(settings_path: &str, settings: &Value) -> Result<(), JsError> {
     write(settings_path, &super::jsobj::js_pretty(settings))
 }
 
-/// `isGmaxHookEntry(entry, hooksDir)`.
-fn is_gmax_entry(entry: &Value, hooks_dir: &str) -> Result<bool, JsError> {
-    if entry.is_null() {
-        return Err(JsError::type_error("Cannot read properties of null (reading 'hooks')"));
-    }
-    let list = match prop(entry, "hooks") {
-        None | Some(Value::Null) => return Ok(false),
-        Some(Value::Array(list)) => list,
-        Some(_) => return Err(JsError::type_error("_a.some is not a function")),
-    };
-    for h in &list {
-        if h.is_null() {
-            return Err(JsError::type_error("Cannot read properties of null (reading 'command')"));
-        }
-        let hit = match prop(h, "command") {
-            None | Some(Value::Null) => false,
-            Some(Value::String(s)) => s.contains(hooks_dir),
-            Some(Value::Array(items)) => items.iter().any(|i| i.as_str() == Some(hooks_dir)),
-            Some(_) => return Err(JsError::type_error("_a.includes is not a function")),
-        };
-        if hit {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// `entries.filter((e) => !isGmaxHookEntry(e, hooksDir))`.
-fn kept_entries(entries: &Value, hooks_dir: &str) -> Result<(Vec<Value>, bool), JsError> {
-    let Value::Array(list) = entries else { return Err(JsError::type_error("entries.filter is not a function")) };
-    let mut kept = vec![];
-    for e in list {
-        if !is_gmax_entry(e, hooks_dir)? {
-            kept.push(e.clone());
-        }
-    }
-    let changed = kept.len() != list.len();
-    Ok((kept, changed))
-}
-
-/// `removeGmaxHooks(settings, hooksDir)`: whether any entry went.
-fn remove_gmax_hooks(settings: &mut Value, hooks_dir: &str) -> Result<bool, JsError> {
-    let m = match settings {
-        Value::Null => return Err(JsError::type_error("Cannot read properties of null (reading 'hooks')")),
-        Value::Object(m) => m,
-        _ => return Ok(false),
-    };
-    if !truthy(m.get("hooks")) {
-        return Ok(false);
-    }
-    let mut changed = false;
-    let empty = match m.get_mut("hooks").unwrap() {
-        Value::Object(events) => {
-            let mut out = Map::new();
-            for (event, entries) in events.iter() {
-                let (kept, gone) = kept_entries(entries, hooks_dir)?;
-                changed |= gone;
-                if !kept.is_empty() {
-                    out.insert(event.clone(), Value::Array(kept));
-                }
-            }
-            *events = out;
-            events.is_empty()
-        }
-        Value::Array(slots) => {
-            // Deleting an index leaves a hole, which JSON writes as null.
-            let mut holes = 0;
-            for slot in slots.iter_mut() {
-                let (kept, gone) = kept_entries(slot, hooks_dir)?;
-                changed |= gone;
-                if kept.is_empty() {
-                    *slot = Value::Null;
-                    holes += 1;
-                } else {
-                    *slot = Value::Array(kept);
-                }
-            }
-            holes == slots.len()
-        }
-        Value::String(_) => return Err(JsError::type_error("entries.filter is not a function")),
-        _ => true,
-    };
-    if empty {
-        m.shift_remove("hooks");
-    }
-    Ok(changed)
-}
-
 /// `uninstallPlugin()`.
 pub fn uninstall() -> Result<(), Stop> {
     let root = droid_root()?;
     let hooks_dir = join(&[&root, "hooks", "gmax"]);
     let skills_dir = join(&[&root, "skills", "gmax"]);
     let settings_path = join(&[&root, "settings.json"]);
-    if exists(&hooks_dir) {
-        rm_rf(&hooks_dir)?;
+    if std::fs::symlink_metadata(&skills_dir).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_file(join(&[&skills_dir, "SKILL.md"]));
+        let _ = std::fs::remove_dir(&skills_dir);
     }
-    if exists(&skills_dir) {
-        rm_rf(&skills_dir)?;
-    }
-    if exists(&settings_path) {
-        let cleaned = load_settings(&settings_path).and_then(|mut settings| {
-            if remove_gmax_hooks(&mut settings, &hooks_dir)? {
-                save_settings(&settings_path, &settings)?;
-                log("✅ Removed gmax hooks from settings.json");
-            }
-            Ok(())
-        });
-        if let Err(e) = cleaned {
-            warn(&format!("⚠️  Skipped settings cleanup: {}", e.message));
+    let cleaned = load_settings(&settings_path).and_then(|mut settings| {
+        if reconcile(&mut settings, &hooks_dir, false)? {
+            save_settings(&settings_path, &settings)?;
+            log("✅ Removed gmax hooks from settings.json");
         }
+        retire_scripts(&hooks_dir, &settings);
+        Ok(())
+    });
+    if let Err(e) = cleaned {
+        warn(&format!("⚠️  Skipped settings cleanup: {}", e.message));
     }
     log("✅ gmax removed from Factory Droid");
     Ok(())

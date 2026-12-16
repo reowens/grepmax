@@ -148,6 +148,15 @@ describe("launchEnv", () => {
 });
 
 describe("resolveNative", () => {
+  it("verifies preflight without a version subprocess or cache write", () => {
+    install("#!/bin/sh\nexit 1\n");
+    const options = { root, key: KEY, readOnly: true };
+    expect(resolveNative(options).kind).toBe("native");
+    corrupt();
+    expect(resolveNative(options).kind).toBe("unavailable");
+    expect(fs.existsSync(path.join(root, STAMP_PATH))).toBe(false);
+  });
+
   it("runs the verified binary and stamps it", () => {
     install(VERSION_SCRIPT);
     expect(resolveNative({ root, key: KEY })).toEqual({

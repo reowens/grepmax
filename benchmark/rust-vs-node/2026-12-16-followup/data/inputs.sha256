@@ -1,0 +1,9 @@
+684a5fa18cfa161851f8284eb475f2587db3fd8d0ce0a435191a0dd974cb16d7  benchmark/rust-vs-node/queries.json
+e79a8b861153af28489982bfc2a1412ca9a3864c63ce4efd80783cce2ac9fa26  express.tgz
+b06f51220fe2a6e66af19f22d787cc8d4fcb75353d8da8a30c7376d3eac58890  lodash.tgz
+ffb75a925ba05e47b235bb66e3e3911714a80b328a9c9425539feb204aa32a23  stage/linux-x64-gnu/lib/libonnxruntime.so.1
+3a27c53213858379e4938858d8c72711f3792dd2c00cf1bd08cd65d23b8b36ae  shared/models/onnx-community/granite-embedding-small-english-r2-ONNX/onnx/model_q4.onnx
+a3fad524afc3f060216a8ddbb1ac89c9b6498fba8995b5718bde879076a2e9ba  shared/models/onnx-community/granite-embedding-small-english-r2-ONNX/onnx/model_quantized.onnx
+feeb83348dcb033bc6b9d2e1f7906ca9eb2d122845000c9416d894d7c2927149  shared/models/onnx-community/granite-embedding-small-english-r2-ONNX/tokenizer.json
+bf220582767b501f17fc8a9b484f92f43c7756908ea87f7ac5053682be495ded  shared/models/ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/onnx/model_int8.onnx
+594291000b476c98ed600cbb1914ff128c79642a9433aac86213c7a5562d7c1a  shared/models/ryandono/mxbai-edge-colbert-v0-17m-onnx-int8/tokenizer.json

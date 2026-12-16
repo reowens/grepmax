@@ -999,15 +999,16 @@ remote run. `npm version patch` stages version metadata and invokes the version
 hook, so do not use it as a read-only readiness command.
 
 Publication uses the existing manually dispatched `.github/workflows/release.yml`
-for the reviewed archive and source receipt. It publishes the 7 native
-`grepmax-<platform>` packages before `grepmax`: `scripts/build-gmaxd.sh` builds each
-platform from 1 `git archive` export, `scripts/smoke-gmaxd.sh` and
-`scripts/stage-gmaxd.cjs` write its proof, `scripts/assemble-gmaxd.mjs --release` packs
-all 7 under the rules in `scripts/gmaxd-acceptance.cjs`, and `scripts/release-draft.cjs`
-attaches their archives to the draft with their digests in the receipt. This is the sole CI exception;
-additional checks and Depot builds are not part of publication. The hook pushes
-versions without publishing or installing. Installation and normal daemon
-handover use the explicit `scripts/postrelease.sh --install` path.
+for the reviewed archive and source receipt. `scripts/assemble-gmaxd.mjs --release`
+assembles the targets defined by `scripts/gmaxd-acceptance.cjs`.
+`scripts/release-draft.cjs` prepares the platform archives, records their
+digests in the receipt and packs one npm package, `grepmax`. The workflow
+makes the verified GitHub release files available before publishing the
+npm package. Both the [direct installer](scripts/install.sh) and npm setup
+download only the matching host archive. This is the sole CI exception.
+Additional checks and Depot builds are outside publication. The version
+hook pushes versions without publishing or installing. Installation and
+normal daemon handover use the explicit `scripts/postrelease.sh --install` path.
 
 The Python audit uses Python 3.11+ standard-library TOML/HTTP support and OSV; it installs
 no packages and loads no models. Network failures or incomplete responses fail the gate.
@@ -1018,41 +1019,39 @@ in `pyproject.toml` when refreshing the lock. Opt-in HTTP compatibility tests ru
 run the model-loading lifespan. Only the cached small embedding model may be used for
 the separate real embedding smoke; the large-model hard stop still applies.
 
-The daemon restart is the step that makes a release actually live. The global install only updates
-the binary on PATH; a daemon spawned from the old one keeps serving the socket, so every command
-still talks to the previous build until something forces a handoff. `postrelease.sh` runs
-`gmax watch --daemon -b` (the graceful path — the new binary asks the old daemon to exit over IPC,
-logged as `reason=version-mismatch`), then confirms the result with a `ping` IPC call. It checks the
-**daemon's** reported version, not `gmax --version`, which reads the freshly-installed binary and
-would report success even against a stale daemon. It only restarts a daemon that is already
-running, and never fails the release — the publish is irreversible by then, so a restart problem is
-a warning, not an exit code.
+#### Installing a published build and handing over the daemon
 
-Before the global install, `postrelease.sh` polls the abbreviated packument that `npm install`
-reads (not `npm view`'s full document, which can go live first) and installs with
-`--prefer-online`, so a stale cached packument cannot fail every retry with `ETARGET`.
+The checkout's `scripts/postrelease.sh --install` uses the published npm
+package for the checkout's version. It packs the exact version, installs
+the tarball into the service's npm prefix or the default global prefix,
+and checks the installed CLI before any restart. It refuses a linked
+package, direct-install aliases and custom or pinned commands. Resolve
+a development link separately from the live installation.
 
-`postrelease.sh` is not in the package's `files` list, so changes to it take effect on the next
-`npm version patch` without needing a release of their own.
+Use the [migration procedure](README.md#migrating-existing-services-and-agent-paths)
+for an existing Node service, a pinned native service or a LaunchAgent.
+Preview the service prefix, aliases and `gmaxd` override with
+`node scripts/migrate-service.cjs --preview --prefix /absolute/prefix`.
+An authorized `bash scripts/postrelease.sh --install --migrate-service --prefix /absolute/prefix`
+stages the package, saves a private backup and switches recognized service
+commands, CLI aliases and daemon overrides. It attempts rollback on a failed
+switch. Keep the printed backup path for `--restore`. Agent settings
+use a separate preview and apply operation. The direct GitHub installer
+leaves services alone.
 
-Note that `postrelease.sh` ends with a real `npm install -g`, which **replaces an `npm link`
-symlink**. If the global `gmax` is linked to this working tree, re-run `npm link` afterward — and
-be aware that while it is linked, any dependency change plus a daemon restart reaches the live
-shared store. When `gmax.service` runs `<prefix>/bin/gmax` linked to the native binary, the script
-installs into that prefix, points the link back at the binary after the install, and confirms the
-restarted daemon against the binary's own `--version`, since the release does not replace it.
+#### Checking the running daemon
 
-#### Checking which lance binary the daemon actually loaded
+A CLI version check identifies the installed executable. Confirm the
+daemon separately over IPC with `gmax --service-version`. For a systemd
+user unit, compare `/proc/<MainPID>/exe` with the intended native payload.
+A CLI symlink can change while the older process keeps serving the socket.
 
-After any global install, `lsof -p $(cat ~/.gmax/daemon.pid) | grep lancedb.*\.node` should point
-at the `@lancedb/lancedb-darwin-arm64` platform package under the global grepmax.
-An unexpected SDK-local native binary can indicate a stale overlay. Resolve the
-installation through the approved reinstall procedure rather than mixing binaries.
-
-Also: a same-version reinstall does **not** restart the daemon. `gmax watch --daemon -b` only
-hands off on a version mismatch, so after fixing an install in place run `gmax watch restart`
-(graceful IPC shutdown, waits for the old process to exit, then starts one); otherwise the old process keeps
-serving from npm's deleted staging directory.
+Respect the native startup check and leave stopped services stopped.
+Normal handover restarts an active user unit through systemd. For an
+unmanaged running daemon it uses `gmax watch --daemon -b`, which hands
+over on a version mismatch. A same-version reinstall can leave that
+process running. Use the service manager for an authorized managed
+restart or `gmax watch restart` for an authorized unmanaged restart.
 
 ### SDK packaging
 

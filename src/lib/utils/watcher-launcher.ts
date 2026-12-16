@@ -5,6 +5,8 @@
  */
 
 import { spawn } from "node:child_process";
+import { nativeCli } from "./native-cli";
+import { privateRootBlocked, PRIVATE_REFUSAL } from "../index/private-root";
 import { autostartDisabledNotice, daemonBypassNotice } from "./autostart";
 import { sendDaemonCommand } from "./daemon-client";
 import { spawnDaemon } from "./daemon-launcher";
@@ -19,6 +21,7 @@ export type LaunchResult =
   | {
       ok: false;
       reason:
+        | "watch-disabled"
         | "not-registered"
         | "spawn-failed"
         | "autostart-disabled"
@@ -49,6 +52,16 @@ export async function launchWatcher(
       ok: false,
       reason: "not-registered",
       message: `Project not registered. Run: gmax add ${projectRoot}`,
+    };
+  }
+
+  if (privateRootBlocked(projectRoot) || project.status === "registered") {
+    return {
+      ok: false,
+      reason: "watch-disabled",
+      message: project.status === "registered"
+        ? "Registered without indexing. Run gmax index to start indexing."
+        : PRIVATE_REFUSAL,
     };
   }
 
@@ -145,8 +158,8 @@ export async function launchWatcher(
   // 5. Fall back to per-project spawn (the daemon could not be started)
   try {
     const child = spawn(
-      process.argv[0],
-      [process.argv[1], "watch", "--path", projectRoot, "-b"],
+      nativeCli(),
+      ["watch", "--path", projectRoot, "-b"],
       { detached: true, stdio: "ignore" },
     );
     await new Promise<void>((resolve, reject) => {

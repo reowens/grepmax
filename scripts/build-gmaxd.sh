@@ -24,7 +24,7 @@
 #                                    and --release refuses.
 #
 # CARGO_TARGET_DIR   cargo target folder (default crates/gmaxd/target)
-# GMAX_LMDB_JS_DIR   lmdb-js 3.5.12 (default the repo's node_modules/lmdb)
+# GMAX_LMDB_JS_DIR   optional verified override for vendored lmdb-js 3.5.12
 # GMAX_BUILD_JOBS    cargo jobs (default 4)
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,7 +43,10 @@ case $platform in
   linux-arm64-gnu) zigbuild aarch64-unknown-linux-gnu.2.28 gmaxd ;;
   linux-x64-musl | linux-arm64-musl)
     arch=x86_64; [ "$platform" = linux-arm64-musl ] && arch=aarch64
-    GMAX_MUSL_TARGET_DIR=$target_dir GMAX_MUSL_JOBS=$jobs sh "$repo/scripts/build-musl.sh" "$arch" | tail -n 1 ;;
+    # Propagate a failed build (including a rejected LMDB override) before
+    # selecting the binary path from the container's output.
+    result=$(GMAX_MUSL_TARGET_DIR=$target_dir GMAX_MUSL_JOBS=$jobs sh "$repo/scripts/build-musl.sh" "$arch")
+    printf '%s\n' "$result" | tail -n 1 ;;
   darwin-arm64)
     if [ "$(uname -sm)" = "Darwin arm64" ]; then
       cd "$repo/crates/gmaxd"

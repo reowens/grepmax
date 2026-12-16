@@ -61,18 +61,12 @@ pub fn run(inv: &Invocation) -> i32 {
     if flag(inv, "background") {
         return background(read_only);
     }
-    let config = crate::generation::config::read_global_config(&global_root());
-    let keyed = config.get("gmaxd").and_then(Value::as_str).filter(|v| !v.trim().is_empty());
-    let result = match keyed {
-        Some(binary) => exec_rust_daemon(binary, read_only),
-        None => exec_self(read_only),
+    let message = match daemon_command(read_only) {
+        Ok(mut cmd) => crate::sys::process::exec(&mut cmd).to_string(),
+        Err(message) => message,
     };
-    match result {
-        Err(message) => {
-            error(&format!("gmax: {message}; no daemon was started"));
-            2
-        }
-    }
+    error(&format!("gmax: {message}; no daemon was started"));
+    2
 }
 
 /// `gmaxd serve`'s argv after the program for this home, owning its
@@ -104,12 +98,30 @@ fn serve_args(ort_lib: &str, read_only: bool) -> Vec<String> {
     args
 }
 
-/// `execRustDaemonIfSwitched({ version, readOnly })` once `gmaxd` is set:
-/// returns only with its refusal; a read-only start passes `--read-only 1`. argv0 is `gmaxd` whatever the file is
-/// named, as in `exec_self`: one named `gmax` would otherwise run the CLI.
-/// Node refuses off Linux; on Windows, where Node's daemon has no socket,
-/// the named binary runs as this process's child, as `exec_self` does.
-fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infallible, String> {
+/// Build the same command before shutdown and at exec. An alternate daemon
+/// must be a copy of this payload's executable, even with a matching version.
+pub(super) fn daemon_command(read_only: bool) -> Result<std::process::Command, String> {
+    let config = crate::generation::config::read_global_config(&global_root());
+    let exe = match config.get("gmaxd").and_then(Value::as_str).filter(|v| !v.trim().is_empty()) {
+        Some(binary) => {
+            validate_alternate(binary)?;
+            std::path::PathBuf::from(binary)
+        }
+        None => std::env::current_exe().map_err(|e| format!("cannot find this gmax binary: {e}"))?,
+    };
+    let ort = onnx_runtime_library();
+    if !read_only {
+        crate::assets::check_ort(Path::new(&ort)).map_err(|e| format!("{e:#}"))?;
+    }
+    let mut cmd = crate::sys::process::gmaxd(exe);
+    cmd.args(serve_args(&ort, read_only));
+    if cfg!(windows) && std::env::var("GMAX_BACKGROUND").as_deref() == Ok("true") {
+        crate::sys::process::hide_window(&mut cmd);
+    }
+    Ok(cmd)
+}
+
+fn validate_alternate(binary: &str) -> Result<(), String> {
     let place = format!("config.json sets gmaxd to {binary}");
     if !cfg!(any(target_os = "linux", windows)) {
         return Err(format!("{place}, but gmaxd runs only on Linux"));
@@ -128,38 +140,10 @@ fn exec_rust_daemon(binary: &str, read_only: bool) -> Result<std::convert::Infal
     if cfg!(windows) && !Path::new(binary).is_file() {
         return Err(format!("{place}, which is not an executable file"));
     }
-    // A read-only start opens no model, so it needs no ONNX Runtime.
-    let ort_lib = onnx_runtime_library();
-    if !read_only && !Path::new(&ort_lib).exists() {
-        return Err(format!("{place}, but ONNX Runtime is missing at {ort_lib}"));
+    if let Some(payload) = crate::assets::current() {
+        payload.check_binary(Path::new(binary)).map_err(|e| format!("{place}: {e:#}"))?;
     }
-    let mut cmd = crate::sys::process::gmaxd(binary);
-    if cfg!(windows) && std::env::var("GMAX_BACKGROUND").as_deref() == Ok("true") {
-        crate::sys::process::hide_window(&mut cmd);
-    }
-    let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib, read_only)));
-    Err(err.to_string())
-}
-
-/// With no `gmaxd` key, this binary becomes the daemon, read-only or not
-/// (a read-only start, like Node's, needs no ONNX Runtime or models)
-/// and on every platform: the same PID, cgroup, environment and stdio. Its argv0 is `gmaxd`, so a binary
-/// installed as `gmax` still runs `serve` rather than the CLI. Windows has
-/// no exec: the daemon runs as this process's child to its end
-/// (`sys::process::exec`), with no console window of its own when started
-/// in the background.
-fn exec_self(read_only: bool) -> Result<std::convert::Infallible, String> {
-    let ort_lib = onnx_runtime_library();
-    if !read_only && !Path::new(&ort_lib).exists() {
-        return Err(super::index_local::onnx_runtime_missing().unwrap_or_else(|| format!("ONNX Runtime is missing at {ort_lib}")));
-    }
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find this gmax binary: {e}"))?;
-    let mut cmd = crate::sys::process::gmaxd(&exe);
-    if cfg!(windows) && std::env::var("GMAX_BACKGROUND").as_deref() == Ok("true") {
-        crate::sys::process::hide_window(&mut cmd);
-    }
-    let err = crate::sys::process::exec(cmd.args(serve_args(&ort_lib, read_only)));
-    Err(format!("{}: {err}", exe.display()))
+    Ok(())
 }
 
 /// `sendDaemonCommand({ cmd: "pause", reason }, { timeoutMs: 30_000 })`.
@@ -221,7 +205,7 @@ fn background(read_only: bool) -> i32 {
             "from_version": cli_version,
             "from_argv": std::env::args().take(4).collect::<Vec<_>>(),
         });
-        let result = restart_daemon(&shutdown, || spawn_daemon_process(read_only).ok().map(|s| s.pid));
+        let result = restart_daemon(&shutdown, read_only, || spawn_daemon_process(read_only).ok().map(|s| s.pid));
         log(&format_restart_result(&result));
         return if result.ok { 0 } else { 1 };
     }

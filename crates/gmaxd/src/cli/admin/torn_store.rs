@@ -471,6 +471,7 @@ async fn path_hashes(store_dir: &str) -> anyhow::Result<HashMap<String, HashSet<
     use futures::TryStreamExt;
     use lancedb::query::{ExecutableQuery, QueryBase, Select};
     let mut hashes: HashMap<String, HashSet<String>> = HashMap::new();
+    crate::storage::lance(store_dir)?;
     let db = lancedb::connect(store_dir).execute().await?;
     let Ok(table) = db.open_table("chunks").execute().await else { return Ok(hashes) };
     let mut stream = table.query().select(Select::columns(&["path", "hash"])).execute().await?;

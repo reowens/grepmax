@@ -119,6 +119,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// `readPruneState`: the file checks and `JSON.parse` with Node's messages,
 /// then `cleanup::read_prune_state` for the fields and the uncertain reading.
 fn read_prune_state(store: &str) -> Result<Option<Value>, String> {
+    crate::storage::ordinary(store).map_err(|e| e.to_string())?;
     let identity = std::fs::canonicalize(store).map_err(|e| node_fs_error(&e, "realpath", store, None))?;
     let identity = identity.to_string_lossy().into_owned();
     let file = node_path::join(&identity, ".gmax-prune-state.json");
@@ -144,6 +145,7 @@ fn recover(inv: &Invocation, abort: &AtomicBool) -> Result<Value, String> {
         None => None,
     };
     let input = crate::paths::resolve(&crate::cli::home::cwd(), opt(inv, "table").unwrap_or(""));
+    crate::storage::ordinary(&input).map_err(|e| e.to_string())?;
     let stat = std::fs::symlink_metadata(&input).map_err(|e| node_fs_error(&e, "lstat", &input, None))?;
     if !stat.is_dir() || !input.ends_with(".lance") {
         return Err("Recovery requires an existing local Lance table directory, without a table symlink".into());

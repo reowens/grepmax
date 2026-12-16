@@ -99,6 +99,18 @@ fn a_backlog_over_4_files_per_set_makes_a_set_at_once() {
 }
 
 #[test]
+fn ready_files_behind_the_live_dispatch_window_trigger_scale_up() {
+    let p = pool(2.0, 4, 60_000);
+    let first = p.acquire(NEVER).unwrap().unwrap();
+    let now = Instant::now();
+    assert_eq!(p.scale_up_delay(&p.lock(), now, 0), Duration::from_secs(60));
+    assert_eq!(p.scale_up_delay(&p.lock(), now, 10), Duration::ZERO);
+
+    let second = p.acquire_with_backlog(&|| now.elapsed() >= Duration::from_secs(2), 10).unwrap().unwrap();
+    assert_eq!((*first, *second, p.peak(), p.sets()), (0, 1, 2, 2));
+}
+
+#[test]
 fn files_are_admitted_in_the_order_they_came() {
     let p = pool(1.0, 1, 0);
     let held = p.acquire(NEVER).unwrap().unwrap();

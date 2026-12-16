@@ -3,8 +3,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 // Node's answers for the recovery budget's sampler and ledger on a canned
 // macOS host, the oracle for src/cli/admin/budget/tests.rs. Regenerate with
-//   node_modules/.bin/tsx crates/gmaxd/check/cli/admin/budget-golden.mts > crates/gmaxd/src/cli/admin/budget/golden.json
-const SRC = path.resolve(import.meta.dirname, "../../../../../src");
+//   node_modules/.bin/tsx crates/gmaxd/check/cli/admin/budget-golden.mts > "$NEW_DIR/budget-golden.json"
+import { reference } from "../../../../../scripts/reference.cjs";
+const SRC = path.join(reference().root, "src");
 const { sampleHostResources } = await import(SRC + "/lib/utils/host-resource.ts");
 const { ResourceBudget } = await import(SRC + "/lib/utils/resource-budget.ts");
 const { sanitizeStopDiagnostics } = await import(SRC + "/lib/utils/pressure-diagnostics.ts");

@@ -589,6 +589,9 @@ pub async fn initial_sync_shared(
 
 async fn sync(db: &WriteTable, meta: &mut dyn MetaStore, files: Files<'_>, options: &SyncOptions) -> Result<SyncResult> {
     let resolved_root = resolve(&options.project_root);
+    if crate::walk::private::blocked(&resolved_root) {
+        anyhow::bail!(crate::walk::private::REFUSAL);
+    }
     // A project migrating in place re-embeds every file not yet on this mark.
     let target = match &options.generation {
         Some(g) => g.sync_target(&resolved_root)?,
@@ -827,10 +830,8 @@ async fn sync(db: &WriteTable, meta: &mut dyn MetaStore, files: Files<'_>, optio
         final_deletes += authoritative.len();
     }
 
-    // Node's FTS rebuild, contained here as it is there; its progress line
-    // and the check after it stay.
+    // FTS maintenance runs separately. Keep checking for cancellation after writes.
     if !dry_run && (s.result.indexed > 0 || !stale.is_empty() || final_deletes > 0) {
-        s.progress("Creating FTS index...");
         s.check_abort()?;
     }
 

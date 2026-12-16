@@ -61,6 +61,11 @@ pub fn from_port(p: &port::MetaEntry) -> MetaEntry {
     e
 }
 
+fn write_batch(cache: &MetaCache, puts: &[(String, port::MetaEntry, bool)], deletes: &[String]) -> anyhow::Result<()> {
+    let puts: Vec<_> = puts.iter().map(|(path, entry, rows_updated)| (path.clone(), from_port(entry), *rows_updated)).collect();
+    cache.write(&puts, deletes)
+}
+
 impl MetaStore for MetaCache {
     fn lmdb(&self) -> Option<&MetaCache> {
         Some(self)
@@ -86,6 +91,10 @@ impl MetaStore for MetaCache {
         if let Err(err) = MetaCache::delete(self, path) {
             panic!("MetaCache delete of {path} failed: {err:#}");
         }
+    }
+
+    fn write_batch(&mut self, puts: &[(String, port::MetaEntry, bool)], deletes: &[String]) -> anyhow::Result<()> {
+        write_batch(self, puts, deletes)
     }
 
     fn delete_prefix(&mut self, prefix: &str) {
@@ -127,6 +136,10 @@ impl MetaStore for std::sync::Arc<MetaCache> {
         if let Err(err) = MetaCache::delete(self, path) {
             panic!("MetaCache delete of {path} failed: {err:#}");
         }
+    }
+
+    fn write_batch(&mut self, puts: &[(String, port::MetaEntry, bool)], deletes: &[String]) -> anyhow::Result<()> {
+        write_batch(self.as_ref(), puts, deletes)
     }
 
     fn delete_prefix(&mut self, prefix: &str) {

@@ -10,6 +10,7 @@
  * values and groups results back by owning project for display.
  */
 
+import { privateRootBlocked } from "../index/private-root";
 import { listProjects, type ProjectEntry } from "./project-registry";
 
 export interface CrossProjectScope {
@@ -40,8 +41,13 @@ export function resolveCrossProjectScope(
     return { active: false, roots: [], projectRoots: [], warnings: [] };
   }
 
-  // Ignore "error"-status projects: the daemon won't search them anyway.
-  const all = registeredProjects.filter((p) => p.status !== "error");
+  // Match daemon read eligibility.
+  const all = registeredProjects.filter(
+    (p) =>
+      p.status !== "error" &&
+      p.status !== "registered" &&
+      !privateRootBlocked(p.root),
+  );
   const byName = new Map(all.map((p) => [p.name, p]));
   const warnings: string[] = [];
 

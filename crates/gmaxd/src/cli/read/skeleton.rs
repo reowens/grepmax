@@ -74,6 +74,15 @@ pub(super) fn read_contained_text(root: &str, file: &str) -> Result<String, Fail
     use crate::sys::fs::{MetadataExt, OpenOptionsExt};
     let err = |m: &str| Failure::Error(m.to_string());
     let resolved = resolve_contained_path(root, file, verify()).map_err(|e| Failure::Error(e.to_string()))?;
+    let admit = || {
+        let canonical = crate::walk::node_path::realpath(&resolved)
+            .map_err(|e| Failure::Error(crate::cli::out::node_fs_error(&e, "open", &resolved, None)))?;
+        if !crate::walk::private::source_readable(&resolved, &canonical) {
+            return Err(err(crate::walk::private::READ_REFUSAL));
+        }
+        Ok(())
+    };
+    admit()?;
     let mut f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(crate::sys::fs::O_NOFOLLOW)
@@ -101,6 +110,7 @@ pub(super) fn read_contained_text(root: &str, file: &str) -> Result<String, Fail
     if lstat.file_type().is_symlink() || current.dev() != after.dev() || current.ino() != after.ino() {
         return Err(err("File identity changed during read"));
     }
+    admit()?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -303,6 +313,9 @@ fn sync_index(root: &str) -> Result<bool, Failure> {
     use std::sync::{Arc, Mutex};
     let spinner = Spinner::new();
     let progress = Arc::new(Mutex::new(Progress::new(root)));
+    if super::common::get_project(root)?.is_some_and(|p| p.status.as_deref() == Some("registered")) {
+        return Err(Failure::Error("Registered without indexing. Run gmax index to start indexing.".into()));
+    }
     let cmd = json!({"cmd": "ensure-project", "root": root});
     let mut unsupported = false;
     with_store_read(
@@ -380,6 +393,9 @@ fn skeleton(inv: &Invocation) -> Result<i32, Failure> {
     let json_out = flag(inv, "json");
     let agent = flag(inv, "agent");
     let here = cwd();
+    if crate::walk::private::blocked(&here) {
+        return Err(Failure::Error(crate::walk::private::READ_REFUSAL.into()));
+    }
     let project_root = find_project_root(&here);
     ensure_project_paths(&project_root);
     let root = project_root.as_str();

@@ -1,0 +1,42 @@
+import { randomUUID } from "node:crypto";
+
+async function lease(action: "start" | "stop", cwd: string, id: string) {
+  if (!id || !cwd) return;
+  try {
+    await run(["hook", "opencode-" + action], cwd, undefined, JSON.stringify({ cwd, session_id: id }));
+  } catch { /* A missing or stopped daemon must not prevent OpenCode startup. */ }
+}
+
+export default {
+  id: "gmax",
+  // V1 discovers the custom tool separately.
+  async server({ directory }: { directory: string }) {
+    return {
+      event: async ({ event }: any) => {
+        const info = event.properties?.info;
+        if (event.type === "session.created") await lease("start", info?.directory || directory, info?.id);
+        if (event.type === "session.deleted") await lease("stop", info?.directory || directory, info?.id);
+      },
+    };
+  },
+  // V2 scopes the registration and lease to the loaded plugin instance.
+  async setup(ctx: any) {
+    const cwd = ctx.location.directory;
+    const description = skill();
+    await ctx.tool.transform((editor: any) => {
+      editor.add({
+        name: "gmax", description,
+        input: {
+          type: "object", required: ["argv"], additionalProperties: false,
+          properties: { argv: { type: "array", items: { type: "string" } } },
+        },
+        async execute({ argv }: { argv: string[] }, context: any) {
+          return { content: await search(argv, cwd, context.signal) };
+        },
+      });
+    });
+    const id = randomUUID();
+    await lease("start", cwd, id);
+    return () => lease("stop", cwd, id);
+  },
+};

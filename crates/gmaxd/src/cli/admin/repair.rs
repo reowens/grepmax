@@ -107,6 +107,7 @@ fn schema_status() -> Result<(), Stop> {
 /// column's fixed width, `None` when there is no table or no such column.
 fn schema_vector_dim(lancedb: &Path) -> Result<Option<i32>, Stop> {
     use crate::lease::{Options, StoreLease};
+    crate::storage::lance(lancedb).map_err(|e| Stop(e.to_string()))?;
     let dir = lancedb.to_string_lossy().into_owned();
     let creating = !lancedb.exists();
     if creating {

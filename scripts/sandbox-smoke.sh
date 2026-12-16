@@ -21,12 +21,12 @@
 # a script bug.
 #
 # macOS only: `sandbox-exec` has no Linux equivalent and CI runs on
-# ubuntu-latest, so this is a manual gate. Uses the built dist in this
-# worktree, never the globally installed gmax.
+# ubuntu-latest, so this is a manual gate. Uses a prepared native CLI at
+# GMAX_BIN or this worktree's dist/gmax with its matching payload.
 #
 # Usage:
-#   pnpm build && scripts/sandbox-smoke.sh [--strict] [--root DIR]
-#                                          [--symbol NAME] [--query TEXT]
+#   GMAX_BIN=/absolute/path/to/gmax scripts/sandbox-smoke.sh [--strict]
+#       [--root DIR] [--symbol NAME] [--query TEXT]
 #
 #   --strict   exit 1 if any row FAILs
 #   --root     cwd for every command; must be an INDEXED project, otherwise
@@ -48,7 +48,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GMAX_DIST="$REPO_ROOT/dist/index.js"
+GMAX_DIST="${GMAX_BIN:-$REPO_ROOT/dist/gmax}"
 GMAX_HOME="$HOME/.gmax"
 
 STRICT=0
@@ -68,8 +68,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ ! -f "$GMAX_DIST" ]]; then
-  echo "sandbox-smoke: $GMAX_DIST not found — run 'pnpm build' first." >&2
+if [[ "$GMAX_DIST" != /* || ! -f "$GMAX_DIST" || ! -x "$GMAX_DIST" ]]; then
+  echo "sandbox-smoke: set GMAX_BIN to the absolute path of a prepared native CLI executable." >&2
   exit 2
 fi
 
@@ -126,7 +126,7 @@ run_case() {
   local profile_file="$1" name="$2" out
   out="$TMPDIR_RUN/$name.out"
   args_for "$name"
-  ( cd "$RUN_ROOT" && sandbox-exec -f "$profile_file" node "$GMAX_DIST" "${ARGS[@]}" ) \
+  ( cd "$RUN_ROOT" && sandbox-exec -f "$profile_file" "$GMAX_DIST" "${ARGS[@]}" ) \
     >"$out" 2>&1
   echo "$?"
 }

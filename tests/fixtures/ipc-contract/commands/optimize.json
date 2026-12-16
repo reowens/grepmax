@@ -16,8 +16,8 @@
       "eligibleVersionsRemaining": 0,
       "diskBytesBefore": "<number>",
       "diskBytesAfter": "<number>",
-      "freeBytesBefore": "<epoch-ms>",
-      "freeBytesAfter": "<epoch-ms>",
+      "freeBytesBefore": "<number>",
+      "freeBytesAfter": "<number>",
       "bytesReclaimed": "<number>",
       "netBytesReclaimed": "<number>",
       "cleanupPasses": 1

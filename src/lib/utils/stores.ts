@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { assertOrdinaryStore, readRoutes } from "./store-policy";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -8,8 +9,8 @@ import * as path from "node:path";
 //   { "stores": [{ "prefix": "/Volumes/External/dev/packages",
 //                  "home": "/Volumes/External/dev/.gmax-store" }] }
 //
-// This module imports only Node built-ins because src/bin.ts runs it before
-// config.ts loads: GMAX_HOME has to be set before PATHS is computed.
+// Store routing must stay independent of config.ts so the compatibility
+// entry can set GMAX_HOME before PATHS is computed.
 
 export interface StoreEntry {
   prefix: string;
@@ -26,24 +27,7 @@ export function storesFilePath(home = os.homedir()): string {
 }
 
 export function readStores(file = storesFilePath()): StoreEntry[] {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(file, "utf-8");
-  } catch {
-    return [];
-  }
-  try {
-    const parsed = JSON.parse(raw) as { stores?: unknown };
-    if (!Array.isArray(parsed.stores)) return [];
-    return parsed.stores.filter(
-      (s): s is StoreEntry =>
-        !!s &&
-        typeof (s as StoreEntry).prefix === "string" &&
-        typeof (s as StoreEntry).home === "string",
-    );
-  } catch {
-    return [];
-  }
+  return readRoutes(file);
 }
 
 // The volume a path lives on, for paths under /Volumes; null for the boot disk.
@@ -65,7 +49,7 @@ function realOrResolved(p: string): string {
 function within(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
   return (
-    rel === "" || (!!rel && !rel.startsWith("..") && !path.isAbsolute(rel))
+    rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
   );
 }
 
@@ -102,6 +86,7 @@ export function matchStore(
       (a, b) => path.resolve(b.prefix).length - path.resolve(a.prefix).length,
     )) {
       if (!within(cand, path.resolve(store.prefix))) continue;
+      assertOrdinaryStore(store.home);
       const volume = volumeOf(store.home) ?? volumeOf(store.prefix);
       if (volume && !fs.existsSync(volume)) {
         return { kind: "offline", store, volume };

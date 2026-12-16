@@ -122,13 +122,16 @@ Global logging settings are unchanged, and this path never logs query text.
 
 Use `node scripts/build-document-search-candidate.cjs /absolute/new/output` to
 compile/package without overwriting `dist`, installing, publishing, or invoking
-lifecycle scripts. The script copies the pinned native JS runtime with provenance.
+lifecycle scripts. Prepare the matching release metadata in
+`dist/vendor/gmaxd/` first (`manifest.json`, `acceptance.json` and
+`downloads.json`). Before the offline probe, complete native setup in the
+extracted package with `node scripts/postinstall.js`. Setup downloads only
+the archive for the current host and verifies it against the package.
 `node scripts/audit-document-search.cjs /absolute/extracted/package` exercises a
 synthetic daemon and checks packaged files/import boundaries. The normal consumer
 audit invokes that check against its freshly installed tarball too.
 
-The optional Runlist fixture is
-`RUNLIST_GMAX_QUALIFICATION_ENTRY=/absolute/extracted/package/dist/bin.js node --test desktop/test/semantic-gmax-contract.test.mjs`.
+The optional Runlist fixture must invoke the installed `dist/gmax` executable directly. Its previous Node CLI entry is absent from the wrapper.
 Fixture homes/IPC are private temporary directories; no real daemon, index,
 watcher, model or grammar download is used. Reusing checkout dependencies for a
 local package probe must be reported separately from fresh dependency resolution.

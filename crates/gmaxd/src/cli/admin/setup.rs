@@ -74,6 +74,9 @@ fn tier(id: &str) -> &'static ModelTier {
 pub fn run(_inv: &Invocation) -> i32 {
     let mut ui = Ui::from_env();
     ui.intro("gmax setup");
+    if let Some(payload) = crate::assets::current() {
+        ui.info(payload.installation().guidance());
+    }
     ui.flush();
     if let Err(message) = download::ensure_setup() {
         ui.cancel("Setup failed");

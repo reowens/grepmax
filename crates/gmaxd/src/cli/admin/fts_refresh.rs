@@ -53,7 +53,9 @@ pub(super) fn read_state(store: &str) -> Result<Option<Value>, String> {
 }
 
 fn refresh(inv: &Invocation) -> Result<Value, String> {
-    let table = local_table(opt(inv, "table").unwrap_or(""))?;
+    let input = opt(inv, "table").unwrap_or("");
+    crate::storage::ordinary(input).map_err(|e| e.to_string())?;
+    let table = local_table(input)?;
     let store = node_path::dirname(&table);
     let state = read_state(&store)?;
     let (run, check) = (flag(inv, "run"), flag(inv, "check"));

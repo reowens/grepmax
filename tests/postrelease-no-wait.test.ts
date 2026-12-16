@@ -12,11 +12,30 @@ function run(args: string[] = [], failure = "") {
   );
   const log = path.join(directory, "commands");
   try {
+    const dist = path.join(directory, "lib/node_modules/grepmax/dist");
+    fs.mkdirSync(dist, { recursive: true });
+    fs.writeFileSync(
+      path.join(dist, "gmax"),
+      `#!/bin/sh
+echo "$1" >> "$RELEASE_TEST_LOG"
+case "$1" in
+  --version) echo "$npm_package_version" ;;
+  --service-start-allowed) [ "$GMAX_NO_AUTOSTART" = 1 ] && exit 1; echo allowed ;;
+  *) exit 2 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
     for (const command of ["git", "npm", "gh", "gmax"]) {
       fs.writeFileSync(
         path.join(directory, command),
         `#!/bin/sh
-printf '%s\n' '${command}' >> "$RELEASE_TEST_LOG"
+if [ "${command}" = npm ]; then
+  echo "npm $1" >> "$RELEASE_TEST_LOG"
+  if [ "$1" = prefix ]; then echo "$HOME"; exit 0; fi
+else
+  echo '${command}' >> "$RELEASE_TEST_LOG"
+fi
 [ "$RELEASE_TEST_FAIL" != '${command}' ]
 `,
         { mode: 0o755 },
@@ -30,6 +49,7 @@ printf '%s\n' '${command}' >> "$RELEASE_TEST_LOG"
     const result = spawnSync("/bin/bash", [script, ...args], {
       env: {
         ...process.env,
+        HOME: directory,
         PATH: `${directory}:${process.env.PATH}`,
         npm_package_version: "0.26.85",
         GMAX_NO_AUTOSTART: "1",
@@ -69,16 +89,20 @@ describe("release hook does not wait on publication", () => {
   it("attempts an explicit installation once and preserves quarantine", () => {
     const { result, commands } = run(["--install"]);
     expect(result.status).toBe(0);
-    expect(commands).toEqual(["npm", "npm"]);
-    expect(result.stdout).toContain(
-      "preserving it and skipping daemon restart",
-    );
+    expect(commands).toEqual([
+      "npm prefix",
+      "npm pack",
+      "npm install",
+      "--version",
+      "--service-start-allowed",
+    ]);
+    expect(result.stdout).toContain("skipping daemon restart");
   });
 
   it("surfaces an unavailable package without retries or handover", () => {
     const { result, commands } = run(["--install"], "npm");
     expect(result.status).not.toBe(0);
-    expect(commands).toEqual(["npm"]);
+    expect(commands).toEqual(["npm prefix", "npm pack"]);
   });
 
   it("rejects unknown arguments without side effects", () => {

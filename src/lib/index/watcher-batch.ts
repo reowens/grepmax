@@ -8,6 +8,7 @@ import {
   isMetaEntryCacheCurrent,
 } from "./cache-coherence";
 import { writeRows } from "./kept-rows";
+import { assertOrdinarySources } from "./private-root";
 
 export interface MetaCacheLike {
   get(filePath: string): MetaEntry | undefined;
@@ -89,6 +90,7 @@ export async function processBatchCore(
         continue;
       }
 
+      assertOrdinarySources([absPath]);
       const result = await pool.processFile(
         {
           path: absPath,
@@ -97,6 +99,7 @@ export async function processBatchCore(
         signal,
       );
 
+      assertOrdinarySources([absPath]);
       const metaEntry: MetaEntry = {
         hash: result.hash,
         mtimeMs: result.mtimeMs,

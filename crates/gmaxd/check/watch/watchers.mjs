@@ -24,7 +24,8 @@ if (!values["rust-test"] || !values.out) {
   );
   process.exit(2);
 }
-const repo = path.resolve(import.meta.dirname, "../../../..");
+import { reference } from "../../../../scripts/reference.cjs";
+const repo = reference().root;
 const out = path.resolve(values.out);
 fs.rmSync(out, { recursive: true, force: true });
 fs.mkdirSync(out, { recursive: true });
@@ -57,6 +58,14 @@ const NESTED_STATE = {
   },
 };
 
+// The four null placeholders represent unset snapshot fields. Both JSON
+// encoders omit undefined object properties, while preserving real nulls.
+function snapshot(state) {
+  for (const key of ["lastTerminalErrorAt", "lastCompleteScan", "lastAttemptFailure", "exclusions"])
+    state.watcherRecovery[key] = undefined;
+  return state;
+}
+
 function node(home, ops) {
   const script = `
 const s = await import(${JSON.stringify(path.join(repo, "src/lib/utils/watcher-store.ts"))});
@@ -68,9 +77,7 @@ for (const op of ${JSON.stringify(ops)}) {
   else if (op.op === "unregisterRoot") s.unregisterWatcherByRoot(op.root);
   else if (op.op === "standalone") s.registerWatcher({ pid: ${pid}, projectRoot: op.root, startTime: 1, status: "watching" });
   else if (op.op === "nestedHeartbeat") {
-    // \`snapshot()\` keeps every key, undefined where unset.
-    const state = ${JSON.stringify(NESTED_STATE)};
-    for (const [k, v] of Object.entries(state.watcherRecovery)) if (v === null) state.watcherRecovery[k] = undefined;
+    const state = (${snapshot})(${JSON.stringify(NESTED_STATE)});
     s.heartbeat(${pid}, state);
   } else if (op.op === "states") lists.push(s.listWatchers({ includeStale: true }).map((w) => w.indexState ?? null));
   else if (op.op === "extRegister")
@@ -78,8 +85,7 @@ for (const op of ${JSON.stringify(ops)}) {
   else if (op.op === "printed") lists.push(s.listWatchers({ includeStale: true }).map((w) => op.keys.map((k) => String(w[k]))));
   await s.unregisterDaemon();
 }
-// gmaxd reads a field holding undefined as null.
-console.log(JSON.stringify(lists, (_, v) => (v === undefined ? null : v)));
+console.log(JSON.stringify(lists));
 `;
   const run = spawnSync(
     path.join(repo, "node_modules/.bin/tsx"),
@@ -235,7 +241,7 @@ same("legacy: key bytes", keys(home("legacy-node")), keys(home("legacy-rust")));
 // reads back what it wrote, and the entry the other side wrote.
 // The heartbeat is its own op: lmdb-js commits the register's put later.
 const nestedOps = [{ op: "standalone", root: `${long}\x01n` }, { op: "nestedHeartbeat" }, { op: "states" }];
-const expected = [[NESTED_STATE]];
+const expected = [[snapshot(structuredClone(NESTED_STATE))]];
 same("nested: node reads its own", node(home("nested-node"), nestedOps), expected);
 same("nested: rust reads its own", rust(home("nested-rust"), nestedOps), expected);
 copy(home("nested-rust"), home("nested-node-reads-rust"));

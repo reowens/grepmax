@@ -197,6 +197,7 @@ pub async fn compact(store: &Path, target_bytes: f64, disk_floor: f64, abort: Ar
 }
 
 async fn rewrite(store: &Path, table_dir: &Path, target_bytes: f64, abort: &AtomicBool) -> Result<Value, Fail> {
+    crate::storage::lance(store).map_err(|e| e.to_string())?;
     let db = lancedb::connect(&store.to_string_lossy()).execute().await.map_err(lance)?;
     let head = db.open_table(TABLE_NAME).execute().await.map_err(lance)?;
     let source = db.open_table(TABLE_NAME).execute().await.map_err(lance)?;

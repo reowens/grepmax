@@ -256,6 +256,41 @@ fn the_lmdb_metacache_holds_what_the_processor_writes() {
 }
 
 #[test]
+fn a_failed_watcher_metadata_batch_leaves_all_entries_for_retry() {
+    let (root, _, mut p) = setup_with("lmdb-batch", |dir| {
+        Box::new(Arc::new(MetaCache::open(&dir.join("cache/meta.lmdb"), false).unwrap()))
+    });
+    let old = format!("{root}/old.ts");
+    let new = format!("{root}/new.md");
+    let invalid = format!("{root}/{}.ts", "a".repeat(4096));
+    let entry = MetaEntry {
+        hash: "hash".into(),
+        mtime_ms: 1.0,
+        size: 2,
+        hash_version: Some(CURRENT_META_HASH_VERSION),
+        has_vectors: Some(true),
+        doc_status_refresh: None,
+        generation: None,
+    };
+    p.write(&[], &[(old.clone(), pending(entry.clone(), None), false)], &[]).unwrap();
+    let published = Rc::new(Cell::new(0));
+    let calls = published.clone();
+    p.set_on_commit(Box::new(move || calls.set(calls.get() + 1)));
+    let updated = (new.clone(), pending(entry.clone(), None), true);
+    let failed = p.write(&[], &[updated.clone(), (invalid, pending(entry, None), false)], std::slice::from_ref(&old));
+
+    assert!(matches!(failed, Err(WriteError::Other(_))), "{failed:?}");
+    assert!(p.meta().get(&new).is_none());
+    assert!(p.meta().get(&old).is_some());
+    assert_eq!(published.get(), 0);
+
+    p.write(&[], &[updated], &[old.clone()]).unwrap();
+    assert_eq!(p.meta().get(&new).unwrap().doc_status_refresh, Some(DocStatusRefresh::Indexed));
+    assert!(p.meta().get(&old).is_none());
+    assert_eq!(published.get(), 1);
+}
+
+#[test]
 fn an_abort_between_chunks_fails_the_file_and_writes_nothing() {
     let (root, _store, mut p) = setup("abort");
     let file = format!("{root}/a.ts");

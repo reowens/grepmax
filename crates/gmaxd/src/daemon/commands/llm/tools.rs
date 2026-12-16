@@ -71,7 +71,7 @@ async fn peek(args: &serde_json::Map<String, Value>, store: &Store, root: &str) 
     };
     let (start_line, end_line) = (line_of("start_line"), line_of("end_line"));
     let mut sig = "(source not available)".to_string();
-    if let Ok(content) = std::fs::read(&center.file) {
+    if let Ok(content) = crate::walk::private::read_source(&center.file) {
         let content = String::from_utf8_lossy(&content);
         let file_lines: Vec<&str> = content.split('\n').collect();
         let chunk = js_slice(&file_lines, start_line, end_line + 1.0);

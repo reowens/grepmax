@@ -6,8 +6,9 @@ import { describe, expect, it } from "vitest";
 
 // Opt-in: the recording starts a real daemon with worker processes and the
 // small ONNX embedding models (needs ~/.gmax/models and ~/.gmax/grammars),
-// which the default suite never does. Run it with
-//   GMAX_TEST_IPC_FIXTURES=1 pnpm vitest run tests/ipc-contract-fixtures.test.ts
+// which the default suite never does. Set GMAX_TS_REFERENCE to the prebuilt
+// pin and run through the compatibility overlay.
+//   GMAX_TEST_IPC_FIXTURES=1 pnpm test tests/ipc-contract-fixtures.test.ts
 const enabled = process.env.GMAX_TEST_IPC_FIXTURES === "1";
 
 const ROOT = path.resolve(__dirname, "..");
@@ -40,7 +41,7 @@ describe.skipIf(!enabled)("IPC contract fixtures", () => {
       const actual = listJson(out);
       expect(
         actual,
-        `the set of recorded commands changed; rerun \`${RECORD}\` and commit the fixtures`,
+        `The recorded command set changed. Compare the output of \`${RECORD}\` with the historical fixtures.`,
       ).toEqual(expected);
 
       const changed = expected.filter(
@@ -51,7 +52,7 @@ describe.skipIf(!enabled)("IPC contract fixtures", () => {
       for (const file of changed) {
         expect(
           JSON.parse(fs.readFileSync(path.join(out, file), "utf8")),
-          `${file} changed; if the protocol change is intended, rerun \`${RECORD}\` and commit the fixture with it`,
+          `${file} changed. Check \`${RECORD}\` against the pin and document intended protocol changes separately.`,
         ).toEqual(
           JSON.parse(fs.readFileSync(path.join(FIXTURES, file), "utf8")),
         );

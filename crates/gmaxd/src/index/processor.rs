@@ -36,7 +36,7 @@ use crate::walk::policy::{FileStatus, ProjectFilePolicy};
 use crate::walk::walker::WalkState;
 use crate::walk::watch::cli::{Visit, WatchProcessor};
 use crate::walk::watch::control::BatchControl;
-use crate::walk::watch::queue::{Begun, FileEvent, FileOutcome, FileProcessor, Recheck, WriteError};
+use crate::walk::watch::queue::{Begun, FileEvent, FileOutcome, FileProcessor, Recheck, WriteError, bench_timing};
 use crate::write::rows::{RowWrite, StoredFileRows, apply_reused_embeddings, keep_stored_rows, write_rows};
 use crate::write::table::{WriteTable, path_starts_with};
 use anyhow::Result;
@@ -46,6 +46,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 /// A file's result as the queue carries it: the meta entry to put and, for
 /// a full rewrite, the rows to write, taken by the `write` that commits it.
@@ -65,12 +66,24 @@ fn pending(entry: MetaEntry, rows: Option<RowWrite>) -> PendingMeta {
 struct Prepared {
     cached: Option<MetaEntry>,
     stored: Option<StoredFileRows>,
-    /// `reusableKeys`.
-    keys: Option<HashSet<String>>,
     force_reprocess: bool,
     cache_current: bool,
     /// `fileStart`.
-    started: std::time::Instant,
+    started: Instant,
+}
+
+impl Prepared {
+    fn lookup_stored_rows(&mut self, path: &str, db: &WriteTable, rt: &tokio::runtime::Handle) -> Option<HashSet<String>> {
+        // A forced reprocess is a repair and cannot trust what is stored.
+        if !self.force_reprocess && self.cached.as_ref().is_some_and(|c| c.has_vectors != Some(false) && !c.hash.is_empty()) {
+            match rt.block_on(db.get_stored_rows(path)) {
+                Ok(stored) => self.stored = Some(stored),
+                Err(e) => eprintln!("[gmaxd] stored row lookup failed for {path}: {e:#}"),
+            }
+        }
+        self.started = Instant::now();
+        self.stored.as_ref().filter(|s| !s.embeddings.is_empty()).map(|s| s.embeddings.keys().cloned().collect())
+    }
 }
 
 /// `isLanceCorruptionError`.
@@ -82,7 +95,7 @@ pub struct IndexProcessor<W: Worker> {
     /// The worker as batches run it on other threads, when it can be.
     shared: Option<Arc<dyn Worker + Send + Sync>>,
     meta: Box<dyn MetaStore>,
-    db: WriteTable,
+    db: Arc<WriteTable>,
     rt: tokio::runtime::Runtime,
     lease: StoreLease,
     store_dir: String,
@@ -136,7 +149,7 @@ impl<W: Worker> IndexProcessor<W> {
             shared: worker.shared(),
             worker,
             meta,
-            db,
+            db: Arc::new(db),
             rt,
             lease,
             store_dir: store_dir.to_string(),
@@ -234,18 +247,19 @@ impl<W: Worker> IndexProcessor<W> {
         disk_critical: bool,
         control: Option<&BatchControl>,
     ) -> FileOutcome<PendingMeta> {
-        let prepared = match self.prepare(abs_path, event, force, disk_critical, control) {
+        let mut prepared = match self.prepare(abs_path, event, force, disk_critical, control) {
             Ok(p) => p,
             Err(outcome) => return outcome,
         };
         let stop = || control.is_some_and(|c| c.aborted().is_some());
-        let result = self.worker.process_file_until(abs_path, &self.policy.project_root, prepared.keys.as_ref(), &stop);
+        let keys = prepared.lookup_stored_rows(abs_path, &self.db, self.rt.handle());
+        let result = self.worker.process_file_until(abs_path, &self.policy.project_root, keys.as_ref(), &stop);
         self.complete(abs_path, prepared, result, control)
     }
 
     /// `processOne` up to `pool.processFile`: the classify, the cache and
-    /// mtime fast paths and the stored rows. `Err` is the file's outcome
-    /// when it never reaches the worker.
+    /// mtime fast paths. `Err` is the file's outcome when it never reaches
+    /// the worker.
     fn prepare(
         &mut self,
         abs_path: &str,
@@ -306,21 +320,7 @@ impl<W: Worker> IndexProcessor<W> {
             }
         }
 
-        // A forced reprocess is a repair; it must not trust what is stored.
-        let stored = match cached.as_ref() {
-            Some(c) if !force_reprocess && c.has_vectors != Some(false) && !c.hash.is_empty() => {
-                match self.rt.block_on(self.db.get_stored_rows(abs_path)) {
-                    Ok(s) => Some(s),
-                    Err(e) => {
-                        eprintln!("[gmaxd] stored row lookup failed for {abs_path}: {e:#}");
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        let keys = stored.as_ref().filter(|s| !s.embeddings.is_empty()).map(|s| s.embeddings.keys().cloned().collect());
-        Ok(Prepared { cached, stored, keys, force_reprocess, cache_current, started: std::time::Instant::now() })
+        Ok(Prepared { cached, stored: None, force_reprocess, cache_current, started: Instant::now() })
     }
 
     /// `processOne` from the worker's answer on: the reused embeddings, the
@@ -418,20 +418,30 @@ impl<W: Worker + 'static> FileProcessor for IndexProcessor<W> {
         self.process(abs_path, event, force, disk_critical, Some(control))
     }
 
-    /// The worker step goes to another thread when the worker can be shared;
-    /// the rest of the file's step stays on the batch's.
+    /// Stored row lookup and embedding share the existing worker window.
+    /// Policy checks and completion stay on the batch's thread.
     fn begin(&mut self, abs_path: &str, event: FileEvent, force: bool, disk_critical: bool, control: &BatchControl) -> Begun<Self> {
         let Some(worker) = self.shared.clone() else {
             return Begun::Done(self.process(abs_path, event, force, disk_critical, Some(control)));
         };
-        let prepared = match self.prepare(abs_path, event, force, disk_critical, Some(control)) {
+        let mut prepared = match self.prepare(abs_path, event, force, disk_critical, Some(control)) {
             Ok(p) => p,
             Err(outcome) => return Begun::Done(outcome),
         };
         let (path, root) = (abs_path.to_string(), self.policy.project_root.clone());
-        Begun::Work(Box::new(move |control: &BatchControl| {
+        let (db, rt) = (self.db.clone(), self.rt.handle().clone());
+        Begun::Work(Box::new(move |control: &BatchControl, live_backlog| {
             let stop = || control.aborted().is_some();
-            let result = worker.process_file_until(&path, &root, prepared.keys.as_ref(), &stop);
+            let lookup_at = bench_timing().then(Instant::now);
+            let keys = if stop() { None } else { prepared.lookup_stored_rows(&path, &db, &rt) };
+            let lookup_ms = lookup_at.map(|at| at.elapsed().as_millis());
+            let result = worker.process_watched_file(&path, &root, keys.as_ref(), live_backlog, &stop);
+            if let Some(lookup_ms) = lookup_ms {
+                eprintln!(
+                    "[watch:{}] bench file {} stored_rows_ms={lookup_ms} worker_ms={}",
+                    basename(&root), basename(&path), prepared.started.elapsed().as_millis()
+                );
+            }
             Box::new(move |p: &mut Self, control: &BatchControl| p.complete(&path, prepared, result, Some(control)))
         }))
     }
@@ -453,18 +463,27 @@ impl<W: Worker + 'static> FileProcessor for IndexProcessor<W> {
                 rows.patches.extend(r.patches);
             }
         }
+        let row_at = bench_timing().then(Instant::now);
         if let Err(e) = self.rt.block_on(write_rows(&self.db, rows, deletes)) {
             let msg = format!("{e:#}");
             return Err(if LANCE_CORRUPTION.is_match(&msg) { WriteError::Corruption(msg) } else { WriteError::Other(msg) });
         }
-        for (path, m, replaced) in meta {
-            self.meta.put(path, m.entry.clone(), *replaced);
+        let meta_at = row_at.map(|_| Instant::now());
+        if !meta.is_empty() || !meta_deletes.is_empty() {
+            let puts: Vec<_> = meta.iter().map(|(path, pending, replaced)| (path.clone(), pending.entry.clone(), *replaced)).collect();
+            self.meta.write_batch(&puts, meta_deletes)
+                .map_err(|e| WriteError::Other(format!("MetaCache batch write failed: {e:#}")))?;
         }
-        for path in meta_deletes {
-            self.meta.delete(path);
-        }
+        let publish_at = row_at.map(|_| Instant::now());
         if let Some(f) = self.on_commit.as_mut() {
             f();
+        }
+        if let (Some(row_at), Some(meta_at), Some(publish_at)) = (row_at, meta_at, publish_at) {
+            eprintln!(
+                "[watch:{}] bench commit puts={} deletes={} rows_ms={} meta_ms={} publish_ms={}",
+                basename(self.root()), meta.len(), meta_deletes.len(), (meta_at - row_at).as_millis(),
+                (publish_at - meta_at).as_millis(), publish_at.elapsed().as_millis()
+            );
         }
         Ok(())
     }

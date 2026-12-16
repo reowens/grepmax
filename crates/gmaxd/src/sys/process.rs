@@ -194,17 +194,17 @@ pub fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// Whether argv0 runs the `gmax` CLI: its basename `gmax` on Unix, and on
-/// Windows its file stem in any case (`gmax`, `gmax.exe`, `GMAX.EXE`).
+/// Both installed names select CLI mode, including npm's native symlinks.
 pub fn named_gmax(argv0: impl AsRef<std::path::Path>) -> bool {
     let p = argv0.as_ref();
     #[cfg(unix)]
     {
-        p.file_name().is_some_and(|n| n == "gmax")
+        p.file_name().is_some_and(|n| n == "gmax" || n == "grepmax")
     }
     #[cfg(windows)]
     {
-        p.file_stem().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("gmax"))
+        p.file_stem().and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("gmax") || n.eq_ignore_ascii_case("grepmax"))
     }
 }
 
@@ -213,6 +213,9 @@ pub fn named_gmax(argv0: impl AsRef<std::path::Path>) -> bool {
 /// the file is itself named `gmax`.
 pub fn gmax_cli(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(&exe);
+    if let Some(payload) = crate::assets::current() {
+        cmd.env("GMAX_PACKAGE_ROOT", &payload.root);
+    }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut cmd, "gmax");
     #[cfg(windows)]
@@ -231,6 +234,9 @@ pub const AS_GMAXD: &str = "GMAX_AS_GMAXD";
 /// is named `gmax`.
 pub fn gmaxd(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(&exe);
+    if let Some(payload) = crate::assets::current() {
+        cmd.env("GMAX_PACKAGE_ROOT", &payload.root);
+    }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut cmd, "gmaxd");
     #[cfg(windows)]

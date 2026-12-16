@@ -3,6 +3,8 @@
 //! from `src/lib/index/file-policy.ts`.
 
 pub const MAX_FILE_SIZE_BYTES: u64 = 1024 * 1024 * 2;
+/// Separate opt-in policy. PDFs never enter the source extension list.
+pub const MAX_PDF_BYTES: u64 = 16 * 1024 * 1024;
 
 pub const GENERATED_SOURCE_PATTERNS: &[&str] = &[
     "**/__generated__/**",

@@ -1,6 +1,6 @@
 {
   "name": "grepmax",
-  "version": "0.26.127",
+  "version": "0.26.128",
   "author": "Robert Owens <78518764+reowens@users.noreply.github.com>",
   "homepage": "https://github.com/reowens/grepmax",
   "bugs": {
@@ -11,19 +11,19 @@
     "url": "https://github.com/reowens/grepmax.git"
   },
   "bin": {
-    "gmax": "dist/launcher.js"
+    "gmax": "dist/gmax",
+    "grepmax": "dist/gmax"
   },
   "engines": {
     "node": ">=22.12.0"
   },
   "scripts": {
     "postinstall": "node scripts/postinstall.js",
-    "prebuild": "rm -rf dist tsconfig.tsbuildinfo && node scripts/prepare-lance-runtime.cjs",
-    "build": "tsc",
-    "postbuild": "chmod +x dist/bin.js dist/index.js dist/launcher.js && node scripts/prepare-bounded-runtime.cjs && node scripts/prepare-gmaxd-manifest.cjs",
-    "dev": "npx tsc && node dist/bin.js",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "build": "node scripts/prepare-bounded-runtime.cjs && node scripts/prepare-gmaxd-manifest.cjs && node scripts/prepare-npm-entry.cjs",
+    "dev": "sh scripts/dev.sh",
+    "build:tools": "node scripts/prepare-lance-runtime.cjs && tsc",
+    "test": "node scripts/compat.cjs vitest run",
+    "test:watch": "node scripts/compat.cjs vitest --watch",
     "test:scripts": "node --test scripts/*.test.cjs",
     "bench:recall": "npx tsx src/eval.ts",
     "bench:recall:json": "GMAX_EVAL_JSON=1 npx tsx src/eval.ts",
@@ -45,10 +45,10 @@
     "worker:package": "node scripts/local-worker.cjs run --task package",
     "worker:compatibility": "node scripts/local-worker.cjs run --task compatibility",
     "worker:native-build": "node scripts/local-worker.cjs run --task native-build",
-    "test:typecheck": "tsc -p tsconfig.tests.json",
+    "test:typecheck": "node scripts/compat.cjs tsc -p tsconfig.tests.json",
     "prepublishOnly": "pnpm run test:typecheck && pnpm build",
     "preversion": "git diff --quiet && git diff --cached --quiet",
-    "version": "bash scripts/sync-versions.sh && git add -- package.json plugins/grepmax/.claude-plugin/plugin.json .claude-plugin/marketplace.json",
+    "version": "bash scripts/sync-versions.sh && git add -- crates/gmaxd/Cargo.toml crates/gmaxd/Cargo.lock package.json plugins/grepmax/.claude-plugin/plugin.json .claude-plugin/marketplace.json",
     "postversion": "bash scripts/postrelease.sh",
     "audit:consumer": "node scripts/audit-consumer.cjs",
     "audit:python": "python3 scripts/audit-python.py && python3 scripts/audit-python.py --lockfile lance-maintenance/uv.lock && python3 scripts/audit-python.py --lockfile mlx-embed-server/gemma/uv.lock",
@@ -78,14 +78,19 @@
     "cli"
   ],
   "files": [
-    "dist/launcher.js",
-    "dist/vendor/gmaxd",
-    "dist/vendor/maintenance",
+    "dist/gmax",
+    "dist/vendor/gmaxd/manifest.json",
+    "dist/vendor/gmaxd/acceptance.json",
+    "dist/vendor/gmaxd/downloads.json",
+    "scripts/native-download.cjs",
+    "scripts/gmax-assets.cjs",
     ".claude-plugin",
-    "plugins",
+    "plugins/grepmax/.claude-plugin",
+    "plugins/grepmax/agents",
+    "plugins/grepmax/commands",
+    "plugins/grepmax/hooks.json",
+    "plugins/grepmax/skills",
     "scripts/postinstall.js",
-    "grammars",
-    "mlx-embed-server",
     "README.md",
     "LICENSE",
     "NOTICE",
@@ -96,9 +101,6 @@
   "license": "Apache-2.0",
   "packageManager": "pnpm@12.4.2",
   "description": "Semantic code search for coding agents. Local embeddings, call graph tracing, compact code context.",
-  "dependencies": {
-    "onnxruntime-node": "1.30.0"
-  },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@clack/prompts": "^1.9.0",
@@ -124,6 +126,7 @@
     "lmdb": "^3.5.12",
     "mcp-sdk-v1-fixture": "npm:@modelcontextprotocol/sdk@1.32.2",
     "numkong": "^7.8.7",
+    "onnxruntime-node": "1.30.0",
     "openai": "7.69.0",
     "ora": "^10.0.0",
     "proper-lockfile": "^4.1.2",
@@ -135,12 +138,5 @@
     "vitest": "5.1.2",
     "web-tree-sitter": "^0.27.2",
     "zod": "^4.6.7"
-  },
-  "optionalDependencies": {
-    "grepmax-darwin-arm64": "0.26.127",
-    "grepmax-linux-arm64-gnu": "0.26.127",
-    "grepmax-linux-arm64-musl": "0.26.127",
-    "grepmax-linux-x64-gnu": "0.26.127",
-    "grepmax-linux-x64-musl": "0.26.127"
   }
 }

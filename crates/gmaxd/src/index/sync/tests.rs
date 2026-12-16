@@ -179,10 +179,7 @@ fn a_stop_ends_the_run_aborted_and_skips_the_cleanup() {
         let db = WriteTable::connect(&store).await.unwrap();
         initial_sync(&db, &mut meta, &PanicWorker, &first).await.unwrap()
     });
-    assert_eq!(
-        *seen.lock().unwrap(),
-        vec!["0 0 Scanning...", "1 1 a.ts", "2 2 gone.ts", "2 2 Creating FTS index..."]
-    );
+    assert_eq!(*seen.lock().unwrap(), vec!["0 0 Scanning...", "1 1 a.ts", "2 2 gone.ts"]);
 
     // The stop is set at the first file's progress; the deleted file's rows
     // stay, since an aborted run skips the stale cleanup.

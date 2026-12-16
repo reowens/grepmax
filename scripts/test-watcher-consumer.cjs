@@ -4,11 +4,14 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {createRequire} = require("node:module");
+const packageRoot = require("./reference.cjs").reference().root;
+if (process.argv[2] && fs.realpathSync(process.argv[2]) !== packageRoot)
+  throw new Error("The watcher fixture expects the pinned reference checkout");
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gmax-watcher-consumer-")));
 process.env.HOME = path.join(temp, "home");
 process.env.GMAX_HOME = path.join(temp, "data");
 fs.mkdirSync(process.env.HOME);
-const packageRoot = path.resolve(process.argv[2] ?? path.join(__dirname, ".."));
+// Historical JS watcher fixture. Native watcher checks live under crates/gmaxd/check/watch.
 const packageRequire = createRequire(path.join(packageRoot, "package.json"));
 const load = file => require(path.join(packageRoot, "dist", file));
 // A regression that starts a worker or model fails instead of allocating it.
@@ -147,7 +150,7 @@ async function qualify(mode) {
       assert.equal(health().watcherRecovery.exclusions.fingerprint, attached.fingerprint);
       await verify(["changed.ts", "lost.ts", "atomic.ts"]);
     }, `${mode} policy retirement`);
-    console.log(`Watcher consumer ${mode} (${process.platform}): native edits, atomic saves, injected gap convergence, retained subscription and policy re-inclusion/retirement passed`);
+    console.log(`Historical JS watcher fixture ${mode} (${process.platform}): native edits, atomic saves, injected gap convergence, retained subscription and policy re-inclusion/retirement passed`);
   } finally {
     delivery = true;
     await close?.();
