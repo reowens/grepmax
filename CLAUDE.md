@@ -90,9 +90,10 @@ compilation or builds to Depot or any other remote builder without the user's
 explicit approval for that run. Depot is not an approved verification path for
 Gmax. A request to release does not authorize remote checks or remote builders.
 
-The existing manually invoked `.github/workflows/release.yml` is the only CI
-exception. Do not add or trigger other CI, remote qualification jobs or remote
-verification stages. Do not expand the release workflow to run added checks.
+Follow the [GitHub machine time rule](AGENTS.md#github-machine-time).
+Only an explicitly approved publication may start the single manual
+`.github/workflows/release.yml` job. Ask before every dispatch or rerun.
+Keep verification and registry propagation waits local.
 
 The repo's `.claude/settings.json` denies Depot CLI commands for Claude Code.
 All other agents must obey this rule directly; do not bypass it with another

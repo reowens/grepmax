@@ -30,7 +30,7 @@ case "$*" in
   *"-p Environment"*) [ "$STUB_UNIT" = absent ] || echo "PATH=$(dirname "$STUB_NODE"):/usr/bin:/bin GMAX_DAEMON_IDLE_TIMEOUT_MS=0" ;;
   *restart*) exit "\${STUB_RESTART_EXIT:-0}" ;;
 esac`));
-  write(join(bin, 'npm'), stub('[ "$1" = prefix ] && echo "$STUB_PREFIX"; exit 0'));
+  write(join(bin, 'npm'), stub('[ "$1" = prefix ] && echo "$STUB_PREFIX"; if [ "$1" = pack ]; then printf wrong > "$5/grepmax-$npm_package_version.tgz"; fi; exit 0'));
   // Model the installed CLI's two private probes with a local socket peer.
   const dist = join(prefix, 'lib/node_modules/grepmax/dist');
   mkdirSync(dist, { recursive: true });
@@ -277,4 +277,13 @@ test('explicit migration dispatch refuses a direct prefix before npm or service 
     assert.equal(fx.log('npm'), '');
     assert.equal(fx.log('unit-npm'), '');
     assert.equal(fx.log('systemctl'), '');
+  }));
+
+test('a different npm archive cannot reach installation or restart', () =>
+  withFixture(async (fx) => {
+    const result = await run(fx, { STUB_UNIT: 'absent', GMAX_APPROVED_ARCHIVE_SHA256: 'a'.repeat(64) });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /archive differs from approval/);
+    assert.doesNotMatch(fx.log('npm'), /^install /m);
+    assert.doesNotMatch(fx.log('systemctl'), /restart/);
   }));

@@ -1,13 +1,11 @@
-"""Execute the release workflow's verifier with a fake registry and clock."""
+"""Execute the local release verifier with a fake registry and clock."""
 import contextlib
 import hashlib
 import io
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
-import textwrap
+import runpy
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -20,15 +18,13 @@ class RegistryVerificationTests(unittest.TestCase):
         "tarball": "https://registry.npmjs.org/grepmax/-/grepmax-0.26.94.tgz"
     }}).encode()
 
-    @staticmethod
-    def deadline():
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
-        return int(re.search(r"deadline = time\.monotonic\(\) \+ (\d+)", workflow).group(1))
+    script = Path(__file__).resolve().parents[2] / "scripts/verify-registry.py"
+
+    def deadline(self):
+        return int(re.search(r"deadline = time\.monotonic\(\) \+ (\d+)", self.script.read_text()).group(1))
 
     def run_verifier(self, actions, fallback=None):
-        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/release.yml").read_text()
-        section = workflow.split("      - name: Verify registry bytes\n", 1)[1]
-        code = textwrap.dedent(section.split("          python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0])
+        verify = runpy.run_path(str(self.script))["verify"]
         deadline = self.deadline()
         now = 0
         requests, sleeps = [], []
@@ -56,19 +52,28 @@ class RegistryVerificationTests(unittest.TestCase):
             self.assertIsInstance(action, bytes, "unexpected registry request")
             return io.BytesIO(action)
 
-        with tempfile.TemporaryDirectory(prefix="gmax-registry-unit-") as home:
-            summary = Path(home) / "summary.md"
-            env = {"RELEASE_VERSION": "0.26.94", "ARCHIVE_SHA256": hashlib.sha256(self.payload).hexdigest(),
-                   "GITHUB_RUN_ID": "fixture-run", "REVIEWED_SOURCE": "a" * 40, "GITHUB_STEP_SUMMARY": str(summary)}
-            error = None
-            with patch.dict(os.environ, env), patch("urllib.request.urlopen", urlopen), \
-                    patch("time.monotonic", lambda: now), patch("time.monotonic_ns", lambda: int(now * 10**9)), \
-                    patch("time.sleep", sleep), contextlib.redirect_stdout(io.StringIO()):
-                try:
-                    exec(compile(code, "release-registry-verifier", "exec"), {})
-                except Exception as failure:
-                    error = failure
-            return error, requests, sleeps, summary.read_text() if summary.exists() else None
+        with patch("urllib.request.urlopen", urlopen), patch("time.monotonic", lambda: now), \
+                patch("time.monotonic_ns", lambda: int(now * 10**9)), patch("time.sleep", sleep), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                digest = verify("0.26.94", hashlib.sha256(self.payload).hexdigest())
+                return None, requests, sleeps, digest
+            except Exception as failure:
+                return failure, requests, sleeps, None
+
+    def test_dispatch_requires_a_definitive_absent_version(self):
+        require_absent = runpy.run_path(str(self.script))["require_absent"]
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(self.metadata)):
+            with self.assertRaises(ValueError):
+                require_absent("0.26.94")
+        for status in (404, 403, 503):
+            error = urllib.error.HTTPError(self.endpoint, status, "fixture", {}, None)
+            with patch("urllib.request.urlopen", side_effect=error):
+                if status == 404:
+                    require_absent("0.26.94")
+                else:
+                    with self.assertRaises(urllib.error.HTTPError):
+                        require_absent("0.26.94")
 
     def test_success_requires_matching_archive(self):
         error, requests, sleeps, summary = self.run_verifier([self.metadata, self.payload])

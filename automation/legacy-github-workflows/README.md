@@ -45,6 +45,7 @@ The stalled manual npm authentication flow exposed that archiving the release
 workflow had also removed the existing trusted publisher. The selected repair
 adds a new `.github/workflows/release.yml` with an explicit dispatch only. Push/PR
 CI and these six legacy workflow files stay inactive and unchanged. The publisher
-uses the same repository/workflow identity, builds on the hosted runner, and
-requires byte identity with the already qualified archive before npm publication.
+uses the same repository/workflow identity. It verifies and publishes the
+qualified local archive. [Release stages](../../docs/releasing.md) describes
+the approval and recovery procedure.
 This supersedes the manual-publication instructions above.

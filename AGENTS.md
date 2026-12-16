@@ -7,6 +7,16 @@ Every agent returns within 45 minutes. Use at most one explicitly authorized
 focused test invocation for the approved batch, shared by owner and delegates.
 The current user restriction may authorize none.
 
+## GitHub machine time
+
+Keep builds, tests and qualification off GitHub Actions. Do not add or enable
+automatic workflows for pushes, tags, pull requests, schedules or other events.
+Inspect the workflows in the actual ref before pushing, including old branches.
+The sole exception is the existing manual publication job. Get explicit user
+approval for each use of a GitHub runner, including any retry. A version bump,
+push, draft, verification or installation never authorizes a runner. Any new
+workflow or increase in hosted work requires separate user approval.
+
 ## Ordinary repository retrieval
 
 Use `rg`/`rg --files` for literal text and file lookup. For conceptual code

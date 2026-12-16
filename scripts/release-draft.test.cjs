@@ -36,7 +36,7 @@ function fixture(t) {
   fs.mkdirSync(path.join(root, '.github/workflows'), { recursive: true });
   fs.mkdirSync(native);
   fs.copyFileSync(path.join(repository, '.github/workflows/release.yml'), path.join(root, '.github/workflows/release.yml'));
-  fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify({ name: 'grepmax', version: '1.2.3' })}\n`);
+  fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify({ name: 'grepmax', version: '1.2.3', packageManager: 'pnpm@12.4.2' })}\n`);
   for (const name of release.NATIVE_FILES) fs.writeFileSync(path.join(native, name), name);
   for (const key of release.GMAXD_PLATFORMS) {
     fs.mkdirSync(path.join(gmaxd, key), { recursive: true });
@@ -82,19 +82,18 @@ function stubBuild({ outDir, version }) {
   return { archive, archivePath, sha256: crypto.createHash('sha256').update('archive').digest('hex'), tarSha256: 'f'.repeat(64) };
 }
 
-test('release.yml pins are read from the workflow contract', () => {
+test('packer pins are read from the workflow contract', () => {
   assert.deepEqual(release.releaseToolchain(repository), toolchain);
 });
 
-test('release.yml pins are read in either quote style', (t) => {
+test('packer pins are read in either quote style', (t) => {
   for (const quote of ["'", '"']) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grepmax-release-quotes-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     fs.mkdirSync(path.join(root, '.github/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ packageManager: 'pnpm@12.4.2' }));
     fs.writeFileSync(path.join(root, '.github/workflows/release.yml'), [
       `          node-version: ${quote}26.13.1${quote}`,
-      '        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413',
-      `          version: ${quote}12.4.2${quote}`,
       '          npm install --global npm@12.2.3 --ignore-scripts',
     ].join('\n'));
     assert.deepEqual(release.releaseToolchain(root), toolchain);
@@ -141,20 +140,7 @@ test('each precondition refuses with 1 plain line', t => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify({ ...manifest, version: '1.2.4' })}\n`);
   git(root, 'commit', '--quiet', '-am', 'untagged version');
-  assert.equal(line(), 'Tag v1.2.4 does not exist; run npm version first');
-});
-
-test('the tag must be on origin at the same commit, with no release yet', t => {
-  const { root, commit, repoGit } = fixture(t);
-  const absent = () => ({ status: 1, stdout: '', stderr: 'release not found' });
-  const remote = gh => release.remoteRefusal({ tag: 'v1.2.3', commit, git: repoGit, gh });
-  assert.equal(remote(absent), null);
-  assert.equal(remote(() => ({ status: 0, stdout: '{}', stderr: '' })), 'Release v1.2.3 already exists on reowens/grepmax');
-  assert.match(remote(() => ({ status: 4, stdout: '', stderr: 'gh auth login required' })), /^Could not check for an existing release: gh auth login required$/);
-  assert.equal(release.remoteRefusal({ tag: 'v1.2.3', commit: 'a'.repeat(40), git: repoGit, gh: absent }),
-    `Tag v1.2.3 on origin points at ${commit.slice(0, 12)}, not aaaaaaaaaaaa`);
-  git(root, 'push', '--quiet', 'origin', ':refs/tags/v1.2.3');
-  assert.equal(remote(absent), 'Tag v1.2.3 is not on origin; push it first');
+  assert.equal(line(), 'Tag v1.2.4 does not exist; create the local release tag first');
 });
 
 test('receipt bytes carry the 5 keys release.yml compares', () => {
@@ -187,57 +173,24 @@ test('a GitHub payload whose binary differs from the manifest is not packed', t 
 });
 
 test('dispatch is off by default and its line names version, source and digest', () => {
-  assert.equal(release.parseArgs([]).dispatch, false);
-  assert.equal(release.parseArgs(['--dry-run']).dispatch, false);
+  assert.throws(() => release.parseArgs(['--dispatch']), /Usage/);
   assert.throws(() => release.parseArgs(['--native']), /^Error: Usage/);
   assert.throws(() => release.parseArgs(['--publish']), /^Error: Usage/);
   assert.equal(release.shellLine(release.dispatchArgs({ version: '1.2.3', commit: 'c'.repeat(40), sha256: 'd'.repeat(64), receiptSha256: 'e'.repeat(64) })),
     `gh workflow run release.yml --repo reowens/grepmax --ref main -f version=1.2.3 -f source_commit=${'c'.repeat(40)} -f archive_sha256=${'d'.repeat(64)} -f receipt_sha256=${'e'.repeat(64)}`);
 });
 
-test('a dry run builds and writes the receipt but makes no GitHub write, even with --dispatch', t => {
-  const { root, native, gmaxd, base, commit } = fixture(t);
+test('packing stays local before the tag is pushed and preserves an existing bundle', t => {
+  const { root, native, gmaxd, commit } = fixture(t);
+  git(root, 'push', '--quiet', 'origin', ':refs/tags/v1.2.3');
   const { exec, calls } = stubExec();
-  const printed = [];
-  const out = path.join(base, 'out');
-  const result = release.main(['--dry-run', '--dispatch', '--native', native, '--gmaxd', gmaxd, '--out', out], { root, exec, build: stubBuild, checkVersions: current, print: line => printed.push(line) });
-  assert.deepEqual(calls, [['release', 'view', 'v1.2.3', '--repo', 'reowens/grepmax', '--json', 'isDraft']]);
-  assert.equal(fs.readFileSync(path.join(out, 'release-SOURCE-ARTIFACT.json'), 'utf8'),
+  const pack = () => release.main(['--native', native, '--gmaxd', gmaxd],
+    { root, exec, build: stubBuild, checkVersions: current, print: () => {} });
+  const result = pack();
+  assert.equal(fs.readFileSync(result.receiptPath, 'utf8'),
     release.receiptText({ version: '1.2.3', commit, archive: 'grepmax-1.2.3.tgz', sha256: result.sha256 }));
-  const text = printed.join('\n');
-  assert.match(text, /Dry run: no GitHub writes\. Would run:\n {4}gh release create v1\.2\.3 --draft --verify-tag --repo reowens\/grepmax --title 'grepmax 1\.2\.3' --notes '' /);
-  assert.match(text, /gh workflow run release\.yml --repo reowens\/grepmax --ref main -f version=1\.2\.3/);
-  assert.doesNotMatch(text, /dispatched/);
-});
-
-test('a real run creates the draft, confirms its digests and dispatches only on --dispatch', t => {
-  const { root, native, gmaxd, base } = fixture(t);
-  const receiptDigest = out => `sha256:${crypto.createHash('sha256').update(fs.readFileSync(path.join(out, 'release-SOURCE-ARTIFACT.json'))).digest('hex')}`;
-  for (const dispatch of [false, true]) {
-    const out = path.join(base, `out-${dispatch}`);
-    const { exec, calls } = stubExec({ gh: args => {
-      if (args[1] === 'view' && args.includes('isDraft,assets')) {
-        return { status: 0, stderr: '', stdout: JSON.stringify({ isDraft: true, assets: [
-          { name: 'grepmax-1.2.3.tgz', digest: `sha256:${stubBuild({ outDir: out, version: '1.2.3' }).sha256}` },
-          { name: 'release-SOURCE-ARTIFACT.json', digest: receiptDigest(out) }] }) };
-      }
-      return args[1] === 'view' ? { status: 1, stdout: '', stderr: 'release not found' } : { status: 0, stdout: '', stderr: '' };
-    } });
-    release.main(['--native', native, '--gmaxd', gmaxd, '--out', out, ...(dispatch ? ['--dispatch'] : [])], { root, exec, build: stubBuild, checkVersions: current, print: () => {} });
-    const writes = calls.filter(args => args[1] !== 'view');
-    assert.deepEqual(writes[0].slice(0, 8), ['release', 'create', 'v1.2.3', '--draft', '--verify-tag', '--repo', 'reowens/grepmax', '--title']);
-    assert.deepEqual(writes.slice(1).map(args => args.slice(0, 3)), dispatch ? [['workflow', 'run', 'release.yml']] : []);
-  }
-});
-
-test('a draft whose asset digests differ stops before the dispatch', t => {
-  const { root, native, gmaxd, base } = fixture(t);
-  const { exec, calls } = stubExec({ gh: args => args.includes('isDraft,assets')
-    ? { status: 0, stderr: '', stdout: JSON.stringify({ isDraft: true, assets: [{ name: 'grepmax-1.2.3.tgz', digest: 'sha256:0' }] }) }
-    : args[1] === 'view' ? { status: 1, stdout: '', stderr: 'release not found' } : { status: 0, stdout: '', stderr: '' } });
-  assert.throws(() => release.main(['--dispatch', '--native', native, '--gmaxd', gmaxd, '--out', path.join(base, 'out')], { root, exec, build: stubBuild, checkVersions: current, print: () => {} }),
-    /does not hold the built archives and receipt/);
-  assert.equal(calls.some(args => args[0] === 'workflow'), false);
+  assert.throws(pack, /Bundle already exists/);
+  assert.deepEqual(calls, []);
 });
 
 test('a newer release or an unreadable registry is printed, and the release continues', t => {

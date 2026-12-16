@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The version hook pushes and returns immediately. Qualification stays local;
+# The version hook stays local. Qualification and packaging also stay local;
 # the explicit release.yml dispatch publishes through the npm trusted publisher.
 # Once the package exists, use --install for one install and normal handover.
 VERSION="${npm_package_version:-$(sed -nE 's/^version = "([^"]+)"$/\1/p' "$(dirname "$0")/../crates/gmaxd/Cargo.toml")}"
@@ -91,15 +91,16 @@ check_install_paths() {
   fi
 }
 
+verify_archive() {
+  [ -n "${GMAX_APPROVED_ARCHIVE_SHA256:-}" ] || return 0
+  node -e 'const fs = require("node:fs"), crypto = require("node:crypto");
+    const actual = crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex");
+    if (actual !== process.env.GMAX_APPROVED_ARCHIVE_SHA256) throw Error("Downloaded npm archive differs from approval")' "$ARCHIVE"
+}
+
 case "${1:-}" in
   "")
-    echo "==> Pushing main + ${TAG}"
-    git push origin main
-    git push origin "${TAG}"
-    echo "==> ${TAG} pushed; publication uses GitHub trusted publishing."
-    echo "    Check locally: pnpm run release:check"
-    echo "    Prepare the GitHub archives and single npm package with node scripts/release-draft.cjs."
-    echo "    After publication: bash scripts/postrelease.sh --install"
+    echo "==> ${TAG} stays local. Prepare the qualified bundle before requesting a draft."
     exit 0
     ;;
   --install)
@@ -120,10 +121,12 @@ case "${1:-}" in
       echo "    into ${UNIT_PREFIX}, where ${UNIT} loads grepmax from"
       PATH="${UNIT_NODE_DIR:+${UNIT_NODE_DIR}:}${PATH}" "${UNIT_NPM}" pack --min-release-age=0 --prefer-online \
         --pack-destination "${PACK_DIR}" "grepmax@${VERSION}" >/dev/null
+      verify_archive
       PATH="${UNIT_NODE_DIR:+${UNIT_NODE_DIR}:}${PATH}" "${UNIT_NPM}" install -g --prefix "${UNIT_PREFIX}" "${ARCHIVE}" --prefer-online
       SERVICE_CLI="${UNIT_PREFIX}/lib/node_modules/grepmax/dist/gmax"
     else
       npm pack --min-release-age=0 --prefer-online --pack-destination "${PACK_DIR}" "grepmax@${VERSION}" >/dev/null
+      verify_archive
       npm install -g "${ARCHIVE}" --prefer-online
       SERVICE_CLI="${prefix}/lib/node_modules/grepmax/dist/gmax"
     fi
