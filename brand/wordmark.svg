@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 96" role="img" aria-label="grepmax">
+  <!-- Lowercase lettering drawn as paths for use without a font dependency. -->
+  <g fill="none" stroke="#151A2B" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M42 22V65Q42 84 24 84Q14 84 8 78M42 42A17 20 0 1 1 8 42A17 20 0 1 1 42 42"/>
+    <path d="M61 62V22M61 43Q65 17 90 23"/>
+    <path d="M136 55Q131 62 120 62Q101 62 101 42Q101 22 120 22Q137 22 137 41H102"/>
+    <path d="M153 84V22M153 42A17 20 0 1 0 187 42A17 20 0 1 0 153 42"/>
+    <path d="M203 62V22M203 36Q205 22 216 22Q227 22 227 36V62M227 36Q229 22 240 22Q251 22 251 36V62"/>
+    <path d="M300 62V22M300 42A17 20 0 1 1 266 42A17 20 0 1 1 300 42"/>
+    <path d="M316 22L348 62M348 22L316 62"/>
+  </g>
+</svg>

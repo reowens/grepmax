@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "grepmax",
+  "name": "grepmax",
+  "descriptor": "Semantic code search",
+  "tagline": "Natural-language code search that works like grep.",
+  "repository": "https://github.com/reowens/grepmax",
+  "install": "npm i -g grepmax"
+}

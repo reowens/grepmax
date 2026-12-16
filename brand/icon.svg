@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="grepmax">
+  <rect width="512" height="512" rx="112" fill="#151A2B"/>
+  <!-- A search lens with a chisel-cut crossbar forming a G. -->
+  <path d="M329 151 A128 128 0 1 0 352 224" fill="none" stroke="#FFE34F" stroke-width="60"/>
+  <path d="M226 208H382V264H210Z" fill="#FFE34F"/>
+  <path d="M317 317L404 404" stroke="#FFE34F" stroke-width="64" stroke-linecap="round"/>
+</svg>
