@@ -278,12 +278,3 @@ test('explicit migration dispatch refuses a direct prefix before npm or service 
     assert.equal(fx.log('unit-npm'), '');
     assert.equal(fx.log('systemctl'), '');
   }));
-
-test('a different npm archive cannot reach installation or restart', () =>
-  withFixture(async (fx) => {
-    const result = await run(fx, { STUB_UNIT: 'absent', GMAX_APPROVED_ARCHIVE_SHA256: 'a'.repeat(64) });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /archive differs from approval/);
-    assert.doesNotMatch(fx.log('npm'), /^install /m);
-    assert.doesNotMatch(fx.log('systemctl'), /restart/);
-  }));

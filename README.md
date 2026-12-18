@@ -92,7 +92,8 @@ Both installers need HTTPS access to GitHub Releases and its download hosts. Eac
 | Linux x64 with glibc 2.28+ | `linux-x64-gnu` |
 | Linux arm64 with glibc 2.28+ | `linux-arm64-gnu` |
 | Linux x64 with musl | `linux-x64-musl` |
-| Linux arm64 with musl | `linux-arm64-musl` |
+
+This release does not include an ARM64 musl build, including Alpine on ARM64.
 
 Direct setup reads the expected archive size and SHA-256 from the GitHub release receipt. The npm package includes those values. Both installers verify the download, check the extracted files against the inventory and confirm the executable's version. Direct setup selects the verified release through `~/.local/lib/gmax/current`. npm keeps it under `grepmax/native/`.
 

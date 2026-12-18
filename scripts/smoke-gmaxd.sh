@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs a native gmax binary on the platform it was built for: `--version`,
 # then `add`, `index` and `search --agent` on a 3-file project in a scratch
-# HOME, then stops the daemon it started. Writes the checks JSON that
-# scripts/stage-gmaxd.cjs records in that platform's acceptance.json.
+# HOME, then stops the daemon it started. Writes a checks JSON.
+# It is opt-in and no release step needs it.
 #
 #   scripts/smoke-gmaxd.sh <gmaxd> <models dir> <work dir> <checks.json> [host label] [--fts]
 # --fts builds the missing full-text index only in the disposable smoke store.

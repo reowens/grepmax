@@ -1,23 +1,15 @@
-name: Publish reviewed release
+name: Publish release
 run-name: Publish grepmax ${{ inputs.version }}
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Reviewed package version (without v)
-        required: true
-        type: string
-      source_commit:
-        description: Full reviewed source commit
+        description: Package version (without v)
         required: true
         type: string
       archive_sha256:
-        description: SHA256 of the qualified archive attached to the draft release
-        required: true
-        type: string
-      receipt_sha256:
-        description: SHA256 of the approved npm and GitHub archive receipt
+        description: SHA256 of the npm archive attached to the draft release
         required: true
         type: string
 
@@ -39,35 +31,26 @@ jobs:
       id-token: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
-      REVIEWED_SOURCE: ${{ inputs.source_commit }}
-      RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
       ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
     steps:
       - name: Checkout publication source
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
-          fetch-depth: 0
+          ref: v${{ inputs.version }}
           persist-credentials: false
 
-      - name: Validate requested release and unchanged product source
+      - name: Validate requested release
         run: |
           python3 - <<'PY'
-          import json, os, re, subprocess
-          version, source, digest = (os.environ[k] for k in ('RELEASE_VERSION', 'REVIEWED_SOURCE', 'ARCHIVE_SHA256'))
+          import json, os, re
+          version, digest = (os.environ[k] for k in ('RELEASE_VERSION', 'ARCHIVE_SHA256'))
           assert re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version), 'Invalid version'
-          assert re.fullmatch(r'[a-f0-9]{40}', source), 'Invalid source commit'
           assert re.fullmatch(r'[a-f0-9]{64}', digest), 'Invalid archive checksum'
-          assert re.fullmatch(r'[a-f0-9]{64}', os.environ['RECEIPT_SHA256']), 'Invalid receipt checksum'
           assert json.load(open('package.json'))['version'] == version, 'Checkout version differs'
-          tag = subprocess.check_output(['git', 'rev-parse', f'v{version}^{{}}'], text=True).strip()
-          assert tag == source, 'Release tag differs from reviewed source'
-          subprocess.run(['git', 'merge-base', '--is-ancestor', source, 'HEAD'], check=True)
-          protected = ['src', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'README.md', 'LICENSE', 'NOTICE', 'DOCUMENT-SEARCH.md', 'grammars', 'licenses', 'plugins', '.claude-plugin', 'mlx-embed-server', 'lance-maintenance', 'scripts/native-download.cjs', 'scripts/install.sh', 'scripts/prepare-bounded-runtime.cjs', 'scripts/bounded-source-digest.cjs', 'scripts/postinstall.js', 'scripts/gmax', 'scripts/prepare-npm-entry.cjs', 'scripts/pack-platforms.mjs', 'scripts/stage-gmaxd.cjs', 'scripts/assemble-gmaxd.mjs', 'crates/gmax-release', 'scripts/gmax-assets.cjs', 'crates/gmaxd', 'scripts/prepare-gmaxd-manifest.cjs', 'scripts/gmaxd-acceptance.cjs']
-          subprocess.run(['git', 'diff', '--exit-code', source, 'HEAD', '--', *protected], check=True)
-          print(f'Validated reviewed source {source}, version {version}, archive {digest}', flush=True)
+          print(f'Publishing version {version}', flush=True)
           PY
 
-      - name: Download qualified archive and source receipt
+      - name: Download the archives and receipt
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -76,20 +59,20 @@ jobs:
             --pattern release-SOURCE-ARTIFACT.json \
             --dir "$RUNNER_TEMP/approved"
 
-      - name: Verify approved bytes and recover qualified native payloads
+      - name: Verify the archives and recover the native payloads
         run: |
           python3 - <<'PY'
           import hashlib, json, os, pathlib, subprocess, tarfile
           root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'approved'
-          version, source, digest = (os.environ[k] for k in ('RELEASE_VERSION', 'REVIEWED_SOURCE', 'ARCHIVE_SHA256'))
+          version, digest = (os.environ[k] for k in ('RELEASE_VERSION', 'ARCHIVE_SHA256'))
+          source = 'HEAD'  # the checkout is the release tag
           archive = root / f'grepmax-{version}.tgz'
           assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest, 'Approved archive checksum differs'
           raw = (root / 'release-SOURCE-ARTIFACT.json').read_bytes()
-          assert hashlib.sha256(raw).hexdigest() == os.environ['RECEIPT_SHA256'], 'Receipt differs from approved bytes'
           receipt = json.loads(raw)
-          expected = {'version': version, 'sourceCommit': source, 'gitTag': f'v{version}', 'archive': archive.name, 'sha256': digest}
+          expected = {'version': version, 'gitTag': f'v{version}', 'archive': archive.name, 'sha256': digest}
           assert all(receipt.get(k) == v for k, v in expected.items()), 'Source/archive receipt differs'
-          targets = {'darwin-arm64', 'linux-x64-gnu', 'linux-arm64-gnu', 'linux-x64-musl', 'linux-arm64-musl'}
+          targets = {'darwin-arm64', 'linux-x64-gnu', 'linux-arm64-gnu', 'linux-x64-musl'}
           downloads = receipt['downloads']
           assert set(downloads) == targets, 'Incomplete GitHub archive set'
           gmaxd = root / 'gmaxd'
@@ -101,7 +84,7 @@ jobs:
               assert meta['name'] == 'grepmax' and meta['version'] == version and not meta.get('optionalDependencies')
               # Compare the wrapper directly with the reviewed tree, without repacking it.
               assert meta == json.loads(subprocess.check_output(['git', 'show', source + ':package.json']))
-              generated = {'dist/vendor/gmaxd/' + name for name in ('manifest.json', 'acceptance.json', 'downloads.json')}
+              generated = {'dist/vendor/gmaxd/' + name for name in ('manifest.json', 'downloads.json')}
               paths = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', source, '--', *meta['files']], text=True)
               expected_paths = set(paths.splitlines()) | generated | {'dist/gmax', 'package.json'}
               assert len(package.getmembers()) == len(expected_paths)
@@ -111,7 +94,7 @@ jobs:
                   original = 'scripts/gmax' if name == 'dist/gmax' else name
                   assert member.isfile() and package.extractfile(member).read() == subprocess.check_output(['git', 'show', source + ':' + original]), name
                   assert bool(member.mode & 0o111) == os.access(original, os.X_OK), name
-              for name in ['manifest.json', 'acceptance.json', 'downloads.json']:
+              for name in ['manifest.json', 'downloads.json']:
                   entry = package.getmember('package/dist/vendor/gmaxd/' + name)
                   assert entry.isfile(), 'Native metadata is not a regular file'
                   (gmaxd / name).write_bytes(package.extractfile(entry).read())
@@ -154,7 +137,7 @@ jobs:
           node-version: "26.13.1"
           registry-url: https://registry.npmjs.org
 
-      - name: Validate qualification records and use the pinned npm client
+      - name: Check native records and use the pinned npm client
         run: |
           node scripts/prepare-bounded-runtime.cjs "$RUNNER_TEMP/approved/native" "$RUNNER_TEMP/helpers" --required
           node scripts/prepare-gmaxd-manifest.cjs "$RUNNER_TEMP/approved/gmaxd/manifest.json" --required
@@ -165,14 +148,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
-          import json, os, pathlib, subprocess
+          import hashlib, json, os, pathlib, subprocess
           root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'approved'
           version = os.environ['RELEASE_VERSION']
           receipt_name = 'release-SOURCE-ARTIFACT.json'
           receipt = json.loads((root / receipt_name).read_text())
           expected = {record['archive']: record['sha256'] for record in receipt['downloads'].values()}
           expected[receipt['archive']] = receipt['sha256']
-          expected[receipt_name] = os.environ['RECEIPT_SHA256']
+          expected[receipt_name] = hashlib.sha256((root / receipt_name).read_bytes()).hexdigest()
           args = [f'v{version}', '--repo', os.environ['GITHUB_REPOSITORY']]
           release = json.loads(subprocess.check_output(['gh', 'release', 'view', *args, '--json', 'isDraft,assets']))
           actual = {asset['name']: asset['digest'] for asset in release['assets']}

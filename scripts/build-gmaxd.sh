@@ -1,7 +1,6 @@
 #!/bin/sh
-# Builds gmaxd for 1 of the 7 npm platforms from the tree this script is in.
-# For a release, run it from a `git archive` export of the release commit, so
-# every platform carries the same source digest (scripts/stage-gmaxd.cjs).
+# Builds gmaxd for 1 platform from the tree this script is in
+# (scripts/build-natives.cjs runs it for every release platform).
 # Prints the built binary's path on its last line.
 #
 #   scripts/build-gmaxd.sh <platform>

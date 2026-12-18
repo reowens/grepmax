@@ -1,46 +1,23 @@
 #!/usr/bin/env node
-// Writes 1 platform's result folder for assemble-gmaxd.mjs from a gmaxd
-// built from <source> (a `git archive` of the release commit, so every
-// platform carries the same source digest):
+// Writes 1 platform's folder for assemble-gmaxd.mjs:
 //
-//   <out>/<platform>/gmaxd[.exe]          the binary
-//   <out>/<platform>/acceptance.json      its proof: SHA-256, source digest,
-//                                         target, profile and the checks run
+//   <out>/<platform>/gmaxd                the binary
 //   <out>/<platform>/THIRD-PARTY-NOTICES.txt
 //                                         the licenses of every crate linked
 //                                         for that target, from `cargo metadata`
 //
-// The checks come from --checks, a JSON file the platform's run wrote:
-//   {"version": {"printed": "<gmax --version>"},
-//    "smoke": {"pass": true, "host": "...", "steps": [...]},
-//    "harnesses": {"<name>": {"cases": n, "equal": n, "stderrOnly": n}}}
-// (harnesses on linux-x64-gnu only; stderrOnly counts cases whose stdout, exit
-// and files are equal and only stderr differs)
 // Paths in the outputs are relative; nothing names the build host's folders.
 //
-//   node scripts/stage-gmaxd.cjs --platform <key> --binary <file> --target <triple>
-//     --source <repo export> --checks <file> --out <dir>
-const crypto = require("node:crypto");
+//   node scripts/stage-gmaxd.cjs --platform <key> --binary <file> --source <repo> --out <dir>
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { gmaxdSourceDigest } = require("./bounded-source-digest.cjs");
-const { PLATFORMS, targetKind } = require("./gmaxd-acceptance.cjs");
+const { PLATFORMS } = require("./gmaxd-acceptance.cjs");
 
 const LICENSE_FILE = /^(license|licence|copying|notice|copyright|unlicense)/i;
 // The maintenance helper's reviewed upstream license texts, for crates that
 // publish none (Lance's workspace crates) and for the Rust standard library.
 const SUPPLEMENTS = "lance-maintenance/native/license-supplements";
-
-function sha256(file) {
-  const hash = crypto.createHash("sha256");
-  const fd = fs.openSync(file, "r");
-  try {
-    const buf = Buffer.allocUnsafe(1 << 22);
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) hash.update(buf.subarray(0, n));
-  } finally { fs.closeSync(fd); }
-  return hash.digest("hex");
-}
 
 // Every crate the binary links for this target: the resolve graph from
 // gmaxd, without dev-dependencies. Build-only dependencies are kept, as the
@@ -114,34 +91,26 @@ function notices(metadata, target, repo = path.resolve(__dirname, "..")) {
 
 function parseArgs(argv) {
   const opts = {};
+  const names = ["platform", "binary", "source", "out"];
+  const usage = "usage: stage-gmaxd.cjs --platform <key> --binary <file> --source <repo> --out <dir>";
   for (let i = 0; i < argv.length; i += 2) {
     const name = argv[i]?.replace(/^--/, "");
-    if (!["platform", "binary", "target", "source", "checks", "out"].includes(name) || argv[i + 1] === undefined) {
-      throw new Error("usage: stage-gmaxd.cjs --platform <key> --binary <file> --target <triple> --source <repo export> --checks <file> --out <dir>");
-    }
+    if (!names.includes(name) || argv[i + 1] === undefined) throw new Error(usage);
     opts[name] = argv[i + 1];
   }
-  for (const name of ["platform", "binary", "target", "source", "checks", "out"]) if (!opts[name]) throw new Error(`--${name} is required`);
+  for (const name of names) if (!opts[name]) throw new Error(`--${name} is required`);
   return opts;
 }
 
-function stage({ platform, binary, target, source, checks, out }) {
+function stage({ platform, binary, source, out }) {
   const spec = PLATFORMS[platform];
   if (!spec) throw new Error(`unknown platform ${platform}`);
-  if (!targetKind(platform, target)) throw new Error(`${target} cannot stand for ${platform}`);
   const repo = path.resolve(source);
-  const triple = target.replace(/\.\d+\.\d+$/, "");
-  const crate = path.join(repo, "crates/gmaxd");
-  const meta = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--filter-platform", triple],
-    { cwd: crate, encoding: "utf8", maxBuffer: 256 * 1024 ** 2 });
-  if (meta.status !== 0) throw new Error(`cargo metadata failed: ${(meta.stderr || "").trim().split("\n").pop()}`);
-  const metadata = JSON.parse(meta.stdout);
-  const native = metadata.packages.find(pkg => pkg.id === metadata.resolve.root);
-  const results = JSON.parse(fs.readFileSync(checks, "utf8"));
-  if (native?.name !== "gmaxd" || results.version?.printed !== native.version) {
-    throw new Error(`Expected gmaxd ${native?.version} from Cargo, got ${results.version?.printed} from --version`);
-  }
-  const notice = notices(metadata, triple, repo);
+  const meta = spawnSync("cargo", ["metadata", "--format-version", "1", "--locked", "--filter-platform", spec.target],
+    { cwd: path.join(repo, "crates/gmaxd"), encoding: "utf8", maxBuffer: 256 * 1024 ** 2 });
+  if (meta.status !== 0) throw new Error(`cargo metadata failed: ${(meta.stderr || meta.error?.message || "").trim().split("\n").pop()}`);
+  const notice = notices(JSON.parse(meta.stdout), spec.target, repo);
+  if (notice.missing.length) throw new Error(`crates with no license text: ${notice.missing.join(", ")}`);
   const dir = path.join(out, platform);
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
@@ -149,27 +118,14 @@ function stage({ platform, binary, target, source, checks, out }) {
   fs.copyFileSync(binary, copy);
   fs.chmodSync(copy, 0o755);
   fs.writeFileSync(path.join(dir, "THIRD-PARTY-NOTICES.txt"), notice.text);
-  const proof = {
-    schemaVersion: 1,
-    platform,
-    target,
-    buildProfile: "release",
-    binarySha256: sha256(copy),
-    size: fs.statSync(copy).size,
-    sourceSha256: gmaxdSourceDigest(repo),
-    notices: { crates: notice.count, withoutLicenseFile: notice.missing },
-    checks: results,
-  };
-  fs.writeFileSync(path.join(dir, "acceptance.json"), `${JSON.stringify(proof, null, 2)}\n`);
-  return { dir, proof };
+  return { dir, crates: notice.count };
 }
 
 module.exports = { notices, stage };
 if (require.main === module) {
   try {
-    const { dir, proof } = stage(parseArgs(process.argv.slice(2)));
-    console.log(`${proof.platform}: ${proof.target}, ${proof.size} bytes, sha256 ${proof.binarySha256}, source ${proof.sourceSha256}, ` +
-      `notices for ${proof.notices.crates} crates (${proof.notices.withoutLicenseFile.length} with no license file) -> ${dir}`);
+    const { dir, crates } = stage(parseArgs(process.argv.slice(2)));
+    console.log(`notices for ${crates} crates -> ${dir}`);
   } catch (err) {
     console.error(`stage-gmaxd: ${err.message}`);
     process.exit(1);

@@ -123,7 +123,7 @@ Global logging settings are unchanged, and this path never logs query text.
 Use `node scripts/build-document-search-candidate.cjs /absolute/new/output` to
 compile/package without overwriting `dist`, installing, publishing, or invoking
 lifecycle scripts. Prepare the matching release metadata in
-`dist/vendor/gmaxd/` first (`manifest.json`, `acceptance.json` and
+`dist/vendor/gmaxd/` first (`manifest.json` and
 `downloads.json`). Before the offline probe, complete native setup in the
 extracted package with `node scripts/postinstall.js`. Setup downloads only
 the archive for the current host and verifies it against the package.

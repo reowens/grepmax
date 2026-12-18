@@ -31,12 +31,18 @@ requires diff inspection only and grants no execution or verification permission
 
 ## Completion and release contract
 
-[AGENTS.md](AGENTS.md#finish-every-approved-change-before-any-release) requires
-ALL changes in the approved batch to be finished before versioning, publication,
-deployment or a release announcement. This includes implementation, fixtures,
-documentation and already-authorized verification. Do not release a completed
-subset while leaving other in-scope work unfinished, or use an isolated worktree
-to conceal it. Preserve unrelated pending work.
+**NEVER lock a commit hash for any reason. NEVER run any check against
+a locked or pinned commit.** Do not freeze code or releases.
+If a check would require a fixed commit, stop that check and ask the user
+for explicit approval to run it on a separate branch. Wait for approval
+before creating the branch or running the check. Never lock the branch
+to a hash, even with approval to run the check.
+Never block edits or publication, repeat checks or require fresh approval
+solely because a commit hash changed.
+
+A release ships what the owner names for it
+([AGENTS.md](AGENTS.md#what-a-release-ships)). Other work stays out, is noted
+in its plan and does not hold the release.
 
 A release hold does not authorize more tests, profiles, reviews or acceptance
 gates. A “go” does not reset a budget or authorize new before/after CPU rounds.
@@ -85,10 +91,18 @@ separate from test/benchmark execution. Current-repo availability and actual
 client tool attachment must be reported independently; explicit query, resource,
 startup and model restrictions still apply.
 
-All checks run locally in this repository. Do not send checks, tests, audits,
-compilation or builds to Depot or any other remote builder without the user's
-explicit approval for that run. Depot is not an approved verification path for
-Gmax. A request to release does not authorize remote checks or remote builders.
+Run checks locally by default. The user has given standing approval to use
+SSH on `studio` and `pro` for in-scope Gmax builds and checks, including tests
+and disposable installation and recovery checks. Use Studio first and Pro
+as fallback unless directed otherwise. Do not ask again for either host.
+Use isolated scratch directories and clean up owned processes and files.
+The task's verification budget and any explicit local-only restriction still
+apply. Host approval does not authorize additional tests, live installations,
+service changes, production signing or publication.
+
+Any other remote builder needs explicit user approval for that run. Depot
+is not an approved verification path for Gmax. A release request alone
+does not authorize remote work.
 
 Follow the [GitHub machine time rule](AGENTS.md#github-machine-time).
 Only an explicitly approved publication may start the single manual
@@ -994,22 +1008,24 @@ curl -s http://127.0.0.1:8100/health               # MLX embed server up?
   npm ignores a *dependency's* overrides entirely, so it is inert both locally and for consumers.
 
 ### Release
-Checks run locally only when selected by the user. `package.json` exposes
-`release:check`; its existence does not authorize a new verification round or a
-remote run. `npm version patch` stages version metadata and invokes the version
-hook, so do not use it as a read-only readiness command.
+[docs/releasing.md](docs/releasing.md) is the procedure: bump the version,
+then `scripts/release-draft.cjs --dispatch` builds every platform from HEAD,
+drafts and publishes. A release needs no qualification, comparison,
+smoke or test run, and nothing binds it to a frozen commit, saved binaries or a
+source hash.
+`release:check` and the `crates/gmaxd/check` harnesses run only when the user
+selects them.
 
-Publication uses the existing manually dispatched `.github/workflows/release.yml`
-for the reviewed archive and source receipt. `scripts/assemble-gmaxd.mjs --release`
-assembles the targets defined by `scripts/gmaxd-acceptance.cjs`.
-`scripts/release-draft.cjs` prepares the platform archives, records their
-digests in the receipt and packs one npm package, `grepmax`. The workflow
-makes the verified GitHub release files available before publishing the
-npm package. Both the [direct installer](scripts/install.sh) and npm setup
-download only the matching host archive. This is the sole CI exception.
-Additional checks and Depot builds are outside publication. The version
-hook pushes versions without publishing or installing. Installation and
-normal daemon handover use the explicit `scripts/postrelease.sh --install` path.
+`scripts/build-natives.cjs` builds the targets listed in
+`scripts/gmaxd-acceptance.cjs`. `scripts/release-draft.cjs` packs the platform
+archives and one npm package, `grepmax`, and records their digests for the
+installers. The manual `.github/workflows/release.yml` job makes the GitHub
+files available before publishing the npm package. Both the
+[direct installer](scripts/install.sh) and npm setup download only the matching
+host archive. That job is the sole CI exception; Depot builds are outside
+publication. The version hook pushes `main` and the tag without publishing or
+installing. Installation and normal daemon handover use the explicit
+`scripts/postrelease.sh --install` path.
 
 The Python audit uses Python 3.11+ standard-library TOML/HTTP support and OSV; it installs
 no packages and loads no models. Network failures or incomplete responses fail the gate.

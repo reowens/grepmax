@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { gmaxdSourceDigest } = require('./bounded-source-digest.cjs');
-const { PLATFORMS, HARNESSES } = require('./gmaxd-acceptance.cjs');
+const { PLATFORMS } = require('./gmaxd-acceptance.cjs');
 
 const VERSION = '1.2.3';
 
@@ -55,23 +55,18 @@ function fixture(t) {
     const bytes = binary(key);
     write(path.join(results, key, spec.file), bytes);
     write(path.join(results, key, 'THIRD-PARTY-NOTICES.txt'), `notices for ${key}`);
-    write(path.join(results, key, 'acceptance.json'), JSON.stringify({ schemaVersion: 1, platform: key, target: spec.target,
-      buildProfile: 'release', binarySha256: crypto.createHash('sha256').update(bytes).digest('hex'), sourceSha256,
-      notices: { crates: 1, withoutLicenseFile: [] },
-      checks: { version: { printed: VERSION }, smoke: { pass: true }, harnesses: Object.fromEntries(HARNESSES.map(name => [name, { cases: 3, equal: 3 }])) } }));
   }
   return { root, results, out: path.join(base, 'npm'), sourceSha256 };
 }
 
 const prepare = (root, manifest) => spawnSync('node', [path.join(root, 'scripts/prepare-gmaxd-manifest.cjs'), manifest, '--required'], { encoding: 'utf8' });
 
-test('complete results assemble under the release rules and pass the release prepare', async t => {
+test('complete results assemble and pass the release prepare', async t => {
   const { root, results, out, sourceSha256 } = fixture(t);
   const { assemble } = await import(path.join(root, 'scripts/assemble-gmaxd.mjs'));
-  const { manifest, acceptance } = assemble({ root, results, out, release: true });
+  const { manifest } = assemble({ root, results, out });
   assert.equal(manifest.sourceSha256, sourceSha256);
   assert.deepEqual(Object.keys(manifest.binaries).sort(), Object.keys(PLATFORMS).sort());
-  assert.equal(acceptance.release, true);
   for (const key of Object.keys(PLATFORMS)) {
     assert.equal(fs.existsSync(path.join(out, key, 'package.json')), false);
     assert.equal(manifest.binaries[key].package, undefined);
@@ -102,24 +97,16 @@ test('complete results assemble under the release rules and pass the release pre
   prepareEntry(dist, receipt.downloads);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dist, 'vendor/gmaxd/downloads.json'))), receipt.downloads);
   assert.throws(() => prepareEntry(dist, {}), /complete download table/);
-  for (const name of ['manifest.json', 'acceptance.json']) {
-    assert.equal(fs.readFileSync(path.join(root, 'dist/vendor/gmaxd', name), 'utf8'), fs.readFileSync(path.join(out, name), 'utf8'));
-  }
+  assert.equal(fs.readFileSync(path.join(root, 'dist/vendor/gmaxd/manifest.json'), 'utf8'), fs.readFileSync(path.join(out, 'manifest.json'), 'utf8'));
 });
 
-test('the release prepare refuses a manifest from other source and a proof short of the release rules', async t => {
+test('a missing platform is not assembled and another version is not packaged', async t => {
   const { root, results, out } = fixture(t);
   const { assemble } = await import(path.join(root, 'scripts/assemble-gmaxd.mjs'));
-  const proofFile = path.join(results, 'darwin-arm64', 'acceptance.json');
-  const proof = JSON.parse(fs.readFileSync(proofFile, 'utf8'));
-  fs.writeFileSync(proofFile, JSON.stringify({ ...proof, checks: { version: { printed: VERSION } } }));
-  assert.throws(() => assemble({ root, results, out, release: true }), /darwin-arm64: no add, index and search run on this platform/);
   assemble({ root, results, out });
-  assert.match(prepare(root, path.join(out, 'manifest.json')).stderr, /the release rules refuse .*\n {2}darwin-arm64: no add, index and search run/);
-  fs.appendFileSync(path.join(root, 'crates/gmaxd/src/main.rs'), '// edited');
-  assert.match(prepare(root, path.join(out, 'manifest.json')).stderr, /was built from source [0-9a-f]{64}, not this tree's/);
-  const plain = spawnSync('node', [path.join(root, 'scripts/prepare-gmaxd-manifest.cjs'), path.join(out, 'manifest.json')], { encoding: 'utf8' });
-  assert.equal(plain.status, 0);
-  assert.match(plain.stderr, /the build carries no manifest/);
-  assert.equal(fs.existsSync(path.join(root, 'dist/vendor/gmaxd/manifest.json')), false);
+  const file = path.join(out, 'manifest.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), version: '0.0.0' }));
+  assert.match(prepare(root, file).stderr, /is for 0\.0\.0, not/);
+  fs.rmSync(path.join(results, 'darwin-arm64'), { recursive: true });
+  assert.throws(() => assemble({ root, results, out }), /darwin-arm64: no gmaxd/);
 });

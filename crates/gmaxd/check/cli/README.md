@@ -1,7 +1,9 @@
 # Comparing the native CLI with the historical implementation
 
-All six Linux x64 glibc drivers take four explicit inputs. Prepare them
-separately. A comparison never builds the reference or installs a package.
+The six historical comparisons and compatibility checks are opt-in. The
+[release procedure](../../../../docs/releasing.md) verifies artifacts. Each
+Linux x64 glibc driver takes four explicit inputs. Prepare them separately.
+A comparison never builds the reference or installs a package.
 
 | Argument | Input |
 | --- | --- |
@@ -126,9 +128,9 @@ side of the cancellation boundary. The unreadable-store fixture requires
 the public refusal for each affected tool result sent to the model stub.
 
 Keep the four version checks, installation-specific output, native
-adapter effects and other intended outcomes separate from paired release
-counts. A focused run can explain a prior difference. Only a complete
-inventory can supply the counts for a new release proof.
+adapter effects and other intended outcomes separate from paired comparison
+counts. A focused run can explain a prior difference. Use a complete
+inventory when reporting results for all six groups.
 
 ## Tooling and compatibility
 
@@ -146,7 +148,7 @@ fixtures are maintained explicitly.
 `pnpm dev` runs `GMAX_BIN` or the CLI mode of `GMAXD_BIN` (default
 `crates/gmaxd/target/debug/gmaxd`). `pnpm build` prepares the local package
 entry. [release-draft.cjs](../../../../scripts/release-draft.cjs) creates
-five native archives for GitHub Releases and packs one `grepmax` npm package
+the native archives for GitHub Releases and packs one `grepmax` npm package
 with their download metadata. Installation fetches only the host's archive.
 `pnpm build:tools` compiles shared TypeScript utilities separately.
 

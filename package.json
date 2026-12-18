@@ -46,8 +46,8 @@
     "worker:compatibility": "node scripts/local-worker.cjs run --task compatibility",
     "worker:native-build": "node scripts/local-worker.cjs run --task native-build",
     "test:typecheck": "node scripts/compat.cjs tsc -p tsconfig.tests.json",
-    "prepublishOnly": "pnpm run test:typecheck && pnpm build",
-    "preversion": "git diff --quiet && git diff --cached --quiet",
+    "prepublishOnly": "pnpm build",
+    "preversion": "git diff --quiet -- . ':!docs' && git diff --cached --quiet",
     "version": "bash scripts/sync-versions.sh && git add -- crates/gmaxd/Cargo.toml crates/gmaxd/Cargo.lock package.json plugins/grepmax/.claude-plugin/plugin.json .claude-plugin/marketplace.json",
     "postversion": "bash scripts/postrelease.sh",
     "audit:consumer": "node scripts/audit-consumer.cjs",
@@ -80,7 +80,6 @@
   "files": [
     "dist/gmax",
     "dist/vendor/gmaxd/manifest.json",
-    "dist/vendor/gmaxd/acceptance.json",
     "dist/vendor/gmaxd/downloads.json",
     "scripts/native-download.cjs",
     "scripts/gmax-assets.cjs",

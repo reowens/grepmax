@@ -3,8 +3,7 @@
 // aggregate manifest and checksums go in the single grepmax npm package.
 // Takes binaries already built: <binaries>/<platform>/gmaxd[.exe]. It never
 // builds and never publishes. A release packs through assemble-gmaxd.mjs,
-// which checks each platform's proof first and adds the source digest and
-// each binary's THIRD-PARTY-NOTICES.txt.
+// which adds each binary's THIRD-PARTY-NOTICES.txt.
 //
 //   node scripts/pack-platforms.mjs --binaries <dir> [--out npm] [--require-all]
 import os from "node:os";
@@ -18,7 +17,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const require = createRequire(import.meta.url);
 export const { PLATFORMS } = require("./gmaxd-acceptance.cjs");
-const { targetKind } = require("./gmaxd-acceptance.cjs");
 const { gmaxdSourceDigest } = require("./bounded-source-digest.cjs");
 const { MANIFEST, EXECUTABLE, hashFile, regularFile, comparePaths } = require("./gmax-assets.cjs");
 
@@ -137,7 +135,7 @@ export function pack(options) {
   }
 }
 
-function packVerified({ root = ROOT, binaries, out, requireAll = false, sourceSha256 = gmaxdSourceDigest(root), notices = {}, proofs = {} }, helpers) {
+function packVerified({ root = ROOT, binaries, out, requireAll = false, sourceSha256 = gmaxdSourceDigest(root), notices = {} }, helpers) {
   const main = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
   const found = Object.keys(PLATFORMS).filter((key) => fs.existsSync(path.join(binaries, key, PLATFORMS[key].file)));
   if (!found.length) throw new Error(`no binaries under ${binaries}: expected <platform>/gmaxd for one of ${Object.keys(PLATFORMS).join(", ")}`);
@@ -154,10 +152,8 @@ function packVerified({ root = ROOT, binaries, out, requireAll = false, sourceSh
     const dir = path.join(out, key);
     fs.rmSync(dir, { recursive: true, force: true });
     fs.mkdirSync(dir, { recursive: true });
-    const target = proofs[key]?.target ?? spec.target;
-    if (!targetKind(key, target)) throw new Error(`Wrong target for ${key}: ${target}`);
+    const target = spec.target;
     const { binary, assetsSha256 } = payload({ root, dir, key, source, sourceSha256, target, main, notice: notices[key], helpers });
-    if (proofs[key] && binary.sha256 !== proofs[key].binarySha256) throw new Error(`Binary changed while packing ${key}`);
     manifest.binaries[key] = { file: EXECUTABLE, target, size: binary.size, sha256: binary.sha256, assetsSha256 };
   }
   fs.mkdirSync(out, { recursive: true });

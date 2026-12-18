@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Prepare one npm package and five versioned GitHub downloads. The same
-// download records go into the wrapper and the approved release receipt.
+// Release HEAD under the package version: build every platform, pack one npm package and the
+// GitHub downloads, create the draft and, with --dispatch, start release.yml.
 const { archiveName } = require('./native-download.cjs');
 const crypto = require('node:crypto');
 const { MANIFEST, EXECUTABLE, hashFile: sha256File, regularFile, verifyAssets } = require('./gmax-assets.cjs');
 const { PLATFORMS } = require('./gmaxd-acceptance.cjs');
+const { buildNatives } = require('./build-natives.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -15,13 +16,14 @@ const REPO = 'reowens/grepmax';
 const NATIVE_FILES = ['manifest.json', 'acceptance.json', 'THIRD-PARTY-NOTICES.txt',
   'gmax-bounded-maintenance-darwin-arm64', 'gmax-bounded-maintenance-linux-x64'];
 const GMAXD_PLATFORMS = Object.keys(PLATFORMS);
-const USAGE = 'Usage: node scripts/release-draft.cjs [--dry-run] [--native <dir>] [--gmaxd <dir>] [--out <dir>] [--notes-file <file>]';
+const USAGE = 'Usage: node scripts/release-draft.cjs [--dry-run] [--dispatch] [--native <dir>] [--gmaxd <dir>] [--out <dir>] [--notes-file <file>]';
 
 function parseArgs(argv) {
-  const options = { dryRun: false, native: undefined, gmaxd: undefined, out: undefined, notesFile: undefined };
+  const options = { dryRun: false, dispatch: false, native: undefined, gmaxd: undefined, out: undefined, notesFile: undefined };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--dispatch') options.dispatch = true;
     else if (['--native', '--gmaxd', '--out', '--notes-file'].includes(arg) && argv[i + 1] && !argv[i + 1].startsWith('--')) {
       options[{ '--native': 'native', '--gmaxd': 'gmaxd', '--out': 'out', '--notes-file': 'notesFile' }[arg]] = path.resolve(argv[++i]);
     } else throw new Error(USAGE);
@@ -67,14 +69,12 @@ function nativeRefusal(nativeDir) {
   return missing.length ? `Qualified native artifacts missing in ${nativeDir}: ${missing.join(', ')}` : null;
 }
 
-// What assemble-gmaxd.mjs writes: the manifest, the acceptance and 1
-// payload folder per platform. Their contents are checked by
-// prepare-gmaxd-manifest.cjs --required in the build.
+// What assemble-gmaxd.mjs writes: the manifest and 1 payload folder per platform.
 function gmaxdRefusal(gmaxdDir) {
   const isFile = file => fs.statSync(file, { throwIfNoEntry: false })?.isFile();
-  const missing = ['manifest.json', 'acceptance.json'].filter(name => !isFile(path.join(gmaxdDir, name)))
+  const missing = ['manifest.json'].filter(name => !isFile(path.join(gmaxdDir, name)))
     .concat(GMAXD_PLATFORMS.filter(key => !isFile(path.join(gmaxdDir, key, MANIFEST))).map(key => `${key}/`));
-  return missing.length ? `Assembled native gmax payloads missing in ${gmaxdDir}: ${missing.join(', ')}; run scripts/assemble-gmaxd.mjs --release` : null;
+  return missing.length ? `Assembled native gmax payloads missing in ${gmaxdDir}: ${missing.join(', ')}` : null;
 }
 
 // npm 11 prints a list of packed packages; npm 12 prints them keyed by name.
@@ -87,21 +87,54 @@ function packMetadata(text) {
 function checkPreconditions({ root, nativeDir, gmaxdDir, toolchain, git = (...args) => run('git', ['-C', root, ...args]) }) {
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
   const tag = `v${version}`;
-  if (git('diff', '--quiet').status !== 0 || git('diff', '--cached', '--quiet').status !== 0) {
+  // The binaries compile from this tree, so an uncommitted source file counts too.
+  if (git('diff', '--quiet', '--', '.', ':!docs').status !== 0 || git('diff', '--cached', '--quiet').status !== 0 ||
+    git('ls-files', '--others', '--exclude-standard', '--', 'crates/gmaxd').stdout.trim()) {
     return { refusal: 'The working tree has uncommitted changes; commit or set them aside first' };
   }
   const tagged = git('rev-parse', '--verify', '--quiet', `${tag}^{commit}`);
   const head = git('rev-parse', 'HEAD').stdout.trim();
-  if (tagged.status !== 0) return { refusal: `Tag ${tag} does not exist; create the local release tag first` };
-  const commit = tagged.stdout.trim();
-  if (commit !== head) return { refusal: `HEAD ${head.slice(0, 12)} is not ${tag} (${commit.slice(0, 12)}); check out the release tag` };
+  if (tagged.status !== 0) return { refusal: `Tag ${tag} does not exist; run npm version first` };
   const native = nativeRefusal(nativeDir);
   if (native) return { refusal: native };
-  const gmaxd = gmaxdRefusal(gmaxdDir);
+  const gmaxd = gmaxdDir && gmaxdRefusal(gmaxdDir);
   if (gmaxd) return { refusal: gmaxd };
   const toolchainLine = toolchainRefusal(toolchain.actual, toolchain.expected);
   if (toolchainLine) return { refusal: toolchainLine };
-  return { refusal: null, version, tag, commit };
+  return { refusal: null, version, tag, commit: head };
+}
+
+// An existing draft is refilled; a public release is only dispatched again,
+// with the files it already has.
+function remoteState({ tag, git, gh }) {
+  const listed = git('ls-remote', '--tags', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`);
+  if (listed.status !== 0) return { refusal: `Could not read tags from origin: ${listed.stderr.trim().split('\n').pop()}` };
+  const refs = Object.fromEntries(listed.stdout.trim().split('\n').filter(Boolean).map(line => line.split('\t').reverse()));
+  const remote = refs[`refs/tags/${tag}^{}`] ?? refs[`refs/tags/${tag}`] ?? null;
+  const existing = gh(['release', 'view', tag, '--repo', REPO, '--json', 'isDraft']);
+  if (existing.status === 0) return { remote, release: JSON.parse(existing.stdout).isDraft ? 'draft' : 'public' };
+  if (/not found/i.test(existing.stderr)) return { remote, release: null };
+  return { refusal: `Could not check for an existing release: ${existing.stderr.trim().split('\n').pop() || `gh exit ${existing.status}`}` };
+}
+
+// release.yml runs from main on GitHub, so a committed fix has to be there
+// before a dispatch.
+function pushMain(git) {
+  if (git('rev-parse', '--abbrev-ref', 'HEAD').stdout.trim() !== 'main') return;
+  const pushed = git('push', 'origin', 'main');
+  if (pushed.status !== 0) throw new Error(`Could not push main: ${pushed.stderr.trim().split('\n').pop()}`);
+}
+
+// An unpublished tag follows HEAD, so a committed fix is released under the
+// same version.
+function tagHead({ tag, version, commit, remote, git }) {
+  const check = (result, what) => {
+    if (result.status !== 0) throw new Error(`Could not ${what}: ${result.stderr.trim().split('\n').pop()}`);
+    return result.stdout.trim();
+  };
+  const local = check(git('rev-parse', `${tag}^{commit}`), `read tag ${tag}`);
+  if (local !== commit) check(git('tag', '-f', '-a', tag, '-m', version, commit), `move tag ${tag}`);
+  if (remote !== commit) check(git('push', '--force', 'origin', `refs/tags/${tag}`), `push tag ${tag}`);
 }
 
 function downloadTable(platforms) {
@@ -119,9 +152,9 @@ function releaseCreateArgs({ tag, version, archivePath, receiptPath, notesFile, 
     ...(notesFile ? ['--notes-file', notesFile] : ['--notes', '']), archivePath, ...platforms.map(p => p.archivePath), receiptPath];
 }
 
-function dispatchArgs({ version, commit, sha256, receiptSha256 }) {
+function dispatchArgs({ version, sha256 }) {
   return ['workflow', 'run', 'release.yml', '--repo', REPO, '--ref', 'main',
-    '-f', `version=${version}`, '-f', `source_commit=${commit}`, '-f', `archive_sha256=${sha256}`, '-f', `receipt_sha256=${receiptSha256}`];
+    '-f', `version=${version}`, '-f', `archive_sha256=${sha256}`];
 }
 
 function shellLine(args) {
@@ -147,7 +180,7 @@ function buildRelease({ root, commit, version, nativeDir, gmaxdDir, outDir, pnpm
     for (const name of NATIVE_FILES) fs.copyFileSync(path.join(nativeDir, name), path.join(native, name));
     const gmaxd = path.join(work, 'gmaxd');
     fs.mkdirSync(gmaxd);
-    for (const name of ['manifest.json', 'acceptance.json']) fs.copyFileSync(path.join(gmaxdDir, name), path.join(gmaxd, name));
+    fs.copyFileSync(path.join(gmaxdDir, 'manifest.json'), path.join(gmaxd, 'manifest.json'));
     const inSource = { cwd: source, stdio: ['ignore', 'pipe', 'pipe'] };
     log('Installing locked build tools');
     must(pnpm[0], [...pnpm.slice(1), 'install', '--frozen-lockfile', '--ignore-scripts'], inSource);
@@ -167,7 +200,7 @@ function buildRelease({ root, commit, version, nativeDir, gmaxdDir, outDir, pnpm
     }
     const packed = new Set(metadata.files.map(file => file.path));
     const required = ['dist/gmax', 'scripts/postinstall.js', 'scripts/native-download.cjs', 'scripts/gmax-assets.cjs',
-      ...['manifest.json', 'acceptance.json', 'downloads.json'].map(name => `dist/vendor/gmaxd/${name}`)];
+      ...['manifest.json', 'downloads.json'].map(name => `dist/vendor/gmaxd/${name}`)];
     for (const name of required) if (!packed.has(name)) throw new Error(`Missing npm file: ${name}`);
     for (const name of packed) {
       if ((name.startsWith('dist/') && !required.includes(name)) || name.startsWith('native/'))
@@ -241,42 +274,73 @@ function versionNotice(result) {
   return lines.length ? lines.join('\n') : `The dependency version check exited ${result.status}`;
 }
 
-function main(argv, { root = path.resolve(__dirname, '..'), exec = run, build = buildRelease, checkVersions = runVersionCheck, print = console.log } = {}) {
+function main(argv, { root = path.resolve(__dirname, '..'), exec = run, build = buildRelease, natives = buildNatives, checkVersions = runVersionCheck, print = console.log } = {}) {
   const options = parseArgs(argv);
   const nativeDir = options.native ?? path.join(root, 'lance-maintenance/artifacts');
-  const gmaxdDir = options.gmaxd ?? path.join(root, 'npm');
   const expected = releaseToolchain(root);
   const required = (command, args, extra) => must(command, args, extra, exec);
   const version = command => exec(command, ['--version']).stdout.trim();
   const pnpm = ['npm', 'exec', '--yes', `--package=pnpm@${expected.pnpm}`, '--', 'pnpm'];
   const actual = { node: version('node'), npm: version('npm') };
   const git = (...args) => exec('git', ['-C', root, ...args]);
-  const checked = checkPreconditions({ root, nativeDir, gmaxdDir, toolchain: { actual, expected }, git });
+  const gh = args => exec('gh', args);
+  const checked = checkPreconditions({ root, nativeDir, gmaxdDir: options.gmaxd, toolchain: { actual, expected }, git });
   if (checked.refusal) throw new Error(checked.refusal);
+  const remote = remoteState({ ...checked, git, gh });
+  if (remote.refusal) throw new Error(remote.refusal);
+  const show = ['release', 'view', checked.tag, '--repo', REPO, '--json', 'isDraft,assets'];
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), `grepmax-${checked.tag}-`));
+
+  if (remote.release === 'public') {
+    // The downloads are already public, so publish those files and build nothing.
+    if (!options.dispatch) throw new Error(`Release ${checked.tag} is already public; add --dispatch to publish it to npm`);
+    required('gh', ['release', 'download', checked.tag, '--repo', REPO, '--pattern', 'release-SOURCE-ARTIFACT.json', '--dir', work]);
+    const receipt = JSON.parse(fs.readFileSync(path.join(work, 'release-SOURCE-ARTIFACT.json'), 'utf8'));
+    if (!options.dryRun) {
+      pushMain(git);
+      required('gh', dispatchArgs({ ...checked, sha256: receipt.sha256 }));
+    }
+    print(options.dryRun ? '==> Dry run: would dispatch release.yml for the public release' : '==> release.yml dispatched');
+    return { ...checked, sha256: receipt.sha256 };
+  }
+
   const versions = versionNotice(checkVersions(root));
   if (versions) print(`==> Upgrade next (the release continues):\n${versions.replace(/^/gm, '    ')}`);
   const pnpmVersion = required(pnpm[0], [...pnpm.slice(1), '--version'], { cwd: os.tmpdir() }).trim();
   if (pnpmVersion !== expected.pnpm) throw new Error(`pnpm ${pnpmVersion} differs from package.json's pnpm ${expected.pnpm}`);
-  print(`==> ${checked.tag} at ${checked.commit}; node ${actual.node}, npm ${actual.npm}, pnpm ${pnpmVersion} (release.yml: node ${expected.node})`);
+  print(`==> ${checked.tag} at ${checked.commit}; node ${actual.node}, npm ${actual.npm}, pnpm ${pnpmVersion}`);
 
-  const base = path.join(required('git', ['-C', root, 'rev-parse', '--absolute-git-dir']).trim(), 'local-releases', checked.tag);
-  const outDir = options.out ?? (options.dryRun ? fs.mkdtempSync(path.join(os.tmpdir(), 'grepmax-preview-')) : path.join(base, 'draft'));
-  if (fs.existsSync(outDir) && fs.readdirSync(outDir).length) throw Error('Bundle already exists. Reuse it or choose an empty output directory.');
-
+  const gmaxdDir = options.gmaxd ?? natives({ root, out: path.join(work, 'native'), maintenanceDir: nativeDir, log: print });
+  const outDir = options.out ?? path.join(work, 'release');
   const built = build({ root, ...checked, nativeDir, gmaxdDir, outDir, pnpm, log: line => print(`==> ${line}`) });
   const receiptPath = path.join(outDir, 'release-SOURCE-ARTIFACT.json');
   fs.writeFileSync(receiptPath, receiptText({ ...checked, ...built }));
-  const receiptSha256 = sha256File(receiptPath);
-  print(`==> Archive ${built.archivePath}\n    sha256 ${built.sha256}\n    uncompressed tar sha256 ${built.tarSha256}`);
-  for (const p of built.platforms ?? []) print(`==> Archive ${p.archivePath}\n    sha256 ${p.sha256}`);
-  print(`==> Receipt ${receiptPath}`);
+  print(`==> Archive ${built.archivePath}\n==> Receipt ${receiptPath}`);
 
-  if (options.notesFile) fs.copyFileSync(options.notesFile, path.join(outDir, 'notes.md'));
-  print(`==> Local bundle only. Receipt SHA-256 ${receiptSha256}`);
+  const create = releaseCreateArgs({ ...checked, ...built, receiptPath, notesFile: options.notesFile });
+  const dispatch = dispatchArgs({ ...checked, ...built });
+  if (options.dryRun) {
+    print(`==> Dry run: no GitHub writes. Would run:\n    ${shellLine(create)}\n    ${shellLine(dispatch)}`);
+    return { ...checked, ...built, receiptPath };
+  }
+  pushMain(git);
+  tagHead({ ...checked, remote: remote.remote, git });
+  const files = [built.archivePath, ...(built.platforms ?? []).map(p => p.archivePath), receiptPath];
+  required('gh', remote.release === 'draft' ? ['release', 'upload', checked.tag, '--clobber', '--repo', REPO, ...files] : create);
+  const view = JSON.parse(required('gh', show));
+  const uploaded = Object.fromEntries(view.assets.map(asset => [asset.name, asset.digest]));
+  if (!view.isDraft || view.assets.length !== files.length || files.some(file => uploaded[path.basename(file)] !== `sha256:${sha256File(file)}`)) {
+    throw new Error(`Draft ${checked.tag} does not hold the files just built; inspect it before dispatching`);
+  }
+  print(`==> Draft ${checked.tag} holds the archives and receipt`);
+  if (options.dispatch) {
+    required('gh', dispatch);
+    print('==> release.yml dispatched');
+  } else print(`==> Dispatch:\n    ${shellLine(dispatch)}`);
   return { ...checked, ...built, receiptPath };
 }
 
-module.exports = { parseArgs, releaseToolchain, toolchainRefusal, nativeRefusal, gmaxdRefusal, checkPreconditions,
+module.exports = { parseArgs, releaseToolchain, toolchainRefusal, nativeRefusal, gmaxdRefusal, checkPreconditions, remoteState,
   versionNotice, packMetadata, receiptText, releaseCreateArgs, dispatchArgs, shellLine, buildRelease, packPlatforms, tarSha256, main,
   checkHelperGlibc, NATIVE_FILES, GMAXD_PLATFORMS, REPO };
 if (require.main === module) {

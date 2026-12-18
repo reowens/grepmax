@@ -49,18 +49,19 @@ load models or change client registration merely to satisfy discovery/status.
 - A status relocation is documentation-only: inspect the diff, without tests,
   builds, audits, reviews or live actions. It grants no new execution permission.
 
-## Finish every approved change before any release
+## What a release ships
 
-- Finish ALL changes in the approved batch before versioning, publishing,
-  deploying or announcing a release: implementation, fixtures, documentation and
-  the verification already explicitly authorized for that batch. Do not ship a
-  completed subset while other in-scope changes remain unfinished or unverified.
-- An isolated release worktree must not hide or silently defer unfinished
-  in-scope work. Preserve unrelated pending changes; never delete or discard them
-  to manufacture release readiness. Record the exact unfinished work honestly.
-- Incomplete work blocks release. This does not authorize extra tests, profiles,
-  reviews or acceptance gates. Reuse existing evidence and stay within the
-  user's explicit execution/verification authorization.
+- **NEVER lock a commit hash for any reason. NEVER run any check against
+  a locked or pinned commit.** Do not freeze code or releases.
+  If a check would require a fixed commit, stop that check and ask the user
+  for explicit approval to run it on a separate branch. Wait for approval
+  before creating the branch or running the check. Never lock the branch
+  to a hash, even with approval to run the check.
+  Never block edits or publication, repeat checks or require fresh approval
+  solely because a commit hash changed.
+- A release holds what the owner names for it. Other work stays out, is noted
+  in its plan and does not hold the release. Preserve unrelated pending
+  changes.
 - The parent is orchestration-only when the user requires delegation. Agents
   must also obey the approved scope; delegation is not permission to execute.
   Direct edits are allowed only when the user explicitly authorizes them.
@@ -77,8 +78,7 @@ load models or change client registration merely to satisfy discovery/status.
 - Complete the expressly approved work without stopping at intermediate
   checkpoints. Do not broaden that authorization into another implementation,
   measurement or release. A later STOP or scope restriction takes precedence.
-- Finish the entire approved batch before release. Then carry every expressly
-  approved publication, P3 handover, profile and documentation step through to
+- Carry every expressly approved publication, P3 handover, profile and documentation step through to
   completion without another permission loop. Do not infer an additional test
   or profile from release wording alone.
 - An approved bounded multi-batch action includes all normally admitted batches

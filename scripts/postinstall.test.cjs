@@ -74,7 +74,7 @@ test('one wrapper and one npm publish operation', () => {
   assert.equal(pkg.name, 'grepmax');
   assert.equal(pkg.optionalDependencies, undefined);
   assert.deepEqual(pkg.files.filter(name => name.startsWith('dist/')).sort(),
-    ['dist/gmax', 'dist/vendor/gmaxd/acceptance.json', 'dist/vendor/gmaxd/downloads.json', 'dist/vendor/gmaxd/manifest.json']);
+    ['dist/gmax', 'dist/vendor/gmaxd/downloads.json', 'dist/vendor/gmaxd/manifest.json']);
   const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/release.yml'), 'utf8');
   assert.equal(workflow.match(/'npm', 'publish'/g)?.length, 1);
   assert.ok(workflow.indexOf("'--draft=false'") < workflow.indexOf("'npm', 'publish'"));

@@ -42,9 +42,9 @@ function fixture(t) {
     fs.mkdirSync(path.join(gmaxd, key), { recursive: true });
     fs.writeFileSync(path.join(gmaxd, key, 'gmax-assets.json'), '{}');
   }
-  for (const name of ['manifest.json', 'acceptance.json']) fs.writeFileSync(path.join(gmaxd, name), '{}');
+  fs.writeFileSync(path.join(gmaxd, 'manifest.json'), '{}');
   spawnSync('git', ['init', '--quiet', '--bare', origin]);
-  git(base, 'init', '--quiet', root);
+  git(base, 'init', '--quiet', '-b', 'main', root);
   git(root, 'add', '.');
   git(root, 'commit', '--quiet', '-m', 'fixture');
   git(root, 'tag', '-a', 'v1.2.3', '-m', '1.2.3');
@@ -121,12 +121,12 @@ test('each precondition refuses with 1 plain line', t => {
   assert.equal(line(), `Qualified native artifacts missing in ${native}: gmax-bounded-maintenance-linux-x64`);
   fs.writeFileSync(path.join(native, 'gmax-bounded-maintenance-linux-x64'), 'restored');
 
-  fs.rmSync(path.join(gmaxd, 'acceptance.json'));
-  fs.rmSync(path.join(gmaxd, 'linux-arm64-musl'), { recursive: true });
-  assert.equal(line(), `Assembled native gmax payloads missing in ${gmaxd}: acceptance.json, linux-arm64-musl/; run scripts/assemble-gmaxd.mjs --release`);
-  fs.writeFileSync(path.join(gmaxd, 'acceptance.json'), '{}');
-  fs.mkdirSync(path.join(gmaxd, 'linux-arm64-musl'));
-  fs.writeFileSync(path.join(gmaxd, 'linux-arm64-musl', 'gmax-assets.json'), '{}');
+  fs.rmSync(path.join(gmaxd, 'manifest.json'));
+  fs.rmSync(path.join(gmaxd, 'linux-x64-musl'), { recursive: true });
+  assert.equal(line(), `Assembled native gmax payloads missing in ${gmaxd}: manifest.json, linux-x64-musl/`);
+  fs.writeFileSync(path.join(gmaxd, 'manifest.json'), '{}');
+  fs.mkdirSync(path.join(gmaxd, 'linux-x64-musl'));
+  fs.writeFileSync(path.join(gmaxd, 'linux-x64-musl', 'gmax-assets.json'), '{}');
 
   assert.match(line({ toolchain: { actual: { node: 'v26.13.2', npm: '10.9.0' }, expected: toolchain } }), /^npm 10\.9\.0 differs from release\.yml's npm 12\.2\.3/);
 
@@ -135,12 +135,12 @@ test('each precondition refuses with 1 plain line', t => {
   git(root, 'add', 'package.json');
   assert.match(line(), /^The working tree has uncommitted changes/);
   git(root, 'commit', '--quiet', '-m', 'after tag');
-  assert.match(line(), /^HEAD [0-9a-f]{12} is not v1\.2\.3 \([0-9a-f]{12}\); check out the release tag$/);
+  assert.equal(check().commit, git(root, 'rev-parse', 'HEAD').stdout.trim());
 
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   fs.writeFileSync(path.join(root, 'package.json'), `${JSON.stringify({ ...manifest, version: '1.2.4' })}\n`);
   git(root, 'commit', '--quiet', '-am', 'untagged version');
-  assert.equal(line(), 'Tag v1.2.4 does not exist; create the local release tag first');
+  assert.equal(line(), 'Tag v1.2.4 does not exist; run npm version first');
 });
 
 test('receipt bytes carry the 5 keys release.yml compares', () => {
@@ -172,25 +172,50 @@ test('a GitHub payload whose binary differs from the manifest is not packed', t 
     /linux-x64-musl\/bin\/gmaxd does not match the manifest/);
 });
 
-test('dispatch is off by default and its line names version, source and digest', () => {
-  assert.throws(() => release.parseArgs(['--dispatch']), /Usage/);
+test('dispatch is off by default and its line names version, source and archive', () => {
+  assert.equal(release.parseArgs([]).dispatch, false);
+  assert.equal(release.parseArgs(['--dispatch']).dispatch, true);
   assert.throws(() => release.parseArgs(['--native']), /^Error: Usage/);
   assert.throws(() => release.parseArgs(['--publish']), /^Error: Usage/);
-  assert.equal(release.shellLine(release.dispatchArgs({ version: '1.2.3', commit: 'c'.repeat(40), sha256: 'd'.repeat(64), receiptSha256: 'e'.repeat(64) })),
-    `gh workflow run release.yml --repo reowens/grepmax --ref main -f version=1.2.3 -f source_commit=${'c'.repeat(40)} -f archive_sha256=${'d'.repeat(64)} -f receipt_sha256=${'e'.repeat(64)}`);
+  assert.equal(release.shellLine(release.dispatchArgs({ version: '1.2.3', commit: 'c'.repeat(40), sha256: 'd'.repeat(64) })),
+    `gh workflow run release.yml --repo reowens/grepmax --ref main -f version=1.2.3 -f archive_sha256=${'d'.repeat(64)}`);
 });
 
-test('packing stays local before the tag is pushed and preserves an existing bundle', t => {
-  const { root, native, gmaxd, commit } = fixture(t);
-  git(root, 'push', '--quiet', 'origin', ':refs/tags/v1.2.3');
-  const { exec, calls } = stubExec();
-  const pack = () => release.main(['--native', native, '--gmaxd', gmaxd],
+test('the natives are built from the checkout, the draft is filled and dispatched once', t => {
+  const { root, native, gmaxd } = fixture(t);
+  const uploaded = [];
+  const digest = file => 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  let created = false;
+  const { exec, calls } = stubExec({ gh: args => {
+    if (args[1] === 'create') {
+      created = true;
+      uploaded.push(...args.filter(a => path.isAbsolute(a)).map(a => ({ name: path.basename(a), digest: digest(a) })));
+    }
+    if (args[1] === 'view' && !created) return { status: 1, stdout: '', stderr: 'release not found' };
+    return { status: 0, stdout: JSON.stringify({ isDraft: true, assets: uploaded }), stderr: '' };
+  } });
+  let built = 0;
+  release.main(['--dispatch', '--native', native],
+    { root, exec, build: stubBuild, natives: () => { built++; return gmaxd; }, checkVersions: current, print: () => {} });
+  assert.equal(built, 1);
+  assert.equal(calls.filter(args => args[0] === 'workflow').length, 1);
+});
+
+test('a commit made after the tag is released under the same version', t => {
+  const { root, native, gmaxd, origin } = fixture(t);
+  git(root, 'commit', '--quiet', '--allow-empty', '-m', 'fix');
+  const head = git(root, 'rev-parse', 'HEAD').stdout.trim();
+  const uploaded = [];
+  const digest = file => 'sha256:' + crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const { exec } = stubExec({ gh: args => {
+    if (args[1] === 'create') uploaded.push(...args.filter(a => path.isAbsolute(a)).map(a => ({ name: path.basename(a), digest: digest(a) })));
+    if (args[1] === 'view' && !uploaded.length) return { status: 1, stdout: '', stderr: 'release not found' };
+    return { status: 0, stdout: JSON.stringify({ isDraft: true, assets: uploaded }), stderr: '' };
+  } });
+  release.main(['--native', native, '--gmaxd', gmaxd],
     { root, exec, build: stubBuild, checkVersions: current, print: () => {} });
-  const result = pack();
-  assert.equal(fs.readFileSync(result.receiptPath, 'utf8'),
-    release.receiptText({ version: '1.2.3', commit, archive: 'grepmax-1.2.3.tgz', sha256: result.sha256 }));
-  assert.throws(pack, /Bundle already exists/);
-  assert.deepEqual(calls, []);
+  assert.equal(git(origin, 'rev-parse', 'v1.2.3^{commit}').stdout.trim(), head);
+  assert.equal(git(origin, 'rev-parse', 'main').stdout.trim(), head);
 });
 
 test('a newer release or an unreadable registry is printed, and the release continues', t => {
