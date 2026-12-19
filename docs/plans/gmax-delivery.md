@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-10-10T06:45:25Z
-updated: 2026-12-05T16:12:12Z
+updated: 2026-12-18T22:12:03Z
 surfaces:
   - store
   - daemon
@@ -10,27 +10,931 @@ surfaces:
   - mcp
 modules:
   - src/lib/store/vector-db.ts
-  - src/lib/daemon/daemon.ts
-  - src/lib/daemon/rows-handler.ts
-  - src/lib/daemon/search-handler.ts
-  - src/commands/mcp.ts
+  - compat/src/lib/daemon/daemon.ts
+  - compat/src/lib/daemon/rows-handler.ts
+  - crates/gmaxd/check/cli/inputs.mjs
+  - scripts/install.sh
+  - scripts/migrate-service.cjs
+  - scripts/migrate-client-paths.py
+  - compat/src/commands/mcp.ts
 domain: Complete storage/query repair, session resource reduction, document-search rollout, and Linux commissioning with conditional GPU support
 audience: internal
 parent_plan:
 related_plans:
+  - docs/plans/gmax-supergrant.md
+  - docs/plans/gmax-node-retirement.md
+  - docs/plans/gmax-private-index.md
+  - docs/plans/gmax-pdf-ingestion.md
   - docs/plans/gmax-archived-doc-ranking.md
   - docs/plans/gmax-watcher-correctness.md
   - docs/plans/colbert-backend-evaluation.md
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  December 5 assignments produced the release handoff, P3 original-folder evidence, Markdown header-status source, a worker acceptance matrix, a labeled Pro query set, and an IVF-flat comparison draft. Live migration, release, remaining watcher acceptance and performance measurements are open.
+  Rust serves P3, where the CLI and daemon still point to different builds.
+  The native release is unpublished. One npm package and the direct GitHub
+  installer share five archives. Each installation selects only its own archive.
+  Version 0.26.128 passed five platform smoke checks and release assembly.
+  Release commit e5128025, tag v0.26.128 and all seven draft assets are local.
+  GitHub reports both legacy validation workflows disabled. Publication is manual.
+  Commit 7c1f5d01 contains the shorter publication workflow and remains local.
+  All 3,358 pinned cases ran. MCP identity checks used the saved replies.
+  The earlier npm package passed ten installs through a private relay. Direct installation
+  used one real Linux x64 GNU archive with simulated downloads. All 153 migration
+  and compatibility checks and both TypeScript checks passed. No live migration ran.
+  The December 16 daemon changes passed 70 focused Rust tests. The Linux x64
+  performance comparison with pinned Node is complete.
+  December 15 Linux checks passed 17 ordinary indexing cases, four encrypted append recovery cases, seven enrollment preflight fixtures, eight single-process coordinator cases, two subprocess recovery cases, two ordinary read cases and twenty synthetic owner cases. The full Rust type check passed. Production code generation exceeded its memory cap. Physical P3 passed installed synthetic custody, older native denial, same-boot refusal, alternate recovery inventory rejection, restore and cleanup. The disposable P3 guest passed positive installed intake, conflict refusal and cross-boot store recovery. Earlier disposable Mac pairing and recovery checks passed. A signed Mac activation fix is installed with its SSH pin preserved. The disposable callback and cleanup passed. The owner reported mismatched code instructions and stopped. Live pairing remains disarmed. Private enrollment remains disabled. The December 5 release handoff and performance plans remain open.
 next_step: >
-  Use the December 5 execution table to select the remaining work. Keep the watcher release and P3 handover separate from live migration and performance measurements.
-summary: "P3 completed remote hybrid embedding on the Dell and M4 Pro. Production indexing stays local."
+  0.26.128 is released and running on the P3. Next release is private
+  indexing; start from the friction write-up in the private-index plan and the
+  private-next branch.
+  Track the remaining daemon performance gaps separately.
+  Pairing work is stopped. The private-index plan records the steps that require fresh approval. Reconcile unresolved rescue copies and ordinary-store coverage, and verify Mac custody and archive read mode before separate live P3 custody, reboot, or intake. Keep candidate activation separate.
+summary: 0.26.128 is published to npm and GitHub and running on the P3. Next release is private indexing.
 ---
 
 # Gmax status
+
+The scoped private-index inventory and source comparison are complete. P3
+archived the verified reader quarantine evidence and restored ordinary service.
+The offline Mac preparation tool passed scratch verification. Live source
+custody and final ordinary-store exclusion remain open before intake.
+[Private-index handoff](gmax-private-index.md#current-status)
+
+## December 18: 0.26.128 released
+
+- Published from `ba7a219e`: npm `grepmax@0.26.128`, the public GitHub release
+  and tag `v0.26.128`.
+- The published install step refused the P3's pinned local builds.
+  `postrelease.sh --install --migrate-service --prefix ~/.local` replaced them;
+  the running daemon is `~/.local/lib/node_modules/grepmax/native/bin/gmaxd`
+  and reports 0.26.128. Backup: `~/.local/.grepmax-backup-5UIgvw`.
+- The first migration attempt timed out: the staged CLI had 10 s to report its
+  version while first use downloads the native archive. Fixed on `main`.
+- Follow-up for the next release, unverified: that first `--version` took over
+  10 s with `ignore-scripts=false`. If npm 12 skips the postinstall download, a
+  new user's first `gmax` command downloads the archive, possibly inside a hook.
+- Claude Code refused to update the plugin ("this GitHub address may belong to
+  somebody else now") because the history rewrite removed the commit it was
+  installed from. Removing and re-adding the marketplace fixed both P3 accounts,
+  now on 0.26.128. The GitHub release notes carry those 3 commands.
+- `gmax plugin update` now recognizes that refusal and re-registers the plugin
+  from the installed package. Committed on `main`, not yet released; it ships
+  in the next patch. Checked with the real Claude Code in throwaway config
+  folders, faking only the refusal.
+
+## December 18 release simplification
+
+This section supersedes the release steps recorded below for 0.26.128 and
+0.26.129. Their results stay as history.
+
+- **A release is** `npm version <bump>`, `node scripts/release-draft.cjs
+  --dispatch`, then install. It builds every platform from HEAD.
+  [docs/releasing.md](../releasing.md) is the procedure.
+- **No longer release steps:** qualification, TypeScript comparisons and smoke
+  campaigns. No release waits on their results, and no run is pending. A
+  comparison against a pinned reference remains a debugging tool.
+- **Removed:** the source-hash acceptance proofs, the draft/publish/verify
+  stage script, the publisher's typed commit and unchanged-files checks, and
+  the refusal when HEAD had moved past the version tag.
+- **Next version: 0.26.128.** It was never published, and versions go out in
+  order. The release changes are committed on `main`. It ships plain `gmax`
+  without `--private`. The committed source still holds the hidden `storage`
+  and `pdf demo` commands.
+- **Release after that: private indexing.** The uncommitted private work is
+  saved on the local `private-next` branch (worktree
+  `.claude/worktrees/private-next`), including the private README and security
+  text. The [friction write-up](gmax-private-index.md#user-friction-and-the-next-release)
+  starts it.
+- **Superseded:** the frozen 0.26.129 commit, its `release/0.26.129` branch
+  and the temporary wrapper in `/tmp/gmax-release-129.*`.
+- **Public state, checked December 18:** GitHub and npm serve 0.26.127.
+  Nothing from 0.26.128 or 0.26.129 is public.
+- **Not run:** the changed release tests, and no release has used the new route.
+- **Why it took so long:** [the delay account](gmax-release-delay.md).
+
+## December 18 disposable private recovery
+
+The owner independently restored both vault keys from encrypted external
+backups into a fresh signing bundle on the same Mac. Fresh approvals opened
+the synthetic snapshot and mounted original. Linux refused the former signer,
+and fixture cleanup was verified. The next step is live source and
+ordinary-store readiness with owner approval. Live enrollment and Health
+indexing remain paused.
+[Two-key recovery record](gmax-private-index.md#december-18-disposable-two-key-recovery-and-replacement-approval)
+
+## December 18 managed private installation
+
+The signed arm64 Mac helper `1.0.1` was installed and verified against its
+independent code pin. The signed rollback package and root-only prior tree
+were retained. Native snapshot approval passed against the empty disposable
+vault, and fixture cleanup was verified. The dedicated Linux `0.26.128` CLI
+and matched protected runtime were installed. The single installed probe
+rejected a synthetic invalid path before enrollment or source routing. This
+installation check preceded the separate two-key recovery rehearsal. Live
+pairing, custody changes, intake and indexing remain paused.
+[Installation and verification record](gmax-private-index.md#december-18-managed-installation-and-installed-verification)
+
+## December 17 one-command private enrollment and native Mac approval
+
+The [private index plan](gmax-private-index.md#december-17-one-command-enrollment-and-native-mac-approval)
+records the managed Linux `gmax add PATH --private` route and the native
+signed Mac approval flow. The route requires an administrator-prepared source,
+matched owner runtime and pinned app. It preserves separate confirmation of
+activation and refresh. The selected synthetic Linux routing and enrollment
+checks and Swift source checks passed. At that point, installed physical
+approval, independent recovery and live intake were still open. The
+[December 18 record](#december-18-managed-private-installation) covers the
+later signed installation and disposable approval.
+
+## December 17 managed private vault workflow
+
+The [private index plan](gmax-private-index.md#december-17-managed-vault-registration-and-activation)
+records managed first-vault registration, staged encrypted intake and
+separate owner-confirmed activation. The active selection gates document
+access and refresh. The focused disposable qualification passed nine selected
+cases, including first encrypted refresh, with a narrow retry of two fixture
+assertions. The [installed Linux rehearsal](gmax-private-index.md#december-17-installed-linux-rehearsal)
+passed registration, intake, activation, refresh and snapshot search in an
+offline guest with a simulated Mac peer, synthetic originals and fixture
+embeddings. Health indexing and live pairing remain paused.
+
+The installed signed Mac helper completed disposable pairing and authenticated
+encrypted backup readback. A tmux picker intercepted the first snapshot approval
+launch. For the second attempt, macOS acknowledged the scratch foreground
+launch request. P3 recorded no verified approval, and the guard closed. The
+failure stage is unknown. The pairing and backup were retained for an
+approval-only retry with more specific scratch diagnostics. That installed
+launcher used macOS Terminal. The December 18 retry completed snapshot
+approval and disposable cleanup. Independent restore was still open at that
+point and completed in the [later rehearsal](#december-18-disposable-private-recovery).
+[Installed Mac verification](gmax-private-index.md#december-17-installed-disposable-mac-verification)
+
+## December 16 native release handoff
+
+**Version 0.26.128 is qualified locally and unpublished.** The
+[README](../../README.md#install) describes a single npm package,
+`grepmax`, and a direct installer hosted on GitHub. Both select one host
+archive. A website is optional. The earlier standalone experiment and
+platform-specific npm packages are outside the release.
+
+| Existing evidence | What it covers | Limit |
+| --- | --- | --- |
+| [0.26.128 qualification](#version-026128-qualification) | Six unfiltered groups, five platform checks and release assembly | Local payloads. MCP server versions were validated from the recorded replies. |
+| [December 15 qualification](#corrected-rust-qualification-and-remaining-work) | All 3,358 cases in six groups on Linux x64 GNU and add, index and search on five targets | Earlier source `b3c269c7…`, before the current installer and migration changes |
+| [December 16 npm checks](#node-and-the-native-release) | Global and scripts-disabled project installs on all five targets | Local registry and private HTTPS relay using test version `0.26.127` |
+| [Direct install and migration](#node-and-the-native-release) | Real Linux x64 GNU archive from source `9f72e8ba…`, 153 passing cases and two TypeScript checks | Simulated downloads and service changes. The P3 previews were read-only. |
+| [December 16 daemon follow-up](../../benchmark/rust-vs-node/2026-12-16-followup/README.md) | [70 focused Rust tests](../../benchmark/rust-vs-node/2026-12-16-followup/data/rust-tests.txt) passed. Compared startup, shutdown, indexing, watched edits, idle memory, search, CLI, MCP and ten hooks. | Native source `9d0c9f74…` before the version bump, on one shared Linux x64 GNU workstation. |
+
+### Version 0.26.128 qualification
+
+On December 16 the [release assembler](../../scripts/assemble-gmaxd.mjs)
+accepted all five targets. Each assembled asset manifest matched the
+tested one byte for byte. Native source SHA-256 was
+`08458b00c85918d37c9efad65f70c1d9d8953af3dc9977a19d9c63ce37805552`.
+All six [comparison drivers](../../crates/gmaxd/check/cli/README.md) used
+the packaged Linux x64 GNU binary and clean TypeScript commit
+`1e37845a0c05781c5ba1f4974aa9f44c7d39a436` (0.26.127).
+
+| Driver | Cases | Matched after normalization | Stderr only | Separate checks |
+| --- | ---: | ---: | ---: | ---: |
+| Core | 171 | 148 | 2 | 21 |
+| Read | 1,734 | 1,732 | 2 | 0 |
+| Admin | 720 | 551 | 7 | 162 |
+| MCP replay | 184 | 157 | 18 | 9 |
+| Serve | 161 | 129 | 0 | 32 |
+| Hooks | 388 | 366 | 0 | 22 |
+| **Total** | **3,358** | **3,083** | **29** | **246** |
+
+All cases ran once. No uncovered or unstable cases remained. Of the
+246 separate checks, 230 verified intended changes, 14 were independent
+assertions and two exercised mixed hook chains. The [release rules](../../scripts/gmaxd-acceptance.cjs)
+allow the 29 stderr differences. Read and admin observed no handoffs
+from Rust to Node. All 46 observed native admin registry writes left
+regular files with mode `0600`.
+
+**Cross-version evidence.** Admin checked each client's version in nine
+watch cases. The original MCP driver flagged 141 sessions. The
+[server identity check](../../crates/gmaxd/check/cli/mcp/server-info.mjs)
+verified 212 version fields in 207 recorded steps against each side's
+own version. All remaining reply bytes matched under the original
+ordering rules. This accounts for 114 additional matching sessions
+alongside 43 original matches, nine intended outcomes and 18 remaining
+stderr differences. There were no missing replies or stray stdout.
+The integrated MCP driver was updated after capture. The counts use
+the saved responses, with no second replay.
+
+**Platform coverage.** All five targets reported 0.26.128, indexed the
+fixture, finished the watch scan with empty queues, built the full-text
+index, ranked `compute_sales_tax` first with hybrid search, stopped and
+left a `0600` registry. Both GNU binaries target glibc 2.28 and ran on
+newer systems. Both Linux ARM64 checks used QEMU. Three offline
+containers could not fetch external grammars. Studio used CPU fallback
+after MLX failed to start. Its disposable directory was removed.
+
+The local [qualification record](gmax-cutover-0.26.128.json) has SHA-256
+`9da300561d62cba9b648dc71d413e7da79b44fb15181a5f265e044af21ac1faa`.
+It and the assembled `npm/` directory are Git-ignored. Raw evidence
+is under `/tmp/gv.SPBctY` on the build host. No public installation,
+publication or live migration ran.
+
+### December 16 performance findings
+
+The [updated build](../../benchmark/rust-vs-node/2026-12-16-followup/README.md#build-identities)
+ran against TypeScript pin `1e37845a…` on Node 26.13.1. The
+[earlier Rust build](../../benchmark/rust-vs-node/2026-12-16/README.md)
+used source `9f72e8ba…`. Both comparisons used the same three projects
+and cached CPU models.
+
+| User-visible operation | Pinned Node | Updated Rust | Sample per side |
+| --- | ---: | ---: | --- |
+| Indexed launch to ready | 310 ms | 356 ms | Median of 8 launches |
+| Indexed launch to first search result | 722 ms | 404 ms | Same 8 launches |
+| Warm search sent directly to the daemon | 32 ms | 26 ms | Median of 116 queries |
+| CLI search with the daemon running | 288 ms | 37 ms | Median of 5 searches |
+| MCP launch to initialization reply | 116 ms | 8 ms | Median of 3 sessions |
+| Full index of 1,360 files | 417 s | 392 s | One run, 26,355 chunks |
+| Peak memory during indexing | 2,083 MiB | 930 MiB | Same run, process tree RSS |
+
+Rust opens its embedding sessions during startup. It answered the
+ready ping later and returned the first search result sooner in all
+eight indexed pairs. All 464 requests across two passes of the 116
+matched queries on both sides returned results. The [full measurements](../../benchmark/rust-vs-node/2026-12-16-followup/results.md)
+record the excluded post-index timings and the paired replacement.
+These timings measure latency. The six compatibility comparisons
+remain part of release qualification.
+
+### Daemon performance follow-up
+
+- **Shutdown.** Stop signals now wake the daemon and interrupt the
+  lock refresher. Watchers receive the stop request before outstanding
+  work drains. Median time from SIGTERM to exit after the first result
+  fell from 666 to 32 ms on Rust. Node took 40 ms. In a separate
+  [trial after watches settled](../../benchmark/rust-vs-node/2026-12-16-followup/data/restart.jsonl),
+  Rust stopped in 89 ms and Node in 117 ms. The full restart through
+  the first result took 650 ms on Rust and 1,065 ms on Node.
+- **Watched edits.** Ready edits can proceed without another debounce
+  interval. The pool sees pending work beyond its dispatch window and
+  each batch writes metadata in one LMDB transaction. In [one burst per side](../../benchmark/rust-vs-node/2026-12-16-followup/data/edit.jsonl),
+  Rust reached 50 searchable files in 6.41 s, down from 15.72 s, and
+  all 100 in 8.22 s, down from 19.30 s. Node took 4.49 s and 7.87 s.
+  A separate single edit took 2.40 s on Rust and 2.16 s on Node.
+- **Idle memory.** Keep the existing model retention policy. Both
+  cleanups completed. During three minutes of cold idle, median RSS
+  was 334 MiB on Rust and 273 MiB on Node. The [per-process samples](../../benchmark/rust-vs-node/2026-12-16-followup/data/idle.jsonl)
+  locate the drop in the Node daemon's anonymous pages. Its worker
+  stayed steady. After the same query, one minute of warm idle showed
+  366 MiB on Rust and 465 MiB on Node. Accounting for shared pages
+  narrowed the gap to 364 and 372 MiB of PSS. The query after cold
+  idle took 42 and 322 ms respectively. After warm idle it took 25
+  and 38 ms. These short windows cannot establish long-term growth.
+
+**Remaining performance work** includes empty-store readiness (557 ms
+on Rust and 415 ms on Node) and the delay before watched edits appear,
+especially the first 50 files. Against the earlier Rust run, peak RSS
+during the burst rose 29% while CPU time fell 20%. Median warm search
+rose from 24.5 to 26.1 ms. The shared host and differing batch boundaries
+limit causal conclusions. Track these separately from the release.
+
+### December 16 release preparation
+
+The local annotated tag `v0.26.128` points to
+`e51280250ac4615350b69c96fdd42a804d5a4192`. The native source SHA-256
+matches the qualified build inputs. The packer reused the five qualified
+payloads. The archive inventory, modes and digests were checked for all
+103 assets. The local release directory under `.git/local-releases/v0.26.128/`
+holds the notes, checksums, five host archives, one npm tarball and the
+source receipt.
+
+| File | SHA-256 |
+| --- | --- |
+| `grepmax-0.26.128.tgz` | `ab0c1fefe243c699e90809c18630d6e53e79f490ff0d82da39d7a9cbc9516fd3` |
+| `release-SOURCE-ARTIFACT.json` | `4d3e5077300a268c0fdf1073851a0c35cebbbafee0637a20dfd435c67ba4b5a8` |
+
+The draft stage (`scripts/release-stage.cjs`, removed December 18) pushes a missing tag
+only after approval. The release commit is 30 commits ahead of remote `main`. Pushing
+the tag would expose the source before publication. No tag or branch was
+pushed, no GitHub draft was created and no publication or handover ran.
+
+### December 16 publication changes
+
+GitHub reported `disabled_manually` for both `bounded-validation.yml`
+and `prune-validation.yml`. Their December 14 branch pushes triggered
+[bounded cleanup](https://github.com/reowens/grepmax/actions/runs/49387336266)
+and [prune validation](https://github.com/reowens/grepmax/actions/runs/49387334858).
+The only active workflow in the listing is the manual publisher. Other
+branches retain old files. Review the actual ref before any push.
+
+The [release stages](../releasing.md) keep qualification and packing local.
+Draft approval makes the tagged source public and uploads missing assets.
+Publication needs explicit approval for one Ubuntu job. The local workflow
+caps that job at 15 minutes, compares the package with the tag and publishes
+the approved tarball. The [local verifier](../../scripts/verify-registry.py)
+handles npm propagation. Installation is separate. The workflow on GitHub
+still uses the previous publication steps until commit `7c1f5d01` reaches
+`main`. The release tag still points to `e5128025`. The last listed
+GitHub run remained the December 14 bounded validation push.
+
+The read-only draft preview selected the existing 0.26.128 commit and
+receipt. Both source and archive validation steps ran locally against all
+seven saved files. Ten registry tests and 56 of 57 Node tests passed.
+The remaining test matched “npm pack” inside “npm package” in a comment.
+The assertion now uses word boundaries. Static inspection confirmed the
+corrected pattern. It was not rerun. No runner, release or installation
+was requested.
+
+### Release sequence
+
+1. **Complete.** Selected 0.26.128, ran the six pinned comparisons and
+   qualified the five builds and their notices. The local `npm/`
+   directory contains the assembled payloads, manifest and acceptance.
+2. The commit, tag and draft files are ready locally. Once the source
+   can be made public, create the tagged GitHub draft and compare all seven
+   uploaded digests. Make the installer and release commit available on
+   `main` before dispatch. The [release workflow](../../.github/workflows/release.yml)
+   publishes the GitHub assets first so npm setup can fetch its archive.
+3. Verify both public install paths, including deferred npm setup. Check
+   both command names and `gmax doctor`. Keep the installation checks
+   separate from the live [P3 handover](../../README.md#migrating-existing-services-and-agent-paths).
+4. At handover, repeat the service preview for the installed prefix,
+   preserve the backup and confirm the CLI and running service use the
+   same released build. No client edits were indicated in the three
+   files previewed on December 16.
+
+The December 5 handoff below is historical for Rust distribution.
+Production indexing stays local. P3 previously completed remote hybrid
+embedding on the Dell and M4 Pro. Private pairing remains stopped.
+
+## December 15 Rust cutover on P3
+
+**Rust is serving production on P3.** On December 15, 2026, the main PID
+of the active user unit `gmax.service` (116589) owned the listening socket
+`~/.gmax/daemon.sock`. Its executable was `~/.local/lib/gmaxd/gmaxd-7bbb366b`
+and its command was `gmaxd serve` with daemon version `0.26.127`. The unit
+entered active state December 14 at 23:35:55 PST and reported zero automatic
+restarts. That timestamp identifies this activation only.
+
+The unit starts `~/.local/bin/gmax watch --daemon`. The CLI link resolved
+to the older `gmaxd-7d51c0db` at observation time. Use the running executable
+to identify the daemon. Reconcile the two builds at the next authorized
+handover. The [original rehearsal](../../crates/gmaxd/check/cutover/STEPS.md)
+predates this configuration.
+
+**December 16 read-only previews.** The user unit still starts
+`~/.local/bin/gmax watch --daemon`. That link resolves to
+`~/.local/lib/gmaxd/gmaxd-7d51c0db`. Both `/proc/<MainPID>/exe` and the
+`gmaxd` configuration pin point to `~/.local/lib/gmaxd/gmaxd-7bbb366b`.
+There is no `~/.local/bin/grepmax`. The service preview proposed
+`~/.local/lib/node_modules/grepmax/native/bin/gmaxd`. The client preview
+found zero recognized commands to migrate in `~/.codex/config.toml`,
+`~/.codex/hooks.json` and `~/.claude/settings.json`. No activation,
+service change or settings rewrite took place.
+
+### Node and the native release
+
+Commit `a8900313` removed the Node application fallback. The npm package
+excludes the old CLI. Rust handles the CLI, daemon, MCP, hooks and indexing.
+
+**December 16 installation paths.** [Direct setup](../../scripts/install.sh)
+uses one GitHub URL and needs no website. A POSIX shell, `curl` and Python
+3.9+ install the matching archive without Node. The alternative is one
+npm package. Both consume the same five-platform GitHub release and
+download only the host's archive. The script needs to reach `main` and
+the new release is unpublished. See [setup, migration and remaining work](gmax-node-retirement.md#6-direct-setup-and-migration).
+
+**December 16 direct install check.** A fresh glibc 2.28 Linux x64
+candidate installed from one matching archive through simulated GitHub
+transport. Both aliases worked with empty PATH before and after moving
+a prefix containing spaces. Doctor found the bundled runtime. All 153
+[migration and compatibility cases](gmax-node-retirement.md#december-16-migration-checks)
+and both TypeScript checks passed. The six Linux service fixtures passed
+after correcting the stub and tightening service checks. The unloaded
+LaunchAgent fixture and P3 preview predate those final changes.
+
+**December 16 distribution correction.** Publish only `grepmax` on npm.
+[Setup](../../scripts/native-download.cjs) selects the host OS, CPU and
+Linux libc and downloads a single versioned GitHub archive. It checks
+the archive digest, inventory and executable identity before moving the
+tree into the package. If npm skips scripts the first launch performs
+setup. Later commands execute Rust with no Node process. The [release
+workflow](../../.github/workflows/release.yml) makes the five GitHub
+assets available before publishing the one npm package.
+
+**41 focused local checks passed.** They covered target selection, digest
+failures, an isolated npm pack and install, deferred setup, both aliases,
+archive preparation, draft handling and simulated service handover.
+The downloads and executables were fixtures. No version was changed and
+nothing was published. The earlier [five-target results](#real-npm-and-standalone-installations)
+cover the previous packaging and remain historical.
+
+**All ten real npm installs passed on December 16.** One 54,373-byte
+`grepmax` tarball installed globally and with project scripts disabled on
+Apple silicon and Linux x64 and ARM64 with both glibc and musl. Every
+install fetched only its matching archive. Extraction keeps the installer's
+file ownership, including in containers without permission to change it.
+Both command names ran after relocation with Node off PATH. Both hosts
+that bundle a maintenance helper also launched it in each setup mode.
+
+The original Linux x64 helper required glibc 2.43. Its replacement targets
+2.28 and passed all 30 maintenance and five fault-recovery cases on Debian
+trixie. The local build inputs now contain the tested helper. The
+[draft builder](../../scripts/release-draft.cjs) checks the glibc requirement
+before packing the Linux x64 archive. The [test summary](gmax-node-retirement.md#december-16-test-results)
+records the additional suites and exclusions.
+
+The [installation record](gmax-cutover-single-npm.json) covers the actual
+Rust builds, a local npm registry and a private HTTPS relay. It checks the
+requested GitHub URL. Public npm and GitHub delivery remain untested.
+That installation check reused version `0.26.127`. The later
+[0.26.128 qualification](#version-026128-qualification) covers the
+updated native builds.
+See the [current release plan](gmax-node-retirement.md#5-one-npm-package-and-five-github-archives).
+
+The [December 15 dependency inventory](gmax-node-retirement.md#dependency-inventory-december-15-2026)
+found an npm dependency in the Rust build itself. The [LMDB build script](../../crates/gmaxd/lmdb-js/build.rs)
+reads nine pinned inputs from the lmdb-js distribution, including the LZ4
+sources and compression dictionary. The inventory originally identified direct
+Node calls in doctor and Droid hooks, indirect calls from Python and shell
+tools, and legacy JS hooks still used for comparisons.
+
+On December 15 the [nine pinned LMDB, LZ4 and dictionary inputs](../../crates/gmaxd/lmdb-js/vendor/lmdb-js-3.5.12/PROVENANCE.md)
+were imported from the cached lmdb-js 3.5.12 archive with upstream notices.
+The archive matched the lockfile SHA-512 and all nine files matched the
+build script's SHA-256 pins. Native notice staging now includes the local
+crate's third-party notices. The [Cargo and musl changes](gmax-node-retirement.md#21-make-the-lmdb-build-independent-of-npm)
+select the vendored inputs by default and keep the same pins for
+`GMAX_LMDB_JS_DIR`. The musl wrapper now propagates container failures.
+The later qualification covered native builds. The dedicated store
+compatibility checks remain separate.
+
+The [gmaxd Cargo package](../../crates/gmaxd/Cargo.toml) now owns the
+native version. On December 15 its manifest and lock entry were aligned
+with `0.26.127` without a release bump. The CLI, MCP and default daemon
+ping use the compiled Cargo version. The explicit daemon override remains
+available. The version hook synchronizes distribution metadata. The native
+source digest no longer includes `package.json`. The later installation
+checks verified the CLI and daemon version on all five targets.
+
+The [platform packer](../../scripts/pack-platforms.mjs) now emits a
+per-target `gmax-assets.json`. It inventories `bin/gmaxd`, immutable
+assets, notices, bundled or system ONNX policy and helper availability.
+The [manifest reader](../../scripts/gmax-assets.cjs) checks release inputs.
+The [Rust resolver](../../crates/gmaxd/src/assets.rs) selects runtime
+assets for the CLI and daemon. The December 15 standalone installer
+experiment remains separate from the npm release. None of its additional
+tools or owner provisioning steps are required for this distribution.
+
+The [native Droid hooks and doctor changes](gmax-node-retirement.md#36-remaining-native-operations)
+are in source. Droid updates migrate managed hooks to session leases.
+Doctor reports the Gmax build and installed asset information without
+starting Node. Later comparisons covered the expected output and files.
+The preview left live settings unchanged.
+
+The [OpenCode and installation guidance update](gmax-node-retirement.md#36-remaining-native-operations)
+keeps TypeScript in the host and uses native Gmax for skill lookup,
+watch leases and tool execution. The adapter was checked against the
+documented V1 and V2 APIs only. Setup, help, doctor and asset failures
+distinguish installation layouts. The comparison fixtures cover guidance
+and generated files. Live OpenCode V2 integration remains unverified.
+OpenCode V2 is the forward target. Keep the existing
+V1 adapter for now without tying application retirement to V1 support.
+
+The [December 15 TypeScript reference](gmax-node-retirement.md#typescript-reference-selected-december-15-2026)
+pins commit `1e37845a0c05781c5ba1f4974aa9f44c7d39a436`, its lockfile
+and tracked fixtures for unchanged behavior. Pending registration, privacy
+and storage rules have separate expectations. The storage and PDF entry
+points delegate to Rust and cannot independently validate those native
+features. Watcher acceptance remains with its owner. No generated outputs
+or external model assets were captured, and no build or deployment changed.
+
+**December 15 application retirement.** [All six comparison drivers](../../crates/gmaxd/check/cli/README.md)
+now take the pinned checkout separately from the candidate payload. Historical
+exporters and fixture readers use the same pin. Shared-daemon comparisons
+establish client agreement only. The [retirement handoff](gmax-node-retirement.md#45-retirement-handoff--december-15-2026)
+records 112 unchanged files removed and 19 edited compatibility files
+preserved alongside shared tools. The wrapper and hosted rebuild no longer
+compile the legacy application. Git history preserves it without a branch.
+
+**December 16 TypeScript cleanup.** All 19 edited files are now in
+[the test-only overlay](../../compat/README.md) under `compat/src/`.
+The six comparison drivers still use a separate clean, prebuilt commit.
+Shared development tools remain in `src/`. OpenCode runs its adapter
+inside the host.
+
+**Distribution and handover.** The [checkout migration helpers](../../README.md#migrating-existing-services-and-agent-paths)
+preview managed npm service changes and known paths in selected client
+settings. Apply them only to the installation they describe. The GitHub
+installer refuses alias conflicts and leaves the service alone. Neither
+publication nor an installer run reconciles the live P3 builds. No client
+settings were migrated on P3.
+
+**December 15 local verification.** The frozen Cargo daemon check used
+vendored LMDB. The release tools compiled. TypeScript checks passed for
+the shared tools and compatibility overlay. All 19 retained files have
+[documented owners](gmax-compatibility-inventory.md). Keep them while
+feature parity is open.
+
+The [focused run](gmax-node-retirement.md#46-local-verification--december-15-2026)
+reported 45 passing and 5 failing tests. All six drivers rejected the
+candidate checkout as their own reference. The real native npm launcher
+dispatched a stand-in payload with scripts disabled and Node absent from
+PATH. The installer refused a group-writable test bin directory. This
+blocked activation and three dependent cases, and the parent test failed.
+The [fixture](../../scripts/native-install.test.cjs) now isolates each
+scenario and sets explicit permissions.
+
+**All four blocked installer scenarios passed** in one local rerun. Node
+also counted the parent test, reporting five passes and zero failures.
+The 45 earlier passing checks were excluded. The rerun confirmed staging
+and activation, offline rollback and replay rejection, interrupted switch
+recovery and signer revocation with synthetic payloads. These installer
+checks did not exercise real platform packages or service handover.
+
+The [release rules](../../scripts/gmaxd-acceptance.cjs) cover Apple silicon
+and Linux x64 and arm64 on both glibc and musl. Windows is excluded.
+Each target needs add, index and search evidence. Only Linux x64 glibc
+runs the six comparison groups. The 22 packaging tests recorded in
+`1e37845a` preceded the platform runs below.
+
+**December 15 qualification results.** All five [initial packages](gmax-node-retirement.md#47-pinned-comparisons-and-platform-qualification--december-15-2026)
+passed version, add, index, search and stop. Linux x64 GNU and musl ran
+on native hardware, both Linux ARM64 packages ran under QEMU and macOS
+ran on an Apple silicon Mac Studio. Those searches used vector retrieval
+during reconciliation. The initial Linux x64 GNU build required glibc 2.43.
+
+The [focused follow-up](gmax-node-retirement.md#48-reconciliation-and-focused-qualification--december-15-2026)
+used a glibc 2.28 build on the local x64 GNU host. It passed steady-state
+search with both vector and full-text retrieval. Of the 240 original
+differences, 33 matched and one passed an explicit privacy check. The
+[case ledger](gmax-cutover-comparisons.json) classifies the remaining 206
+differences, including 37 confined to stderr. All three missing admin
+cases passed. Across the 243 selected cases, 34 matched and three passed
+separate expectations. No previously passing case ran again.
+
+Both clients had promised CPU fallback for an unsupported Gemma profile.
+The corrected Rust binary passed the four affected refusal checks without
+loading Gemma.
+
+### Corrected Rust qualification and remaining work
+
+**All six comparison groups and five platform proofs passed** on
+native source SHA-256
+`b3c269c785d7f80fd92295cb9bdd4c370eee5058e8bef794f1f63bb518c5a021`.
+All 3,358 cases ran against TypeScript commit
+`1e37845a0c05781c5ba1f4974aa9f44c7d39a436` with the packaged Linux x64 GNU
+candidate. There were 3,092 equal pairs, 29 stderr-only differences
+allowed by the [release rules](../../scripts/gmaxd-acceptance.cjs) and
+237 separate checks. No cases were uncovered. Read and admin recorded
+zero Rust handoffs to Node.
+
+The [full report](gmax-node-retirement.md#412-full-qualification-with-owner-only-registries--december-15-2026)
+and [final record](gmax-cutover-final.json) are Git-ignored. The record's
+SHA-256 is `1b5dd98e0dc5594ff2b46751e916c78a7f1dc5d9abf0c145b54b3c36868384eb`.
+The previous attempt exposed lease timestamp rounding, a detached
+watcher racing the next fixture and an optional V8 stack frame. The
+fresh run covered the corrections and the concurrent registry and
+enrollment changes.
+
+All 46 observed native admin registry writes and all five registries
+after shutdown had mode `0600`. Every platform completed indexing and
+watcher reconciliation, built the full-text index and ranked
+`compute_sales_tax` first with hybrid search. Studio used CPU fallback
+after MLX failed to start. Both Linux ARM64 checks used QEMU. Three
+offline containers could not fetch external grammars.
+
+#### Real npm and standalone installations
+
+The following December 15 installation and recovery records concern the
+previous layout. See the [current evidence](#december-16-native-release-handoff)
+for the direct script and single npm package.
+
+**All 15 installation combinations passed on December 15.** Each of the
+five qualified packages worked through the standalone installer, global
+npm with postinstall and project npm with scripts disabled. Both command
+names ran without Node on PATH. Doctor located the expected assets, MCP
+listed 28 tools and exited cleanly on SIGTERM, and paused daemons reported
+the matching payload. Linux ARM64 ran under QEMU. Pro handled macOS after
+Studio lacked npm on its build PATH.
+
+The [installation report](gmax-node-retirement.md#413-real-installations--december-15-2026)
+and [record](gmax-cutover-installation.json) are Git-ignored. The record's
+SHA-256 is `23cc22bbfd2e3901e3640d4d3c3bacf22896f5af91c43d70653a1eca9502cf90`.
+Linux x64 GNU also passed offline rollback between two archives of the
+same version while keeping the daemon paused. All signing keys were
+disposable. The live installation, private enrollment and services were
+unchanged.
+
+#### Cross-version installer recovery
+
+**All 31 recovery scenarios passed.** The five targets above each passed
+offline rollback, two forced interruptions before commit, cleanup after
+commit, failed startup and a stopped-service upgrade and rollback.
+Studio ran the macOS checks. Linux x64 GNU also reached the full 60-second
+readiness timeout. The [corrected installer](../../crates/gmax-release/src/install/daemon.rs)
+stopped and reaped its stalled child before restoring the original paused
+daemon. It still defers to ownership checks when daemon markers exist.
+
+The [recovery report](gmax-node-retirement.md#414-cross-version-recovery--december-15-2026)
+and [record](gmax-cutover-recovery.json) are Git-ignored. The record's
+SHA-256 is `366de75ee2f3df36a9d5be326dcec5c2752c6b605fa9bdd7ebf8b0824b770c8a`. The original `0.26.127` archives were byte-identical
+to the previous run. The second version, `0.26.128-rollback.1`, came from a
+scratch build of the same source with only version metadata changed. It
+used development signatures and was verified for recovery only. No release
+version, live service or user store changed.
+
+#### Earlier standalone HTTPS rehearsal
+
+**All five targets passed.** Disposable Ed25519 keys exercised both
+encrypted recovery copies, the signed delegation, the three installers
+and the stable index. A wrong root fingerprint stopped the bootstrap
+before download. The private HTTPS server delivered the qualified
+`0.26.127` archives through same-origin redirects. Each target staged,
+activated, checked the pinned receipt, ran the native CLI and doctor,
+then uninstalled in scratch with Node off PATH.
+
+The [local report](gmax-node-retirement.md#415-signing-custody-and-https-installation--december-15-2026)
+and [receipt](gmax-cutover-https.json) are Git-ignored. The receipt SHA-256
+is `13e4bfccbf7fc0c581ae239910eddd8ff0f51435c0ae16b3a3ba3037978dc56f`.
+
+The December 16 correction supersedes the proposed owner handoff. The
+standalone rehearsal did not exercise the new npm download flow. No
+publication, live handover or enrollment change occurred.
+
+#### Earlier full comparison before the sync fix
+
+The six unfiltered drivers completed all 3,358
+rows against TypeScript commit `1e37845a0c05781c5ba1f4974aa9f44c7d39a436`.
+No case was skipped or unstable. All differing IDs appeared in the earlier
+run. The read and admin drivers recorded no Rust handoffs to Node.
+
+| Group | Paired cases | Matched | Stderr only | Beyond stderr | Separate checks passed |
+|---|---:|---:|---:|---:|---:|
+| Core CLI | 167 | 148 | 2 | 17 | 4 |
+| Read | 1,734 | 1,732 | 2 | 0 | 0 |
+| Admin | 710 | 570 | 10 | 130 | 10 |
+| MCP replay | 184 | 156 | 18 | 10 | 0 |
+| Serve | 129 | 129 | 0 | 0 | 32 |
+| Hooks | 378 | 366 | 0 | 12 | 10 |
+| **Total** | **3,302** | **3,101** | **32** | **169** | **56** |
+
+The [release rules](../../scripts/gmaxd-acceptance.cjs) allow a difference
+confined to human-readable stderr when all other observations agree.
+Read and serve meet that rule. The 56 separate passes cover 40 expected
+differences, 14 independent assertions and two mixed Node/Rust hook
+sequences. They do not count as matching pairs.
+
+#### Earlier platform evidence and limits
+
+All five packages passed add, index, reconciliation, full-text index
+creation, hybrid search and shutdown. Every search ranked
+`compute_sales_tax` first. The native source SHA-256 was
+`0e577670876aab5c3b08056e97fb6c4ec864f964aa504f57c090b6ff23b7b746`.
+Newer private-index enrollment edits are outside this snapshot.
+
+- Linux x64 GNU and musl ran on native hardware. Both Linux ARM64 runs
+  used QEMU. The GNU builds target glibc 2.28 and ran on newer glibc.
+  The three offline containers indexed the fixture despite failures
+  downloading 16 external grammars.
+- Studio could not measure aggregate resource use and refused indexing.
+  The identical Apple silicon package passed on Pro with CPU fallback
+  after MLX startup failed. This run leaves MLX unverified.
+
+The local [full report](gmax-node-retirement.md#49-full-qualification-of-the-corrected-source--december-15-2026)
+and [case record](gmax-cutover-qualification.json) are Git-ignored.
+The case record has SHA-256
+`5036929eb8516ac538e06f2c06eb74412874e8a244635bce0a3564389feb3c97`.
+No production signing, publication or service handover ran.
+
+#### Focused follow-up on the 169 differences
+
+The [comparison drivers](../../crates/gmaxd/check/cli/README.md#expected-changes-in-native-behavior)
+now check deliberate changes against explicit expectations. Each case
+retains both clients' observations. The pinned reference and release
+rules are unchanged.
+
+| Cases | What the drivers check |
+|---:|---|
+| 81 | Installation guidance in admin (46), core (17), hooks (10) and MCP (8). Three admin cases also check the OpenCode files. |
+| 33 | The doctor footer reports the verified native version, installation channel, assets and ONNX selection. The rest of the report must match. |
+| 25 | Claude marketplace paths, Codex alias handling, OpenCode V2 and combined installs preserve user content and run the expected client commands. |
+| 17 | Droid installs native hooks, preserves custom entries and refuses malformed settings before writing. |
+| 9 | Idle registration, refusal to start an incompatible daemon and accurate progress on index reset. One case checks both registration and daemon identity. |
+| 2 | MCP cancellation allows one watch lease across steps 3 and 4. An unreadable store yields a public refusal for all seven affected tool results. |
+| 2 | An invalid working directory acquires no hook lease. A file in place of the store directory yields `store_unavailable`. |
+
+The only product fix removed a misleading `Creating FTS index...` event
+from [ordinary sync](../../crates/gmaxd/src/index/sync.rs). Full-text
+maintenance runs separately. Sync still checks for cancellation after
+writes. Both clients reported identical progress in the reset case
+against the rebuilt daemon.
+
+The focused run recorded 1 match and 168 validated changes across
+130 admin, 17 core, 12 hook and 10 MCP cases. No case failed or went
+uncovered. Admin recorded no native handoffs to Node. All five exit
+changes met their expectations, including the two daemon refusals,
+the Codex alias and the two Droid settings cases.
+
+The Linux x64 GNU package used the npm layout and native source SHA-256
+`da32528c8e6e02b6ed1e4db7df73f9a0293d63a08e2d7b4d7f3f415442950c28`.
+The [focused record](gmax-cutover-focused.json) is Git-ignored. Its SHA-256
+is `bc00440fc829f99ed20cc2845924692f938ab780083477873e7ac58c3f942187`.
+See the [focused report](gmax-node-retirement.md#410-focused-comparison-of-the-169-differences--december-15-2026)
+for the inputs and scope. All four inventories were filtered. The
+subsequent full qualification above used a fresh set of observations.
+
+#### Deployment context
+
+Local HEAD `1e37845a` was 88 commits
+past tag `v0.26.127`. The three commits after the running daemon changed
+release acceptance, platform selection and packaging. The P3 observation
+does not establish publication, qualification on other hosts or deployment
+of the pending private-index and PDF changes.
+
+## December 15 encrypted storage and private indexes
+
+[SuperGrant adoption](gmax-supergrant.md) tracks the proposed verifier and
+key-custody transition. The [private index plan](gmax-private-index.md)
+retains ownership of source admission, migration, restore proof and isolation.
+Keep the existing delivery sequence independent of a new library release.
+
+The [P3 private checkout plan](gmax-private-index.md#private-checkout-and-independent-search-on-p3)
+starts with synthetic isolation under the existing Linux login. An older
+client must remain unable to read the files during an authorized unlock.
+The plan separates snapshot search from original document access, uses
+Mac approval without a T3 fork and requires a verified restore before
+cutover. The separate-account proposal was declined. Real enrollment
+and indexing remain blocked pending proof of exclusion.
+
+The [first same-login experiment](gmax-private-index.md#same-login-experiment-on-p3)
+stopped before releasing the synthetic source key. The outside supervisor
+could open the namespace worker's filesystem root. An independent empty
+FUSE mount failed. The guard verified cleanup. No real document was opened.
+
+The [system-managed mount experiment](gmax-private-index.md#system-managed-mount-experiment)
+passed on P3 under the existing login. Older readers could see the public
+control while the owner alone read the synthetic files. Lock, recovery
+after an interrupted database write and disconnect left no test mount or
+unit.
+
+The [encrypted Git checkout experiment](gmax-private-index.md#encrypted-git-checkout-experiment)
+passed both migration refusal cases and the mounted-view check. An old
+symbol remained retrievable after deletion, and an open file stayed
+readable. Each condition blocked migration. With a clean disposable store,
+ordinary indexing, persisted reads and native symbol lookup returned only
+the public control during unlock. The test used a SQLCipher snapshot and
+placeholder vectors. Production enrollment remains disabled.
+
+The [client override and interrupted refresh checks](gmax-private-index.md#client-overrides-and-interrupted-refresh)
+passed with disposable stores. The installed symbol reader exposed only
+the public control through the tested routes. The fixture recovered all
+seven original results after interruption at five replacements and
+verified seven replacements after publication. The interactive owner
+command still updates one database in place.
+
+The [PDF helper isolation check](gmax-private-index.md#pdf-helper-isolation-and-cleanup)
+passed on P3. The ordinary control was readable from a second session.
+The protected launcher, Poppler tools and Tesseract denied the same
+access. Forced failures left no helper or extra descriptor behind.
+Native text and OCR extraction worked afterward. The temporary runtime
+was removed.
+
+The [December 15 owner integration](gmax-private-index.md#december-15-owner-integration)
+includes staged native snapshot search with the originals absent,
+independent encrypted checkout and index keys, local PDF extraction,
+English OCR and Granite. The Mac helper built on the Pro. Synthetic
+recovery and a pinned SSH forward passed. The [protected owner sessions](gmax-private-index.md#december-15-protected-owner-sessions-on-p3)
+passed the system-managed embedding, document and refresh checks on
+disposable data. Store lock and quarantine recovery checks also passed.
+Foreground Touch ID, Secure Enclave signing, scope separation and
+offline recovery passed with disposable keys on the Pro. The Mac and
+P3 still need to complete a paired session. The selected private index
+needs an authenticated origin for every retained version. A legacy MCP
+client regained a working directory in the source after a quiet interval.
+Real migration and ingestion remain disabled pending enforceable
+ordinary-client exclusion.
+
+The [three-origin owner search checks](gmax-private-index.md#december-15-three-origin-owner-search)
+verified authenticated encrypted collection staging, saved-generation
+search and exact original selection on disposable data. The Swift
+helper built and passed the focused approval handoff checks. The
+[authenticated intake prototype](gmax-private-index.md#december-15-authenticated-source-intake)
+stages sealed checkpoints from prepared source roles over the approved
+checkout connection. P3 verified a disposable Swift-produced stream and
+its receipt. Live activation still requires a verified exclusion controller
+and live owner pairing.
+
+The [trusted intake controller path](gmax-private-index.md#december-15-trusted-intake-controllers)
+adds a scoped root Linux authority, an isolated read-only source view, retained
+store scanning and signed Mac source capabilities. The handshake authenticates
+the exact Mac origin set before publication. P3 passed 31 focused
+synthetic checks and the Pro passed four against that earlier controller.
+The [writable-primary path](gmax-private-index.md#writable-p3-ordinary-primary)
+uses two scoped kernel-enforced store scans and preserves the existing
+ordinary home on shared writable ext4. The local batch passed 28 Python
+and one Rust case. All three disposable guest cases passed with real ext4
+immutable flags and interruption recovery. Both unprivileged packaging modes
+passed in disposable directories, with a scanner fixture for the controller.
+The [installed P3 guest proof](gmax-private-index.md#installed-disposable-p3-verification)
+used a real reboot of the same ext4 disk. The corrected installation
+confirmed old native client denial during approved intake, refused a conflict
+between scans, and published an inactive encrypted candidate with all three
+synthetic origins. Installed recovery restored the ordinary store from the
+original seal journal on a subsequent boot. The corrected physical P3 trial
+verified installed custody, old-client denial, same-boot refusal, rejection
+of an alternate recovery inventory, exact-inode restore and cleanup.
+Complete source and inventory coverage, Mac custody and archive read mode,
+and installed owner pairing before live activation.
+
+The P3 checkout is still accessible to the ordinary login. Source and
+retained-store coverage remains incomplete. The Pro and T7 custody and
+archive mount requirements are unmet. The managed Mac installation and
+owner pairing were pending when readiness was assessed. P3 stayed in service.
+[Real-source readiness](gmax-private-index.md#december-15-real-source-readiness)
+
+The [work completed while P3 remained online](gmax-private-index.md#december-15-work-while-p3-remained-online)
+records the known rescue-copy comparison, ordinary-store compatibility,
+and the Mac pairing and provisioning paths.
+
+The [focused Darwin verification](gmax-private-index.md#december-15-focused-darwin-verification)
+built the Mac helper and passed all five disposable pairing and recovery
+cases. The [signed provisioning and initial pairing attempt](gmax-private-index.md#december-15-signed-mac-provisioning-and-initial-pairing)
+verified and installed the signed arm64 helper and its independently pinned P3
+host key. Both guarded P3 bootstrap fixtures passed, covering public-pin
+publication and refusal when a reservation races confirmation. A later Mac
+handoff stalled before opening a window because AppKit refused the app's
+activation-policy request. The signed replacement passed the disposable
+return connection and guarded cleanup checks. The owner reported a code
+prompt that did not match the instructions and stopped before confirming the
+intended window or approving anything. The live P3 entry point remains
+disarmed. Live pairing, owner approval and recovery remain pending. No Health
+indexing occurred during the pairing work.
+
+The [storage contract](gmax-private-index.md#storage-modes) keeps standard
+shared storage as the default. It proposes optional encryption for each
+shared store and independently keyed private vaults with separate agent
+grants. Rust and TypeScript now check ordinary store admission, registration
+and indexing exclusions. The [experimental Linux provider](gmax-private-index.md#experimental-shared-provider)
+implements preflight, provisioning, foreground unlock, lock, status and
+crash recovery for a new empty shared home on prepared ext4. No ordinary
+client is admitted. The [disposable ext4 run](gmax-private-index.md#december-15-disposable-ext4-validation)
+passed all 12 scenarios in one local VM. A broader build hit the 2 GiB
+guard. The focused executable exercised the provider directly. The full
+CLI and launcher remain unverified. No existing store was converted.
+
+The [session and scratch checks](gmax-private-index.md#session-and-scratch-checks-after-the-guest-run)
+added after that run require a live generation and verify an unnamed encrypted
+file on unlock. A [separate focused guest](gmax-private-index.md#december-15-focused-guest-validation)
+passed all three checks for synthetic PDF extraction, encrypted scratch and
+session replacement. A subsequent [native database session](gmax-private-index.md#supervised-native-database-session)
+adds an explicit `--database` option for supervised LanceDB and LMDB
+handles. [All eight database cases](gmax-private-index.md#december-15-database-guest-validation)
+passed in one disposable Linux guest with the real engines, including
+forced shutdown, recovery and refusal to reopen after metadata loss.
+That focused executable used an empty table and a synthetic store identity.
+
+A [later guest run](gmax-private-index.md#december-15-synthetic-project-validation)
+passed four cases with a synthetic project. Two chunks survived lock and
+reopen. Fixed vectors retrieved the expected text and line. Lock cancelled
+a prepared append before submission and discarded buffered search hits.
+A [separate interrupted append run](gmax-private-index.md#december-15-interrupted-append-recovery)
+passed four cases. A fresh worker allowed a matching retry at the unchanged
+base version and recognized a committed batch after lost acknowledgement.
+Repeating both operations preserved four rows and the original versions.
+This coverage is limited to the single-writer synthetic guest.
+Ordinary clients and real projects still cannot use the encrypted session.
+Migration, private enrollment, agent grants and macOS support remain open.
+
+### Ordinary indexing exclusions
+
+On December 15, all 17 selected [registration and source exclusion checks](gmax-private-index.md#registration-and-source-exclusions)
+passed on disposable Linux projects. Rust and TypeScript refused newly
+protected writes against real LanceDB tables. The run covered restart
+selection and rechecks. Live daemon restarts, older writers and existing
+ordinary rows remain outside that coverage.
+
+All seven [Linux enrollment preflight fixtures](gmax-private-index.md#private-enrollment-preflight)
+passed in one focused December 15 run. The inspector found an orphaned
+Lance row without changing the table version and refused enrollment even
+in a quiet home. The command-line entry point and coordination with live
+or older writers remain unverified.
+
+The proposed [writer exclusion protocol](gmax-private-index.md#writer-exclusion-during-private-enrollment)
+temporarily stops ordinary work across the user's stores, waits for pending
+operations to settle and repeats the checks before installing exclusions.
+Enrollment stays disabled wherever older writers can bypass the controls.
+All eight [Linux coordinator cases](gmax-private-index.md#disposable-linux-writer-coordinator)
+passed in one focused December 15 run. The harness simulated restarts by
+reopening files within one process. The live daemon and CLI do not participate.
+
+### Synthetic PDF extraction
+
+The [Linux demo](gmax-pdf-ingestion.md#december-15-implementation-boundary)
+adds `gmax pdf demo [--json]` for one synthetic report. It captures page
+text and word positions in memory. The [synthetic extraction check](gmax-pdf-ingestion.md#december-15-synthetic-extraction-result)
+passed in the focused native build. File candidate and refusal cases remain
+untested. Real PDF input, indexing, search and OCR remain disabled.
+Private use also depends on the owner vault and coordinated shutdown.
 
 ## December 5 execution order
 
@@ -67,8 +971,8 @@ The coordinator owns the two open policy decisions about worker limits and embed
 Owner ruling: gmax uses the latest version of each dependency, and no fix is
 made on an old version. `scripts/check-versions.cjs` (`pnpm run check:versions`)
 is its guard: dependencies are kept current by upgrading them, and a release
-never waits on a newer one. `scripts/release-draft.cjs` runs it after the tag
-and remote checks and before the build, and prints what it reports (a newer
+never waits on a newer one. `scripts/release-draft.cjs` runs it after the local tag check
+and before the build, and prints what it reports (a newer
 release, or a registry it could not read) under "Upgrade next" and continues.
 
 - **npm:** each direct, dev and optional dependency's `pnpm-lock.yaml` version
@@ -7336,6 +8240,34 @@ parallel omnibus plan.
 
 ## Version History
 
+- **2026-12-16T03:37:26Z** Status: in-session → active — The three-way comparison found conflicts and distinct documents on each source. A legacy MCP process held the source again. No live enrollment.
+- **2026-12-16T03:31:05Z** Started (active → in-session).
+- **2026-12-16T03:24:17Z** Status: in-session → active — The separate encrypted restore passed full readback and closed on the Pro. Its encrypted components matched afterward. Active writers still prevent clearance of the ordinary stores.
+- **2026-12-16T03:19:35Z** Started (active → in-session).
+- **2026-12-16T02:02:36Z** Status: in-session → active — Touch ID and disposable Secure Enclave recovery passed on the Pro. The revised restore launcher passed on a disposable encrypted image. The live scanner still reports writer markers.
+- **2026-12-16T01:57:48Z** Started (active → in-session).
+- **2026-12-16T00:35:04Z** Status: in-session → active — Protected P3 embedding, document access and refresh passed on synthetic data. Live store coverage, Mac authentication and recovery still block private enrollment.
+- **2026-12-16T00:21:47Z** Started (active → in-session).
+- **2026-12-15T23:51:50Z** Status: in-session → active — The staged private owner passed synthetic read-only search with Granite and OCR. The separate native scanner detected unresolved writer markers on the live host. Ordinary deployment remains unchanged.
+- **2026-12-15T23:36:59Z** Started (active → in-session).
+- **2026-12-15T23:20:29Z** Status: in-session → active — Recorded P3 PDF helper denial, cancellation and recovery results. No real health files or installed system programs changed.
+- **2026-12-15T23:20:19Z** Started (active → in-session).
+- **2026-12-15T23:13:35Z** Status: in-session → active — Recorded synthetic CLI fallback, override and interrupted keyword refresh results. No health files were accessed.
+- **2026-12-15T23:13:26Z** Started (active → in-session).
+- **2026-12-15T23:08:30Z** Status: in-session → active — The corrected native CLI and the encrypted Git fixture passed on P3. No health data was indexed.
+- **2026-12-15T23:08:20Z** Started (active → in-session).
+- **2026-12-15T22:22:51Z** Status: in-session → active — The disposable index was written. A symbol lookup failed before the Git test mount started. The launcher now preserves the CLI name.
+- **2026-12-15T22:22:45Z** Started (active → in-session).
+- **2026-12-15T21:54:42Z** Status: in-session → active — Recorded synthetic same-login denial and cleanup results on P3. No real documents were used.
+- **2026-12-15T21:54:32Z** Started (active → in-session).
+- **2026-12-15T21:50:51Z** Status: in-session → active — The system-managed fixture passed syntax checks. The administrator prompt expired before unit launch.
+- **2026-12-15T21:50:51Z** Started (active → in-session).
+- **2026-12-15T21:32:33Z** Status: in-session → active — Linked Phase 1 refusal and cleanup evidence.
+- **2026-12-15T21:32:20Z** Started (active → in-session).
+- **2026-12-15T21:15:05Z** Status: in-session → active — Linked the P3 same-login isolation and recovery plan.
+- **2026-12-15T21:14:53Z** Started (active → in-session).
+- **2026-12-15T20:38:18Z** Status: in-session → active — Linked the latest synthetic results to the private index and PDF plans.
+- **2026-12-15T20:38:18Z** Started (active → in-session).
 - **2026-10-29T14:39:55Z** Status: in-session → active — Docs-only quiet-P3 recenter; source repairs afb8dda/4434ed5 complete but unexercised. WOL closure proposed next; remote embedding/Mac agents remain unstarted.
 - **2026-10-29T14:35:41Z** Started (active → in-session).
 - **2026-10-29T14:20:20Z** Status: in-session → active — Canonical guard process-metric repair source-complete; no runtime verification or WOL retry. Existing limits and failed historical receipts preserved.

@@ -1,8 +1,8 @@
 ---
 type: plan
-status: in-session
+status: active
 created: 2026-11-05T17:30:00Z
-updated: 2026-12-08T17:01:22Z
+updated: 2026-12-18T22:12:04Z
 surfaces:
   - daemon
   - watcher
@@ -27,13 +27,18 @@ related_plans:
   - docs/plans/gmax-watcher-correctness.md
   - docs/plans/gmax-archived-doc-ranking.md
 current_state: >
-  Watcher grace is live on P3 0.26.121. Requeue reason logging passed local regression checks and awaits release. The December 4 read-only resource check found no immediate resource issue.
+  P3 ran Rust gmaxd-7bbb366b on December 15. The December 7 release records requeue labels for the earlier Node deployment on v0.26.123.
 next_step: >
-  v0.26.123 runs on the P3 and its requeue labels are recorded in § the December 7 release. Owner answers to Q2 and Q9 remain open.
+  Resolve the outstanding owner questions Q2 and Q9.
 summary: "Catch-up embeds 1 file per batch because the 2 s background window cuts every slow batch and the pool admits 1 background file at 2 CPUs; Q1 sets the CPU and search trade-off."
 ---
 
 # Catch-up throughput and daemon startup on the P3
+
+See the [December 15 P3 deployment](gmax-delivery.md#december-15-rust-cutover-on-p3).
+The Node worker and batch observations below describe earlier builds. Rust
+embeds in the daemon on CPU, so those measurements cannot establish current
+throughput.
 
 Planned 2026-11-05 from source at `ff4941d` and the P3 service journal. Installed: 0.26.110 under the user systemd unit with `CPUQuota=200%`, `CPUWeight=10`, `Nice=10`, `WorkingDirectory=%h`; config Small/384d/CPU, `workerThreads` 4. `gmax status` reports 2 effective CPUs, 4 configured workers (automatic default 2) and a background indexing allowance of 1 file. The P3's largest project (`<repo>`, about 2,140 catch-up files pending at 16:56) is the subject.
 
@@ -561,4 +566,5 @@ This preparation records source inspection, prior checks, matching native file h
 
 ## Version History
 
+- **2026-12-18T22:12:04Z** Status: in-session → active — Claim released by `runlist doctor --claims` — the owning session was gone.
 - **2026-12-08T17:01:22Z** Started (active → in-session).
