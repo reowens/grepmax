@@ -2,7 +2,7 @@
 type: plan
 status: active
 created: 2026-10-10T06:45:25Z
-updated: 2026-12-18T22:12:03Z
+updated: 2026-12-19T04:37:01Z
 surfaces:
   - store
   - daemon
@@ -31,30 +31,19 @@ related_plans:
 related_docs:
   - docs/linux-gpu-p3-design.md
 current_state: >
-  Rust serves P3, where the CLI and daemon still point to different builds.
-  The native release is unpublished. One npm package and the direct GitHub
-  installer share five archives. Each installation selects only its own archive.
-  Version 0.26.128 passed five platform smoke checks and release assembly.
-  Release commit e5128025, tag v0.26.128 and all seven draft assets are local.
-  GitHub reports both legacy validation workflows disabled. Publication is manual.
-  Commit 7c1f5d01 contains the shorter publication workflow and remains local.
-  All 3,358 pinned cases ran. MCP identity checks used the saved replies.
-  The earlier npm package passed ten installs through a private relay. Direct installation
-  used one real Linux x64 GNU archive with simulated downloads. All 153 migration
-  and compatibility checks and both TypeScript checks passed. No live migration ran.
-  The December 16 daemon changes passed 70 focused Rust tests. The Linux x64
-  performance comparison with pinned Node is complete.
-  December 15 Linux checks passed 17 ordinary indexing cases, four encrypted append recovery cases, seven enrollment preflight fixtures, eight single-process coordinator cases, two subprocess recovery cases, two ordinary read cases and twenty synthetic owner cases. The full Rust type check passed. Production code generation exceeded its memory cap. Physical P3 passed installed synthetic custody, older native denial, same-boot refusal, alternate recovery inventory rejection, restore and cleanup. The disposable P3 guest passed positive installed intake, conflict refusal and cross-boot store recovery. Earlier disposable Mac pairing and recovery checks passed. A signed Mac activation fix is installed with its SSH pin preserved. The disposable callback and cleanup passed. The owner reported mismatched code instructions and stopped. Live pairing remains disarmed. Private enrollment remains disabled. The December 5 release handoff and performance plans remain open.
+  0.26.129 is on npm (latest) and GitHub, published December 19 UTC, and the P3 CLI, daemon and Claude Code plugin run it. Health is indexed in its own fscrypt-encrypted store and searchable (private-index plan, December 18 encrypted Health store). Unreleased private-vault work is parked on the local branch parked/private-vault-features. Encrypted-only indexing for other repositories has no date; its performance comparison has not run.
 next_step: >
-  0.26.128 is released and running on the P3. Next release is private
-  indexing; start from the friction write-up in the private-index plan and the
-  private-next branch.
-  Track the remaining daemon performance gaps separately.
-  Pairing work is stopped. The private-index plan records the steps that require fresh approval. Reconcile unresolved rescue copies and ordinary-store coverage, and verify Mac custody and archive read mode before separate live P3 custody, reboot, or intake. Keep candidate activation separate.
-summary: 0.26.128 is published to npm and GitHub and running on the P3. Next release is private indexing.
+  None selected. Other work waits for the owner.
+summary: 0.26.129 is published to npm and GitHub and running on the P3. Health has its own encrypted index store; private-vault work is parked.
 ---
 
 # Gmax status
+
+**Health index.** Health has its own fscrypt-encrypted store at
+`~/dev/health/.gmax-store`, routed through `stores.json`; it is indexed and CLI and MCP search work.
+[Health store record](gmax-private-index.md#december-18-encrypted-health-store)
+Unreleased private-vault work moved to the local branch
+`parked/private-vault-features` (formerly `private-next`).
 
 The scoped private-index inventory and source comparison are complete. P3
 archived the verified reader quarantine evidence and restored ordinary service.
@@ -83,6 +72,22 @@ custody and final ordinary-store exclusion remain open before intake.
   from the installed package. Committed on `main`, not yet released; it ships
   in the next patch. Checked with the real Claude Code in throwaway config
   folders, faking only the refusal.
+
+## December 18: 0.26.129 released
+
+- The first run was ended by a SIGTERM from an unknown source after the
+  version commit `4b52583a` and tag `v0.26.129` were pushed.
+- `--resume` finished it after the owner's approval: npm `grepmax@0.26.129`
+  is `latest`, the GitHub release `v0.26.129` is public (December 19 UTC).
+- Installed on the P3: `gmax --version` and the daemon over IPC both report
+  0.26.129; the Claude Code plugin is at 0.26.129 in both P3 accounts. Health
+  search from its encrypted store works on it.
+- npm blocked the package's postinstall script ("not covered by
+  allowScripts"), as npm 12 does by default. The first `gmax --version`
+  ran the same setup from the shell entry and created `native/` at 20:36
+  PST; the install completed. Documented in the README, the Rust
+  distribution guide and CLAUDE.md on December 19. The staging worktree
+  `/tmp/gmax-release-129.D9GjAx5X` from the stopped run remains.
 
 ## December 18 release simplification
 

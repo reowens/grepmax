@@ -66,6 +66,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Install one package with Node.js 22.12.0 or newer and `tar`. If install scripts are disabled, the first invocation completes setup. Keep Node available until then.
 
+npm 12 blocks install scripts unless you allow them, and prints `install-scripts ... blocked because they are not covered by allowScripts` for `grepmax`. The install is still complete: the first `gmax` command downloads this machine's archive once. To run setup during the install instead, use `npm install -g --allow-scripts=grepmax grepmax`.
+
 ```sh
 npm install -g grepmax
 ```

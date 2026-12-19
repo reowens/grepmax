@@ -75,7 +75,16 @@ owns remaining work. No other plan or saved prompt was archived.
 | [Gmax archived doc ranking](plans/gmax-archived-doc-ranking.md) | Active |
 | [Catch-up throughput and daemon startup on the P3](plans/gmax-catchup-throughput.md) | Active |
 | [Gmax status](plans/gmax-delivery.md) | Active |
+| [PDF ingestion and page search](plans/gmax-pdf-ingestion.md) | Active |
+| [Encrypted storage and private index contract](plans/gmax-private-index.md) | Active |
+| [Gmax adoption of SuperGrant](plans/gmax-supergrant.md) | Active |
 | [Gmax watcher correctness](plans/gmax-watcher-correctness.md) | Active |
+
+## Planned
+
+| Doc | Status |
+|-----|--------|
+| [Open gmax work carried from an outside record](plans/gmax-carried-work.md) | Planned |
 
 ## Reference
 
@@ -85,6 +94,7 @@ owns remaining work. No other plan or saved prompt was archived.
 | [macOS Kernel-Zone Panic Incident - 2026-08-04](2026-08-04-macos-kernel-zone-panic-incident.md) | Reference |
 | [Performance Review — 2026-08-04](2026-08-04-performance-review.md) | Reference |
 | [2026-08-25 Release Triage — Retrospective](2026-08-25-release-triage-retrospective.md) | Reference |
+| [Release post-mortem, December 2026](2026-12-18-release-postmortem.md) | Reference |
 | [Embedding Layout Decision](embedding-layout-decision.md) | Reference |
 | [Known Limitations](known-limitations.md) | Reference |
 | [Linux GPU support and P3 Ultra G2 commissioning](linux-gpu-p3-design.md) | Reference |
