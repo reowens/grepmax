@@ -164,6 +164,18 @@ fn field(entry: &Map<String, Value>, key: &str) -> String {
     entry.get(key).map(js_string).unwrap_or_else(|| "undefined".into())
 }
 
+/// Claude Code stops updating a GitHub marketplace once the commit a plugin was
+/// installed from leaves the repository, which rewriting gmax's history did.
+/// The installed package carries the same plugin, so it can be registered from
+/// there. Only the official source with user installs qualifies: project and
+/// administrator settings stay as they are. Node's CLI has no such repair.
+fn repairable(error: &JsError, registered: &Map<String, Value>, installed: &[Map<String, Value>]) -> bool {
+    error.message.contains("GitHub address may belong to somebody else now")
+        && registered.get("source").and_then(Value::as_str) == Some("github")
+        && registered.get("repo").and_then(Value::as_str) == Some("reowens/grepmax")
+        && installed.iter().all(|entry| entry.get("scope").and_then(Value::as_str) == Some("user"))
+}
+
 /// `installPlugin()`.
 pub fn install() {
     if let Err(e) = try_install() {
@@ -210,14 +222,30 @@ fn try_install() -> Result<(), JsError> {
         log("gmax is managed by your administrator; installation preserved.");
         return Ok(());
     }
-    if marketplaces.iter().any(|entry| entry.get("name").and_then(Value::as_str) == Some("grepmax")) {
-        claude(&["marketplace", "update", "grepmax"], false, None)?;
-        log("✔ Marketplace refreshed (existing source preserved)");
+    let mut reinstall = false;
+    if let Some(registered) = marketplaces.iter().find(|entry| entry.get("name").and_then(Value::as_str) == Some("grepmax")) {
+        match claude(&["marketplace", "update", "grepmax"], false, None) {
+            Ok(_) => log("✔ Marketplace refreshed (existing source preserved)"),
+            Err(e) if repairable(&e, registered, &installed) => {
+                // Removing the marketplace uninstalls its plugin. A failure
+                // past this point is repaired by running the command again.
+                claude(&["marketplace", "remove", "grepmax", "--scope", "user"], true, None)?;
+                claude(&["marketplace", "add", &marketplace_path], true, None)?;
+                reinstall = true;
+            }
+            Err(e) => return Err(e),
+        }
     } else {
         claude(&["marketplace", "add", &marketplace_path], false, None)?;
         log("✔ Marketplace registered (local)");
     }
-    if updates.is_empty() {
+    if reinstall {
+        claude(&["install", "grepmax@grepmax", "--scope", "user"], true, None)?;
+        if updates.iter().any(|entry| entry.get("enabled") == Some(&Value::Bool(false))) {
+            claude(&["disable", "grepmax@grepmax", "--scope", "user"], true, None)?;
+        }
+        log("✔ Plugin refreshed from your installed gmax");
+    } else if updates.is_empty() {
         claude(&["install", "grepmax@grepmax", "--scope", "user"], false, None)?;
     } else {
         for entry in &updates {

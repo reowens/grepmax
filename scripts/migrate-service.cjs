@@ -27,7 +27,7 @@ function link(path) {
   return fs.readlinkSync(path);
 }
 function command(bin, ...args) {
-  const r = spawnSync(bin, args, { encoding: 'utf8', cwd: '/', timeout: bin === 'npm' ? 180000 : 10000 });
+  const r = spawnSync(bin, args, { encoding: 'utf8', cwd: '/', timeout: bin === 'npm' || args[0] === '--version' ? 180000 : 10000 });
   if (r.error) throw r.error;
   if (r.status !== 0) throw Error(bin + ' ' + args[0] + ' failed: ' + r.stderr.trim());
   return r.stdout.trim();
