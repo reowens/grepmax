@@ -35,8 +35,8 @@ missing executable, manifest, grammar or runtime library.
 
 - For npm, reinstall the same version of `grepmax` in its original project
   or global prefix. Setup needs access to GitHub Releases, `tar` and write
-  access to the package. If npm skipped scripts, first use performs the
-  same one-time download. Later commands need only the installed files.
+  access to the package. The first `gmax` command performs the one-time
+  download; npm runs no install script. Later commands need only the installed files.
 - For a direct installation, use the GitHub installer and the original
   prefix. Run `sh install.sh --prefix "$PREFIX" --rollback` to return
   to a previous local release if one is available. Keep the Gmax home

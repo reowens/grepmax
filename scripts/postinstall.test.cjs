@@ -116,7 +116,7 @@ test('download errors leave no usable or partial native tree', async t => {
   assert.throws(() => platform('linux', 'x64', () => ({ header: { glibcVersionRuntime: '2.27' } })), /2.28/);
 });
 
-for (const deferred of [false, true]) test('one download with scripts ' + (deferred ? 'disabled' : 'enabled'), t => {
+for (const deferred of [false, true]) test('one download with setup ' + (deferred ? 'on first use' : 'run first'), t => {
   const { root, bin, file, url } = fixture(t, platform());
   const preload = path.join(root, 'mock.cjs');
   fs.writeFileSync(preload, `
@@ -146,8 +146,9 @@ test('npm packs a portable wrapper and installs it without network or optional p
   const consumer = path.join(tmp, 'consumer');
   fs.mkdirSync(consumer);
   fs.writeFileSync(path.join(consumer, 'package.json'), '{"name":"isolated-consumer","private":true}');
-  const { bin, files, scripts: { postinstall } } = require('../package.json');
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'grepmax', version, bin, files, scripts: { postinstall } }));
+  const { bin, files, scripts } = require('../package.json');
+  assert.equal(scripts.postinstall, undefined, 'npm must not run an install script for grepmax');
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'grepmax', version, bin, files }));
   const env = { PATH: process.env.PATH, HOME: tmp, npm_config_cache: path.join(tmp, 'cache'), npm_config_offline: 'true' };
   const npm = (cwd, args) => execFileSync('npm', [...args, '--ignore-scripts'], { cwd, env, timeout: 30_000 });
   npm(root, ['pack', '--pack-destination', tmp]);

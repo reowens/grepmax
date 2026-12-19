@@ -577,10 +577,8 @@ command, option or help text changes) and prints Node's help and errors.
 - **On PATH:** under npm, `gmax` and `grepmax` are the shell entry `dist/gmax`
   (`scripts/gmax`), which execs `<grepmax>/native/bin/gmaxd gmax <args>`. Setup
   (`scripts/postinstall.js` → `scripts/native-download.cjs`) downloads the host's archive
-  from the GitHub release, verifies it and renames it into `native/`. npm runs it as
-  `postinstall`; when npm skips scripts (npm 12 blocks them unless `grepmax` is in
-  `allowScripts`, and prints an `install-scripts ... blocked` warning), the shell entry runs
-  the same setup on the first call. The direct installer links `gmax` and `grepmax` under `<prefix>/bin` to its `bin/gmaxd`. The plugin's
+  from the GitHub release, verifies it and renames it into `native/`. The package declares
+  no npm install script; the shell entry runs setup on the first call. The direct installer links `gmax` and `grepmax` under `<prefix>/bin` to its `bin/gmaxd`. The plugin's
   MCP entry runs `gmax mcp` and its hooks `gmax hook <name>`, both from PATH. The daemon
   moves separately, through `config.json` `gmaxd`. Node's CLI (`dist/bin.js`) is still built
   as the harnesses' reference but does not ship.

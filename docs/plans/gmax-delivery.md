@@ -86,8 +86,13 @@ custody and final ordinary-store exclusion remain open before intake.
   allowScripts"), as npm 12 does by default. The first `gmax --version`
   ran the same setup from the shell entry and created `native/` at 20:36
   PST; the install completed. Documented in the README, the Rust
-  distribution guide and CLAUDE.md on December 19. The staging worktree
-  `/tmp/gmax-release-129.D9GjAx5X` from the stopped run remains.
+  distribution guide and CLAUDE.md on December 19.
+- December 19, on `main`, unreleased: `package.json` no longer declares
+  `postinstall`, so npm prints no blocked-script warning and every npm
+  install now does setup on the first `gmax` command, including installs
+  that allowed scripts. That first command downloads the archive, possibly
+  inside a hook (see the 0.26.128 follow-up above). The stale frozen-commit
+  staging worktree `/tmp/gmax-release-129.D9GjAx5X` was removed.
 
 ## December 18 release simplification
 

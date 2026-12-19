@@ -19,8 +19,8 @@ done
 root=$(CDPATH= cd -P "${entry%/*}/.." && pwd -P) || fail 'cannot locate grepmax'
 payload=$root/native
 if [ ! -d "$payload" ]; then
-  # npm --ignore-scripts defers the same one-time setup to first use.
-  command -v node >/dev/null 2>&1 || fail 'first setup needs Node.js. Run npm rebuild grepmax with scripts enabled.'
+  # npm runs no install script for grepmax; the first call does the one-time setup.
+  command -v node >/dev/null 2>&1 || fail 'first setup needs Node.js. Install Node.js 22.12 or newer and run gmax again.'
   node "$root/scripts/postinstall.js" || exit 1
 fi
 [ ! -L "$payload" ] && [ -x "$payload/bin/gmaxd" ] || fail 'missing native payload, reinstall grepmax'
