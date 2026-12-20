@@ -510,6 +510,21 @@ docs/generated/
 fixtures/
 ```
 
+Plain-text `.txt`, `.csv` and `.eml` files are skipped by default, so logs and
+data dumps stay out of code projects. A project that keeps its content in
+them, such as notes or records, turns them on with a re-include line in its
+own `.gmaxignore`:
+
+```gitignore
+!*.txt
+!*.csv
+!*.eml
+```
+
+This only lifts the default for those file types. Folders gmax always skips
+(`node_modules`, `fixtures`, `.git`) and files matching other defaults, such
+as `secrets.*`, stay out. Files over 2 MB are skipped.
+
 ### Registering without indexing
 
 Use `gmax add --no-index` for a new project you want to index later. It records

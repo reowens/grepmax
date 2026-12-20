@@ -6,7 +6,7 @@
 
 use super::gitignore::Ignore;
 use super::node_path::{basename, dirname, is_path_within, join, relative, resolve, to_slash};
-use super::patterns::{MAX_FILE_SIZE_BYTES, is_indexable_file, root_ignore_patterns};
+use super::patterns::{MAX_FILE_SIZE_BYTES, OPT_IN_PATTERNS, is_indexable_file, is_opt_in_file, root_ignore_patterns};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::Metadata;
@@ -55,6 +55,12 @@ pub struct ProjectFilePolicy {
     pub project_root: String,
     canonical_root: RefCell<Option<String>>,
     root_filter: Ignore,
+    /// The defaults without the opt-in type patterns (`OPT_IN_PATTERNS`).
+    /// A file the full defaults ignore but this does not is ignored only for
+    /// its type, which the project may re-include.
+    /// Built on first use: most projects never check an opt-in file.
+    root_filter_base: std::cell::OnceCell<Ignore>,
+    root_patterns: Vec<String>,
     ignore_files: Vec<String>,
     scopes: RefCell<HashMap<String, std::rc::Rc<Scope>>>,
 }
@@ -79,10 +85,13 @@ impl ProjectFilePolicy {
         let mut patterns: Vec<&str> = root_ignore_patterns();
         patterns.extend_from_slice(additional_patterns);
         root_filter.add_list(&patterns);
+        let root_patterns: Vec<String> = patterns.iter().map(|p| p.to_string()).collect();
         ProjectFilePolicy {
             project_root,
             canonical_root: RefCell::new(canonical_root),
             root_filter,
+            root_filter_base: std::cell::OnceCell::new(),
+            root_patterns,
             ignore_files: ignore_files.unwrap_or_else(|| vec![".gitignore".into(), ".gmaxignore".into()]),
             scopes: RefCell::new(HashMap::new()),
         }
@@ -129,10 +138,14 @@ impl ProjectFilePolicy {
             return false;
         }
         let suffix = if is_directory { "/" } else { "" };
-        if self.root_filter.ignores(&format!("{root_relative}{suffix}")) {
-            return true;
-        }
         let scopes = self.scopes.borrow();
+        if self.root_filter.ignores(&format!("{root_relative}{suffix}")) {
+            let loaded: Vec<&Scope> =
+                self.scope_directories(&dirname(&resolved)).iter().filter_map(|d| scopes.get(d).map(|s| &**s)).collect();
+            if !self.opted_in(&resolved, &root_relative, is_directory, &loaded) {
+                return true;
+            }
+        }
         for dir in self.scope_directories(&dirname(&resolved)) {
             let Some(scope) = scopes.get(&dir) else { continue };
             let Some(filter) = &scope.filter else { continue };
@@ -142,6 +155,41 @@ impl ProjectFilePolicy {
             }
         }
         false
+    }
+
+    /// A file the defaults ignore only for its opt-in type, which the
+    /// project's own rules re-include (`!*.txt`): the last scope with a rule
+    /// matching the file decides, as in git.
+    fn base_ignores(&self, path: &str) -> bool {
+        self.root_filter_base
+            .get_or_init(|| {
+                let base: Vec<&str> =
+                    self.root_patterns.iter().map(String::as_str).filter(|p| !OPT_IN_PATTERNS.contains(p)).collect();
+                let mut filter = Ignore::new();
+                filter.add_list(&base);
+                filter
+            })
+            .ignores(path)
+    }
+
+    fn opted_in(&self, abs_path: &str, root_relative: &str, is_directory: bool, scopes: &[&Scope]) -> bool {
+        if is_directory || !is_opt_in_file(abs_path) || self.base_ignores(root_relative) {
+            return false;
+        }
+        let mut opted = false;
+        for scope in scopes {
+            let Some(filter) = &scope.filter else { continue };
+            let relative = to_slash(relative(&scope.dir, abs_path));
+            if relative.is_empty() {
+                continue;
+            }
+            if filter.reincludes(&relative) {
+                opted = true;
+            } else if filter.ignores(&relative) {
+                opted = false;
+            }
+        }
+        opted
     }
 
     /// `ignoreRules(dir)`: one directory's own policy files, joined by "\n".
@@ -256,7 +304,10 @@ impl ProjectFilePolicy {
     ) -> Result<Option<&'static str>, IgnorePolicyReadError> {
         let root_relative = self.rel(abs_path);
         let root_test = if is_directory { format!("{root_relative}/") } else { root_relative.clone() };
-        if !root_relative.is_empty() && self.root_filter.ignores(&root_test) {
+        let default_ignored = !root_relative.is_empty() && self.root_filter.ignores(&root_test);
+        // A file ignored only for an opt-in type is checked against the
+        // project's own rules below; everything else stops here.
+        if default_ignored && (is_directory || !is_opt_in_file(abs_path) || self.base_ignores(&root_test)) {
             return Ok(Some(DEFAULT_IGNORE_POLICY));
         }
         let dirs = self.scope_directories(load_through_dir);
@@ -278,6 +329,12 @@ impl ProjectFilePolicy {
             return Err(e);
         }
         let n = if include_last_scope { scopes.len() } else { scopes.len().saturating_sub(1) };
+        if default_ignored {
+            let loaded: Vec<&Scope> = scopes[..n].iter().map(|s| &**s).collect();
+            if !self.opted_in(abs_path, &root_relative, is_directory, &loaded) {
+                return Ok(Some(DEFAULT_IGNORE_POLICY));
+            }
+        }
         for scope in &scopes[..n] {
             let Some(filter) = &scope.filter else { continue };
             let relative = to_slash(relative(&scope.dir, abs_path));
@@ -395,6 +452,81 @@ mod pdf_tests {
         fs::write(name("store/.gmax-protected-store"), "").unwrap();
         assert!(matches!(candidate("reports/labs.PDF"), FileStatus::Excluded(_)));
         assert!(matches!(candidate("store/report.pdf"), FileStatus::Excluded(_)));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod opt_in_tests {
+    use super::*;
+    use std::fs;
+
+    fn scratch(files: &[&str], gmaxignore: Option<&str>) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string());
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        for rel in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "synthetic text").unwrap();
+        }
+        if let Some(rules) = gmaxignore {
+            fs::write(root.join(".gmaxignore"), rules).unwrap();
+        }
+        root
+    }
+
+    const FILES: &[&str] = &[
+        "notes/visit.txt",
+        "notes/labs.CSV",
+        "mail/reply.eml",
+        "notes/app.log",
+        "secrets.txt",
+        "node_modules/pkg/readme.txt",
+        "fixtures/sample.txt",
+        "keep/drop.txt",
+    ];
+
+    fn indexed(root: &std::path::Path, rel: &str) -> bool {
+        let policy = ProjectFilePolicy::new(root.to_str().unwrap());
+        let file = matches!(policy.classify_file(root.join(rel).to_str().unwrap()), FileStatus::Indexable(_));
+        // The watcher's cached answer must agree once the scopes are loaded.
+        let loaded = !policy.is_ignored_by_loaded_policy(root.join(rel).to_str().unwrap(), false);
+        assert_eq!(file, loaded, "{rel}: classify_file and the loaded policy disagree");
+        file
+    }
+
+    #[test]
+    fn opt_in_types_stay_off_without_a_reinclude() {
+        let root = scratch(FILES, None);
+        for rel in FILES {
+            assert!(!indexed(&root, rel), "{rel} indexed with no opt-in");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_reinclude_turns_on_only_that_type_and_never_other_defaults() {
+        let root = scratch(FILES, Some("!*.txt\n!*.csv\n!*.eml\n!*.log\n!node_modules\nkeep/drop.txt\n"));
+        for rel in ["notes/visit.txt", "notes/labs.CSV", "mail/reply.eml"] {
+            assert!(indexed(&root, rel), "{rel} not indexed after opt-in");
+        }
+        // Not an opt-in type, another default pattern, an ignored folder,
+        // and a later project rule all keep the file out.
+        for rel in ["notes/app.log", "secrets.txt", "node_modules/pkg/readme.txt", "fixtures/sample.txt", "keep/drop.txt"] {
+            assert!(!indexed(&root, rel), "{rel} indexed");
+        }
+        let policy = ProjectFilePolicy::new(root.to_str().unwrap());
+        assert!(matches!(policy.classify_directory(root.join("node_modules").to_str().unwrap()), DirStatus::Excluded(_)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_nested_ignore_file_can_take_the_opt_in_back() {
+        let root = scratch(FILES, Some("!*.txt\n"));
+        fs::write(root.join("notes/.gmaxignore"), "*.txt\n").unwrap();
+        assert!(!indexed(&root, "notes/visit.txt"));
+        assert!(indexed(&root, "keep/drop.txt"));
         fs::remove_dir_all(root).unwrap();
     }
 }

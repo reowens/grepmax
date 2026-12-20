@@ -278,9 +278,14 @@ pub fn get_repo_status(dir: Option<&str>) -> Map<String, Value> {
     let mut status = read_repo_status(dir);
     let matched = status.get("matchedRoot").and_then(Value::as_str).map(str::to_string);
     let home = status.get("storeHome").and_then(Value::as_str).map(str::to_string);
+    // A routed store is probed only when a daemon serves it (its socket
+    // exists); one without, such as an external drive, stays `unobserved`.
     if let (Some(root), Some(home)) = (matched, home)
-        && home == primary_home()
-        && env_set("GMAX_SECONDARY_STORE").is_none()
+        && if home == primary_home() {
+            env_set("GMAX_SECONDARY_STORE").is_none()
+        } else {
+            Path::new(&crate::sys::ipc::address_str(&home)).exists()
+        }
     {
         let (state, migration) = probe_daemon(&home, &root);
         status.insert("daemon".into(), json!({"state": state}));

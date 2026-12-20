@@ -704,6 +704,22 @@ impl Ignore {
         result
     }
 
+    /// Whether the last rule matching `path` itself is a `!` rule: the path
+    /// is re-included by this file. Parent directories are not considered.
+    pub fn reincludes(&self, path: &str) -> bool {
+        if path.is_empty() || is_not_relative(path) {
+            return false;
+        }
+        let base = basename_of(path);
+        for rule in self.rules.iter().rev() {
+            let subject = if rule.basename_only { base } else { path };
+            if rule.regex.as_ref().is_some_and(|r| r.is_match(subject).unwrap_or(false)) {
+                return rule.negative;
+            }
+        }
+        false
+    }
+
     /// `ignores(path)`. Node throws for an empty or non-relative path; every
     /// gmax caller guards against both, and here they answer false.
     pub fn ignores(&self, path: &str) -> bool {

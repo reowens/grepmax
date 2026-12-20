@@ -36,6 +36,7 @@ const DEFAULT_HEAD: &[&str] = &[
     "*.txt",
     "*.log",
     "*.csv",
+    "*.eml",
     "node_modules",
     "dist",
     "build",
@@ -130,11 +131,28 @@ pub const INDEXABLE_EXTENSIONS: &[&str] = &[
     ".md", ".mdx", ".gitignore", ".dockerfile", "dockerfile", "makefile",
 ];
 
-/// `isIndexableFile(filePath, size)` with the size known.
+/// Text types off by default (each has a default ignore pattern) that a
+/// project turns on with a re-include line in its own ignore file, such as
+/// `!*.txt` in `.gmaxignore`. Only the type's own default pattern can be
+/// overridden; folders and every other default stay ignored.
+pub const OPT_IN_EXTENSIONS: &[&str] = &[".txt", ".csv", ".eml"];
+
+/// The default patterns `OPT_IN_EXTENSIONS` lifts.
+pub const OPT_IN_PATTERNS: &[&str] = &["*.txt", "*.csv", "*.eml"];
+
+pub fn is_opt_in_file(file_path: &str) -> bool {
+    OPT_IN_EXTENSIONS.contains(&super::node_path::extname(file_path).to_lowercase().as_str())
+}
+
+/// `isIndexableFile(filePath, size)` with the size known. Opt-in types pass
+/// here; the project's file policy decides whether they are wanted.
 pub fn is_indexable_file(file_path: &str, size: u64) -> bool {
     let ext = super::node_path::extname(file_path).to_lowercase();
     let base = super::node_path::basename(file_path).to_lowercase();
-    if !INDEXABLE_EXTENSIONS.contains(&ext.as_str()) && !INDEXABLE_EXTENSIONS.contains(&base.as_str()) {
+    if !INDEXABLE_EXTENSIONS.contains(&ext.as_str())
+        && !INDEXABLE_EXTENSIONS.contains(&base.as_str())
+        && !OPT_IN_EXTENSIONS.contains(&ext.as_str())
+    {
         return false;
     }
     size > 0 && size <= MAX_FILE_SIZE_BYTES

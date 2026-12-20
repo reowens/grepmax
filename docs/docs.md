@@ -76,7 +76,6 @@ owns remaining work. No other plan or saved prompt was archived.
 | [Catch-up throughput and daemon startup on the P3](plans/gmax-catchup-throughput.md) | Active |
 | [Gmax status](plans/gmax-delivery.md) | Active |
 | [PDF ingestion and page search](plans/gmax-pdf-ingestion.md) | Active |
-| [Encrypted storage and private index contract](plans/gmax-private-index.md) | Active |
 | [Gmax adoption of SuperGrant](plans/gmax-supergrant.md) | Active |
 | [Gmax watcher correctness](plans/gmax-watcher-correctness.md) | Active |
 
@@ -85,6 +84,7 @@ owns remaining work. No other plan or saved prompt was archived.
 | Doc | Status |
 |-----|--------|
 | [Open gmax work carried from an outside record](plans/gmax-carried-work.md) | Planned |
+| [Shell outlines and same-name callers](plans/gmax-code-understanding-gaps.md) | Planned |
 
 ## Reference
 
