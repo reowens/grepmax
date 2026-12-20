@@ -107,6 +107,11 @@ pub fn read_source(path: &str) -> io::Result<Vec<u8>> {
     use std::io::Read;
 
     let refused = || io::Error::new(ErrorKind::PermissionDenied, READ_REFUSAL);
+    // A PDF's bytes are never shown as source: its page text lives in the
+    // index, so displays fall back to the stored rows.
+    if super::patterns::is_pdf(path) {
+        return Err(io::Error::new(ErrorKind::InvalidData, "a PDF is read from its indexed page text"));
+    }
     let absolute = crate::paths::resolve("", path);
     let canonical = realpath(&absolute)?;
     if !source_readable(&absolute, &canonical) || !std::fs::metadata(&canonical)?.is_file() {
@@ -170,6 +175,10 @@ mod tests {
         assert!(target_blocked(source));
         assert!(read_source(source).is_err());
         assert!(read_source(marker.to_str().unwrap()).is_err());
+        // A PDF's bytes are never read for display.
+        let pdf = std::path::Path::new(source).with_file_name("report.PDF");
+        std::fs::write(&pdf, b"%PDF-1.4\n%%EOF\n").unwrap();
+        assert_eq!(read_source(pdf.to_str().unwrap()).unwrap_err().kind(), ErrorKind::InvalidData);
         #[cfg(unix)]
         {
             let dir_alias = base.join("alias");
