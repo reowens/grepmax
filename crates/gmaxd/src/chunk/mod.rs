@@ -50,7 +50,41 @@ pub fn prepare_file(path: &str, bytes: &[u8]) -> FileRows {
     }
     // `buffer.toString("utf-8")`: invalid sequences become U+FFFD, a BOM stays.
     let src = js::u16s(&String::from_utf8_lossy(bytes));
-    FileRows { hash, skipped, rows: chunker::prepare(path, &src) }
+    let mut rows = chunker::prepare(path, &src);
+    if is_plain_text_opt_in(path) {
+        for row in &mut rows {
+            if let Some(clean) = clean_text_controls(&row.content) {
+                row.content = clean;
+            }
+        }
+    }
+    FileRows { hash, skipped, rows }
+}
+
+/// An opt-in text type (`.txt`, `.csv`, `.eml`): a PDF has its own cleaning.
+fn is_plain_text_opt_in(path: &str) -> bool {
+    crate::walk::patterns::is_opt_in_file(path) && !crate::walk::patterns::is_pdf(path)
+}
+
+/// A row's text with the C0 controls a text export leaves behind removed:
+/// form feeds (U+000C) and file separators (U+001C) become line breaks, and
+/// every other C0 control but tab, newline and carriage return is dropped.
+/// Applied to each finished row, so line numbers still count the file's own
+/// lines. `None` when the text has nothing to clean.
+fn clean_text_controls(text: &str) -> Option<String> {
+    let is_noise = |c: char| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r');
+    if !text.chars().any(is_noise) {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{0C}' | '\u{1C}' => out.push('\n'),
+            c if is_noise(c) => {}
+            c => out.push(c),
+        }
+    }
+    Some(out)
 }
 
 /// SHA-256 as lowercase hex (`createHash("sha256")...digest("hex")`).
@@ -226,6 +260,28 @@ mod tests {
         assert!(!is_generated_content(b"# DO NOT EDIT this heading\n\ntext\n", "a.md"));
         assert!(is_generated_content(b"// DO NOT EDIT: produced by codegen\nx\n", "a.ts"));
         assert!(!is_generated_content(b"// do not edit, the README says\nx\n", "a.ts"));
+    }
+
+    #[test]
+    fn opt_in_text_rows_carry_no_control_characters() {
+        let raw: &[u8] = b"one\n\x0ctwo\x1cthree\x01x\tcol\r\nfour\n\x0cfive\n";
+        let newlines = raw.iter().filter(|&&b| b == b'\n').count() as i64;
+        for path in ["/r/a.txt", "/r/a.csv", "/r/a.eml", "/r/A.TXT"] {
+            let f = prepare_file(path, raw);
+            assert!(f.skipped.is_none());
+            assert_eq!(f.hash, sha256_hex(raw));
+            for r in &f.rows {
+                assert!(!r.content.chars().any(|c| (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r')), "{path}: {:?}", r.content);
+            }
+            let body: Vec<_> = f.rows.iter().filter(|r| !r.is_anchor).collect();
+            let text: String = body.iter().map(|r| r.content.as_str()).collect();
+            assert!(text.contains("two\nthree") && text.contains("x\tcol") && text.contains("\nfive"), "{path}: {text:?}");
+            // Line numbers still count the file's own lines.
+            assert_eq!(body.last().unwrap().end_line, newlines, "{path}");
+        }
+        // Source files keep their bytes as they are.
+        let ts = prepare_file("/r/a.ts", raw);
+        assert!(ts.rows.iter().any(|r| r.content.contains('\x0c') || r.content.contains('\x1c')));
     }
 
     #[test]
