@@ -525,6 +525,17 @@ This only lifts the default for those file types. Folders gmax always skips
 (`node_modules`, `fixtures`, `.git`) and files matching other defaults, such
 as `secrets.*`, stay out. Files over 2 MB are skipped.
 
+PDFs are opted in the same way, with `!*.pdf`, on Linux. gmax indexes the
+text of each page, so a hit prints as `file.pdf:<page>`. A page with no
+text layer, such as a scan, is read with OCR. The helpers run in a
+Bubblewrap sandbox with no network and no writable directory. PDF indexing
+needs `pdfinfo`, `pdftotext` and `pdftoppm` (package `poppler-utils`),
+`tesseract` with English data (`tesseract-ocr`, `tesseract-ocr-eng`) and
+`bwrap` (`bubblewrap`). If one is missing, indexing and `gmax doctor` print
+one line naming the tool and its package. A PDF that needs a missing tool is
+retried on the next scan, after the tool is installed. Encrypted PDFs, PDFs
+over 128 pages and files over 16 MB are skipped.
+
 ### Registering without indexing
 
 Use `gmax add --no-index` for a new project you want to index later. It records

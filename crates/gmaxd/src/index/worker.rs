@@ -10,7 +10,7 @@
 use crate::chunk::prepare_file;
 use crate::embed::{Embedder, embed_rows_until};
 use crate::walk::content::{SnapshotError, read_file_snapshot};
-use crate::walk::patterns::is_indexable_file;
+use crate::walk::patterns::{is_indexable_file, is_pdf};
 use crate::write::rows::{Record, prepare_records};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -101,15 +101,31 @@ pub trait Worker {
 }
 
 /// The read and the skips; `None` rows mean `shouldDelete`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn read_and_chunk(
     abs_path: &str,
     project_root: &str,
+) -> Result<(String, f64, u64, Option<Vec<crate::chunk::chunker::PreparedRow>>), WorkerError> {
+    read_and_chunk_until(abs_path, project_root, &|| false)
+}
+
+/// [`read_and_chunk`] with `stop` asked while a PDF's pages are extracted.
+/// A PDF (an opt-in type) becomes rows page by page (`crate::pdf::index`).
+pub fn read_and_chunk_until(
+    abs_path: &str,
+    project_root: &str,
+    stop: &dyn Fn() -> bool,
 ) -> Result<(String, f64, u64, Option<Vec<crate::chunk::chunker::PreparedRow>>), WorkerError> {
     let snapshot = read_file_snapshot(abs_path, Some(project_root))?;
     let mtime_ms = snapshot_mtime_ms(snapshot.mtime);
     if !is_indexable_file(abs_path, snapshot.size) {
         let hash = crate::chunk::sha256_hex(&snapshot.buffer);
         return Ok((hash, mtime_ms, snapshot.size, None));
+    }
+    if is_pdf(abs_path) {
+        let hash = crate::chunk::sha256_hex(&snapshot.buffer);
+        let rows = crate::pdf::index::prepare(abs_path, &snapshot.buffer, stop).map_err(WorkerError::Failed)?;
+        return Ok((hash, mtime_ms, snapshot.size, rows));
     }
     let f = prepare_file(abs_path, &snapshot.buffer);
     let rows = if f.skipped.is_some() { None } else { Some(f.rows) };
@@ -130,7 +146,7 @@ impl Worker for EmbedWorker {
         reusable_keys: Option<&HashSet<String>>,
         stop: &dyn Fn() -> bool,
     ) -> Result<FileResult, WorkerError> {
-        process_with(abs_path, project_root, |rows| embed_rows_until(&self.embedder, rows, reusable_keys, stop))
+        process_with(abs_path, project_root, stop, |rows| embed_rows_until(&self.embedder, rows, reusable_keys, stop))
     }
 }
 
@@ -138,9 +154,10 @@ impl Worker for EmbedWorker {
 pub fn process_with(
     abs_path: &str,
     project_root: &str,
+    stop: &dyn Fn() -> bool,
     embed: impl FnOnce(&[crate::chunk::chunker::PreparedRow]) -> anyhow::Result<crate::embed::EmbeddedRows>,
 ) -> Result<FileResult, WorkerError> {
-    let (hash, mtime_ms, size, rows) = read_and_chunk(abs_path, project_root)?;
+    let (hash, mtime_ms, size, rows) = read_and_chunk_until(abs_path, project_root, stop)?;
     let Some(rows) = rows else {
         return Ok(FileResult { hash, mtime_ms, size, should_delete: true, records: Vec::new(), reused: Vec::new() });
     };
@@ -168,7 +185,7 @@ pub fn process_mlx(
     backend: &crate::embed::mlx::Backend,
     warned: &std::sync::atomic::AtomicBool,
 ) -> Result<FileResult, WorkerError> {
-    process_with(abs_path, project_root, |rows| {
+    process_with(abs_path, project_root, stop, |rows| {
         if backend.contract.is_some() {
             embed_rows_gemma2(embedder, rows, project_root, abs_path, stop, client, backend)
         } else {
@@ -214,4 +231,52 @@ pub fn embed_rows_gemma2(
         }
     }
     Ok(crate::embed::EmbeddedRows { embeddings, reused: Vec::new() })
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::*;
+    use std::fs;
+
+    fn scratch() -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string());
+        fs::create_dir(&root).unwrap();
+        root.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_pdf_reads_up_to_its_own_limit_and_source_keeps_the_old_one() {
+        let root = scratch();
+        let over = crate::walk::patterns::MAX_FILE_SIZE_BYTES + 1;
+        for name in ["big.pdf", "big.ts"] {
+            fs::File::create(root.join(name)).unwrap().set_len(over).unwrap();
+        }
+        let read = |name: &str| read_file_snapshot(root.join(name).to_str().unwrap(), Some(root.to_str().unwrap()));
+        assert_eq!(read("big.pdf").unwrap().size, over);
+        assert!(read("big.ts").err().unwrap().to_string().contains("exceeds"));
+        // Not a PDF inside: skipped (no rows), not failed or chunked as text.
+        let (_, _, size, rows) = read_and_chunk(root.join("big.pdf").to_str().unwrap(), root.to_str().unwrap()).unwrap();
+        assert_eq!((size, rows.is_none()), (over, true));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pdf_file_becomes_page_rows_through_the_worker_read() {
+        if !crate::pdf::tool_lines().iter().take(3).all(Result::is_ok) {
+            eprintln!("skipped: Poppler or Bubblewrap missing");
+            return;
+        }
+        let root = scratch();
+        let path = root.join("labs.PDF");
+        fs::write(&path, crate::pdf::synthetic_report()).unwrap();
+        let (hash, _, _, rows) = read_and_chunk(path.to_str().unwrap(), root.to_str().unwrap()).unwrap();
+        assert_eq!(hash, crate::chunk::sha256_hex(&crate::pdf::synthetic_report()));
+        let rows = rows.expect("rows");
+        assert!(rows[0].is_anchor);
+        let page2: Vec<_> = rows.iter().filter(|r| !r.is_anchor && r.start_line == 1).collect();
+        assert_eq!(page2.len(), 1);
+        assert!(page2[0].content.contains("Page 2 of 3") && page2[0].content.contains("<0.01 mg/L"));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

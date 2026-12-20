@@ -145,6 +145,10 @@ fn doctor(out: &mut Out, fix: bool, agent: bool) -> i32 {
         }
     }
 
+    if crate::walk::policy::ProjectFilePolicy::new(&base).root_opts_in("probe.pdf") {
+        pdf_tool_lines(out, agent);
+    }
+
     if let Err(msg) = index_health(out, fix, agent, &config_map, &root, &mut code) {
         if agent {
             out.line(format!("index_health\terror={}", msg.replace('\t', " ")));
@@ -162,6 +166,29 @@ fn doctor(out: &mut Out, fix: bool, agent: bool) -> i32 {
         }
     }
     code
+}
+
+/// The tools PDF indexing runs, for a project that opts in with `!*.pdf`:
+/// every missing one is a line naming it and its package.
+fn pdf_tool_lines(out: &mut Out, agent: bool) {
+    let lines = crate::pdf::tool_lines();
+    if agent {
+        let problems: Vec<&String> = lines.iter().filter_map(|l| l.as_ref().err()).collect();
+        if problems.is_empty() {
+            out.line("pdf_tools\tready=true");
+        }
+        for problem in problems {
+            out.line(format!("pdf_tools\tready=false\tproblem={}", one_line(problem)));
+        }
+        return;
+    }
+    out.line("\nPDF indexing (this project opts in with !*.pdf):");
+    for line in lines {
+        match line {
+            Ok(ok) => out.line(format!("ok  {ok}")),
+            Err(problem) => out.line(format!("WARN  {problem}")),
+        }
+    }
 }
 
 /// The human-only model, project and local-server lines.

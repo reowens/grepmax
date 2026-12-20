@@ -21,8 +21,8 @@ pub(super) struct Document {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Page {
     pub page: usize,
-    width: f64,
-    height: f64,
+    pub width: f64,
+    pub height: f64,
     rotation: u16,
     pub method: &'static str,
     pub text: String,

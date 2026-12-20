@@ -6,7 +6,7 @@
 
 use super::gitignore::Ignore;
 use super::node_path::{basename, dirname, is_path_within, join, relative, resolve, to_slash};
-use super::patterns::{MAX_FILE_SIZE_BYTES, OPT_IN_PATTERNS, is_indexable_file, is_opt_in_file, root_ignore_patterns};
+use super::patterns::{OPT_IN_PATTERNS, is_indexable_file, is_opt_in_file, max_file_bytes, root_ignore_patterns};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::Metadata;
@@ -350,16 +350,6 @@ impl ProjectFilePolicy {
     }
 
     pub fn classify_file(&self, abs_path: &str) -> FileStatus {
-        self.classify_candidate(abs_path, false)
-    }
-
-    /// File eligibility only. Callers still need an explicit owner request
-    /// for this registered root. Never used by source walks or watchers.
-    pub fn classify_pdf_candidate(&self, abs_path: &str) -> FileStatus {
-        self.classify_candidate(abs_path, true)
-    }
-
-    fn classify_candidate(&self, abs_path: &str, pdf: bool) -> FileStatus {
         if self.is_policy_file(abs_path) {
             return FileStatus::Excluded("ignore policy file");
         }
@@ -372,31 +362,27 @@ impl ProjectFilePolicy {
         if !meta.is_file() {
             return FileStatus::Excluded("not a regular file");
         }
-        if pdf && realpath(&self.project_root).as_deref().ok() != Some(self.project_root.as_str()) {
-            return FileStatus::Excluded("ambiguous PDF root");
-        }
         match self.ignored_by_policy(&resolved, false, &dirname(&resolved), true) {
             Ok(Some(reason)) => return FileStatus::Excluded(reason),
             Ok(None) => {}
             Err(e) => return FileStatus::Error { error: e.cause, protected_path: e.protected_path },
         }
-        if pdf {
-            let ext = std::path::Path::new(&resolved).extension().and_then(|e| e.to_str());
-            if !ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
-                return FileStatus::Excluded("not a PDF");
-            }
-            if meta.len() == 0 || meta.len() > super::patterns::MAX_PDF_BYTES {
-                return FileStatus::Excluded("invalid PDF size");
-            }
-            return FileStatus::Indexable(meta);
-        }
         if !is_indexable_file(&resolved, meta.len()) {
             return FileStatus::Excluded("non-indexable file");
         }
-        if meta.len() == 0 || meta.len() > MAX_FILE_SIZE_BYTES {
+        if meta.len() == 0 || meta.len() > max_file_bytes(&resolved) {
             return FileStatus::Excluded("invalid file size");
         }
         FileStatus::Indexable(meta)
+    }
+
+    /// Whether the project's root ignore files re-include an opt-in type,
+    /// asked with a file name of that type (`probe.pdf`): what `gmax doctor`
+    /// checks before it reports the tools the type needs.
+    pub fn root_opts_in(&self, file_name: &str) -> bool {
+        let Ok(scope) = self.load_ignore_scope(&self.project_root) else { return false };
+        let abs = join(&self.project_root, file_name);
+        self.root_filter.ignores(file_name) && self.opted_in(&abs, file_name, false, &[&scope])
     }
 
     pub fn classify_directory(&self, abs_path: &str) -> DirStatus {
@@ -422,36 +408,75 @@ mod pdf_tests {
     use super::*;
     use std::fs;
 
-    #[test]
-    fn pdf_candidates_are_separate_from_source_walks_and_honor_exclusions() {
+    fn tree(gmaxignore: Option<&str>) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().simple().to_string());
         fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
-        let name = |rel: &str| root.join(rel).to_str().unwrap().to_owned();
-        fs::create_dir(name("reports")).unwrap();
-        fs::create_dir(name("store")).unwrap();
-        fs::write(name(".gmaxignore"), "ignored.pdf\n").unwrap();
-        for rel in ["reports/labs.PDF", "ignored.pdf", "notes.ts", "store/report.pdf"] {
-            fs::write(name(rel), "synthetic").unwrap();
+        fs::create_dir(root.join("reports")).unwrap();
+        fs::create_dir(root.join("store")).unwrap();
+        fs::create_dir(root.join("node_modules")).unwrap();
+        for rel in ["reports/labs.PDF", "ignored.pdf", "store/report.pdf", "node_modules/doc.pdf", "secrets.pdf"] {
+            fs::write(root.join(rel), "synthetic").unwrap();
         }
-        fs::File::create(name("empty.pdf")).unwrap();
-        fs::File::create(name("large.pdf")).unwrap().set_len(super::super::patterns::MAX_PDF_BYTES + 1).unwrap();
+        fs::File::create(root.join("empty.pdf")).unwrap();
+        // Over the source limit, within the PDF limit; and over the PDF limit.
+        fs::File::create(root.join("reports/scan.pdf")).unwrap().set_len(super::super::patterns::MAX_FILE_SIZE_BYTES + 1).unwrap();
+        fs::File::create(root.join("large.pdf")).unwrap().set_len(super::super::patterns::MAX_PDF_BYTES + 1).unwrap();
+        if let Some(rules) = gmaxignore {
+            fs::write(root.join(".gmaxignore"), rules).unwrap();
+        }
+        root
+    }
+
+    fn indexed(root: &std::path::Path, rel: &str) -> bool {
         let policy = ProjectFilePolicy::new(root.to_str().unwrap());
-        let candidate = |rel: &str| policy.classify_pdf_candidate(&name(rel));
-        assert!(matches!(policy.classify_file(&name("reports/labs.PDF")), FileStatus::Excluded(_)));
-        assert!(matches!(candidate("reports/labs.PDF"), FileStatus::Indexable(_)));
-        for rel in ["ignored.pdf", "empty.pdf", "large.pdf", "notes.ts"] {
-            assert!(matches!(candidate(rel), FileStatus::Excluded(_)));
+        let path = root.join(rel);
+        matches!(policy.classify_file(path.to_str().unwrap()), FileStatus::Indexable(_))
+    }
+
+    /// The watcher's cached answer agrees with `classify_file` once the
+    /// scopes are loaded (for files within the size limits).
+    fn agreed(root: &std::path::Path, rel: &str) -> bool {
+        let policy = ProjectFilePolicy::new(root.to_str().unwrap());
+        let path = root.join(rel);
+        let file = matches!(policy.classify_file(path.to_str().unwrap()), FileStatus::Indexable(_));
+        assert_eq!(file, !policy.is_ignored_by_loaded_policy(path.to_str().unwrap(), false), "{rel}");
+        file
+    }
+
+    #[test]
+    fn pdfs_stay_out_of_every_project_that_does_not_opt_in() {
+        let root = tree(None);
+        for rel in ["reports/labs.PDF", "reports/scan.pdf", "ignored.pdf"] {
+            assert!(!agreed(&root, rel), "{rel} indexed with no opt-in");
+        }
+        assert!(!ProjectFilePolicy::new(root.to_str().unwrap()).root_opts_in("probe.pdf"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_opted_in_project_indexes_pdfs_up_to_the_pdf_limit_and_honors_exclusions() {
+        let root = tree(Some("!*.pdf\nignored.pdf\n"));
+        assert!(ProjectFilePolicy::new(root.to_str().unwrap()).root_opts_in("probe.pdf"));
+        assert!(!ProjectFilePolicy::new(root.to_str().unwrap()).root_opts_in("probe.txt"));
+        for rel in ["reports/labs.PDF", "reports/scan.pdf"] {
+            assert!(agreed(&root, rel), "{rel} not indexed after opt-in");
+        }
+        for rel in ["ignored.pdf", "node_modules/doc.pdf", "secrets.pdf"] {
+            assert!(!agreed(&root, rel), "{rel} indexed");
+        }
+        for rel in ["empty.pdf", "large.pdf"] {
+            assert!(!indexed(&root, rel), "{rel} indexed");
         }
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(name("reports/labs.PDF"), name("alias.pdf")).unwrap();
-            assert!(matches!(candidate("alias.pdf"), FileStatus::Excluded(_)));
+            std::os::unix::fs::symlink(root.join("reports/labs.PDF"), root.join("alias.pdf")).unwrap();
+            assert!(!indexed(&root, "alias.pdf"));
         }
-        fs::write(name("reports/.gmax-private"), "").unwrap();
-        fs::write(name("store/.gmax-protected-store"), "").unwrap();
-        assert!(matches!(candidate("reports/labs.PDF"), FileStatus::Excluded(_)));
-        assert!(matches!(candidate("store/report.pdf"), FileStatus::Excluded(_)));
+        fs::write(root.join("reports/.gmax-private"), "").unwrap();
+        fs::write(root.join("store/.gmax-protected-store"), "").unwrap();
+        assert!(!indexed(&root, "reports/labs.PDF"));
+        assert!(!indexed(&root, "store/report.pdf"));
         fs::remove_dir_all(root).unwrap();
     }
 }

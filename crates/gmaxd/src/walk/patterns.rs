@@ -3,7 +3,8 @@
 //! from `src/lib/index/file-policy.ts`.
 
 pub const MAX_FILE_SIZE_BYTES: u64 = 1024 * 1024 * 2;
-/// Separate opt-in policy. PDFs never enter the source extension list.
+/// The size limit for a PDF, an opt-in type (`!*.pdf`) whose text is
+/// extracted page by page (`crate::pdf`), not read as source.
 pub const MAX_PDF_BYTES: u64 = 16 * 1024 * 1024;
 
 pub const GENERATED_SOURCE_PATTERNS: &[&str] = &[
@@ -37,6 +38,7 @@ const DEFAULT_HEAD: &[&str] = &[
     "*.log",
     "*.csv",
     "*.eml",
+    "*.pdf",
     "node_modules",
     "dist",
     "build",
@@ -135,13 +137,25 @@ pub const INDEXABLE_EXTENSIONS: &[&str] = &[
 /// project turns on with a re-include line in its own ignore file, such as
 /// `!*.txt` in `.gmaxignore`. Only the type's own default pattern can be
 /// overridden; folders and every other default stay ignored.
-pub const OPT_IN_EXTENSIONS: &[&str] = &[".txt", ".csv", ".eml"];
+/// `.pdf` is the one binary type: its pages are extracted (`crate::pdf`).
+pub const OPT_IN_EXTENSIONS: &[&str] = &[".txt", ".csv", ".eml", ".pdf"];
 
 /// The default patterns `OPT_IN_EXTENSIONS` lifts.
-pub const OPT_IN_PATTERNS: &[&str] = &["*.txt", "*.csv", "*.eml"];
+pub const OPT_IN_PATTERNS: &[&str] = &["*.txt", "*.csv", "*.eml", "*.pdf"];
 
 pub fn is_opt_in_file(file_path: &str) -> bool {
     OPT_IN_EXTENSIONS.contains(&super::node_path::extname(file_path).to_lowercase().as_str())
+}
+
+/// A PDF by extension, any case.
+pub fn is_pdf(file_path: &str) -> bool {
+    super::node_path::extname(file_path).eq_ignore_ascii_case(".pdf")
+}
+
+/// The largest file of this type that is read: `MAX_PDF_BYTES` for a PDF,
+/// `MAX_FILE_SIZE_BYTES` for everything else.
+pub fn max_file_bytes(file_path: &str) -> u64 {
+    if is_pdf(file_path) { MAX_PDF_BYTES } else { MAX_FILE_SIZE_BYTES }
 }
 
 /// `isIndexableFile(filePath, size)` with the size known. Opt-in types pass
@@ -155,7 +169,7 @@ pub fn is_indexable_file(file_path: &str, size: u64) -> bool {
     {
         return false;
     }
-    size > 0 && size <= MAX_FILE_SIZE_BYTES
+    size > 0 && size <= max_file_bytes(file_path)
 }
 
 /// `isIndexableFile(filePath)` with no size: Node stats the path, and a

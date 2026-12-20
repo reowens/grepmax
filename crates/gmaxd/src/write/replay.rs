@@ -88,7 +88,7 @@ async fn apply_state(
     let deletes = vec![path.to_string()];
     // processFile: the size and extension check, the empty, binary and
     // generated skips (shouldDelete), then chunking.
-    let f = if crate::walk::patterns::is_indexable_file(path, bytes.len() as u64) {
+    let f = if crate::walk::patterns::is_indexable_file(path, bytes.len() as u64) && !crate::walk::patterns::is_pdf(path) {
         crate::chunk::prepare_file(path, bytes)
     } else {
         crate::chunk::FileRows { hash: hash.clone(), skipped: Some("non-indexable"), rows: Vec::new() }

@@ -4,7 +4,7 @@
 //! The banner patterns compile with `(?i-u)`: ASCII-only `\b`, `\w` and case
 //! folding, as JavaScript's non-Unicode `i` flag gives.
 
-use super::patterns::MAX_FILE_SIZE_BYTES;
+use super::patterns::max_file_bytes;
 use regex::Regex;
 use std::io::Read;
 use crate::sys::fs::{MetadataExt, OpenOptionsExt};
@@ -95,7 +95,7 @@ fn read_snapshot(
     if !before.is_file() {
         return Err(SnapshotError::Other("Path is not a regular file".into()));
     }
-    if before.len() > MAX_FILE_SIZE_BYTES {
+    if before.len() > max_file_bytes(&resolved) {
         return Err(SnapshotError::Other("File exceeds maximum allowed size".into()));
     }
     let size = max_bytes.map_or(before.len() as usize, |m| m.min(before.len() as usize));
