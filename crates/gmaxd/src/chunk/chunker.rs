@@ -1101,7 +1101,10 @@ pub fn chunk(path: &str, src: &[u16], parsed: Option<&Parsed>) -> (Vec<Chunk>, M
             ext.to_lowercase().as_str(),
             ".json" | ".yaml" | ".yml" | ".xml" | ".csv" | ".map"
         );
-        if !(data && src.len() > 100 * 1024) {
+        // A large data file is left to its anchor, unless the project opted
+        // in to its type (`!*.csv`): then it is content, chunked whole.
+        let opted_in = crate::walk::patterns::is_opt_in_file(path);
+        if !(data && !opted_in && src.len() > 100 * 1024) {
             chunks = fallback_chunk(src, path);
         }
     }

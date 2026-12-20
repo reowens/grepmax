@@ -65,6 +65,14 @@ pub struct ProjectFilePolicy {
     scopes: RefCell<HashMap<String, std::rc::Rc<Scope>>>,
 }
 
+/// A project scope's answer for `path`. For a file of an opt-in type the
+/// opt-in lines (`!*.txt`, `!*.pdf`) are left out: they lift gmax's default
+/// for the type and never re-include a file the project's own rules (its
+/// `.gitignore`, say) exclude.
+fn project_ignores(filter: &Ignore, path: &str, opt_in: bool) -> bool {
+    if opt_in { filter.ignores_without(path, OPT_IN_PATTERNS) } else { filter.ignores(path) }
+}
+
 fn realpath(p: &str) -> std::io::Result<String> {
     super::node_path::realpath(p)
 }
@@ -146,11 +154,12 @@ impl ProjectFilePolicy {
                 return true;
             }
         }
+        let opt_in = !is_directory && is_opt_in_file(&resolved);
         for dir in self.scope_directories(&dirname(&resolved)) {
             let Some(scope) = scopes.get(&dir) else { continue };
             let Some(filter) = &scope.filter else { continue };
             let relative = to_slash(relative(&scope.dir, &resolved));
-            if !relative.is_empty() && filter.ignores(&format!("{relative}{suffix}")) {
+            if !relative.is_empty() && project_ignores(filter, &format!("{relative}{suffix}"), opt_in) {
                 return true;
             }
         }
@@ -335,6 +344,7 @@ impl ProjectFilePolicy {
                 return Ok(Some(DEFAULT_IGNORE_POLICY));
             }
         }
+        let opt_in = !is_directory && is_opt_in_file(abs_path);
         for scope in &scopes[..n] {
             let Some(filter) = &scope.filter else { continue };
             let relative = to_slash(relative(&scope.dir, abs_path));
@@ -342,7 +352,7 @@ impl ProjectFilePolicy {
                 continue;
             }
             let test = if is_directory { format!("{relative}/") } else { relative };
-            if filter.ignores(&test) {
+            if project_ignores(filter, &test, opt_in) {
                 return Ok(Some(PROJECT_IGNORE_POLICY));
             }
         }
@@ -543,6 +553,25 @@ mod opt_in_tests {
         }
         let policy = ProjectFilePolicy::new(root.to_str().unwrap());
         assert!(matches!(policy.classify_directory(root.join("node_modules").to_str().unwrap()), DirStatus::Excluded(_)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_opt_in_never_reincludes_a_file_the_project_ignores() {
+        let root = scratch(&["private/a.csv", "notes/b.csv", "build.txt", "notes/c.txt", "deep/private/d.csv"], Some("!*.csv\n!*.txt\n"));
+        fs::write(root.join(".gitignore"), "private/*.csv\nbuild.txt\n").unwrap();
+        fs::write(root.join("deep/.gitignore"), "private/\n").unwrap();
+        for rel in ["notes/b.csv", "notes/c.txt"] {
+            assert!(indexed(&root, rel), "{rel} not indexed after opt-in");
+        }
+        for rel in ["private/a.csv", "build.txt", "deep/private/d.csv"] {
+            assert!(!indexed(&root, rel), "{rel} re-included by the opt-in");
+        }
+        // The same rules in one file, the opt-in last, keep it out too.
+        fs::remove_file(root.join(".gitignore")).unwrap();
+        fs::write(root.join(".gmaxignore"), "private/*.csv\nbuild.txt\n!*.csv\n!*.txt\n").unwrap();
+        assert!(!indexed(&root, "private/a.csv") && !indexed(&root, "build.txt"));
+        assert!(indexed(&root, "notes/b.csv"));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -229,6 +229,22 @@ mod tests {
     }
 
     #[test]
+    fn a_large_opt_in_data_file_is_chunked_whole() {
+        let mut csv = String::from("id,date,kind,note\n");
+        for i in 0..6000 {
+            csv.push_str(&format!("{i},2031-01-{:02},synthetic,record number {i} of the synthetic trail\n", i % 28 + 1));
+        }
+        assert!(csv.len() > 200 * 1024);
+        let f = prepare_file("/r/trail.csv", csv.as_bytes());
+        assert!(f.rows.len() > 10, "{} rows", f.rows.len());
+        assert!(f.rows.iter().any(|r| !r.is_anchor && r.content.contains("record number 5999 of")));
+        // A data type that is not opt-in keeps the old rule: its anchor only.
+        let map = prepare_file("/r/trail.map", csv.as_bytes());
+        assert_eq!(map.rows.len(), 1);
+        assert!(map.rows[0].is_anchor);
+    }
+
+    #[test]
     fn markdown_rows() {
         let f = prepare_file("/r/a.md", b"---\nstatus: archived\n---\n# Title\n\nBody.\n");
         assert_eq!(f.skipped, None);

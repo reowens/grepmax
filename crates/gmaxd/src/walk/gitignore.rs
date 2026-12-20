@@ -720,6 +720,32 @@ impl Ignore {
         false
     }
 
+    /// `ignores(path)` as if the `!` rules whose pattern is in `skip` were
+    /// absent, parent directories included. An opt-in line (`!*.csv`) lifts
+    /// gmax's default for its type and nothing else: with it skipped, any
+    /// other rule of the project that matches the file still ignores it.
+    pub fn ignores_without(&self, path: &str, skip: &[&str]) -> bool {
+        if path.is_empty() || is_not_relative(path) {
+            return false;
+        }
+        let parent = parent_of(path);
+        if !parent.is_empty() && self.ignores_without(&parent, skip) {
+            return true;
+        }
+        let shortcut = self.basename_count * 2 >= self.rules.len();
+        let basename = if shortcut { basename_of(path) } else { path };
+        for rule in self.rules.iter().rev() {
+            if rule.negative && skip.contains(&rule.body.as_str()) {
+                continue;
+            }
+            let subject = if shortcut && rule.basename_only { basename } else { path };
+            if rule.regex.as_ref().is_some_and(|r| r.is_match(subject).unwrap_or(false)) {
+                return !rule.negative;
+            }
+        }
+        false
+    }
+
     /// `ignores(path)`. Node throws for an empty or non-relative path; every
     /// gmax caller guards against both, and here they answer false.
     pub fn ignores(&self, path: &str) -> bool {
