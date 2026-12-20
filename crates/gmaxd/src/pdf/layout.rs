@@ -110,10 +110,9 @@ pub(super) fn parse(tsv: &str, angles: &[u16], sha256: String) -> Result<Documen
         words += 1;
         ensure!(words <= MAX_WORDS, "PDF word limit exceeded.");
         let raw = cols[11];
-        ensure!(!raw.contains('\t'));
-        // A font can map glyphs to control characters (a CR among them);
-        // they are not text. A word of nothing else (empty once a trailing
-        // CR ends the row) is dropped.
+        // A font can map glyphs to control characters (a tab or CR among
+        // them; the last column keeps any tab); they are not text. A word of
+        // nothing else (empty once a trailing CR ends the row) is dropped.
         let text: String = raw.chars().filter(|c| !c.is_control()).collect();
         let word = Word {
             flow: cols[2].parse()?, block: cols[3].parse()?, line: cols[4].parse()?,
@@ -160,9 +159,9 @@ mod tests {
         assert_eq!(d.pages[1].rotation, 90);
         assert_eq!(d.pages[1].method, "no_native_text");
         // Control characters a font maps glyphs to are dropped, not fatal.
-        let controls = format!("{HEADER}\n{PAGE}\n{}\n{}", WORD.replace("<0.01", "\u{2}mg\u{c}"), WORD.replace("<0.01", "\u{3}") + "\r\n" + &WORD.replace("<0.01", "\r") + "\n" + &WORD.replace("<0.01", "\rkg"));
+        let controls = format!("{HEADER}\n{PAGE}\n{}\n{}", WORD.replace("<0.01", "\u{2}mg\u{c}"), WORD.replace("<0.01", "\u{3}") + "\r\n" + &WORD.replace("<0.01", "\r") + "\n" + &WORD.replace("<0.01", "\rkg") + "\n" + &WORD.replace("<0.01", "5\t6"));
         let d = parse(&controls, &[0], String::new()).unwrap();
-        assert_eq!((d.pages[0].text.as_str(), d.pages[0].words.len()), ("mg kg", 2));
+        assert_eq!((d.pages[0].text.as_str(), d.pages[0].words.len()), ("mg kg 56", 3));
     }
 
     #[test]
@@ -173,7 +172,7 @@ mod tests {
         }
         for row in [
             WORD.replace("3.2", "NaN"), WORD.replace("3.2", "inf"), PAGE.to_string(),
-            WORD.replace("<0.01", "5\t6"), WORD.replace("5\t1", "5\t2"),
+            WORD.replace("5\t1", "5\t2"),
         ] {
             assert!(parse(&format!("{HEADER}\n{PAGE}\n{row}"), &[0], String::new()).is_err());
         }

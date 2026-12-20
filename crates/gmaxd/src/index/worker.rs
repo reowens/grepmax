@@ -260,6 +260,23 @@ mod pdf_tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn a_pdf_that_cannot_be_extracted_is_never_indexed_as_bytes() {
+        let root = scratch();
+        let mut bytes = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<< /Length 9 >>\nstream\n\x00\x01binary\nendstream\nendobj\n".to_vec();
+        bytes.extend_from_slice(b"readable words that must not be indexed as text\n%%EOF\n");
+        let path = root.join("corrupt.pdf");
+        fs::write(&path, &bytes).unwrap();
+        // Extraction fails: either a failure (retried, reported) or a skip,
+        // and never rows made from the file's bytes.
+        match read_and_chunk(path.to_str().unwrap(), root.to_str().unwrap()) {
+            Ok((_, _, _, rows)) => assert!(rows.is_none(), "rows from an unreadable PDF"),
+            Err(WorkerError::Failed(line)) => assert!(!line.is_empty() && !line.contains('\n'), "{line}"),
+            Err(other) => panic!("{other}"),
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_pdf_file_becomes_page_rows_through_the_worker_read() {
@@ -277,6 +294,10 @@ mod pdf_tests {
         let page2: Vec<_> = rows.iter().filter(|r| !r.is_anchor && r.start_line == 1).collect();
         assert_eq!(page2.len(), 1);
         assert!(page2[0].content.contains("Page 2 of 3") && page2[0].content.contains("<0.01 mg/L"));
+        for r in &rows {
+            assert!(!r.content.contains("%PDF") && !r.content.contains("endobj"));
+            assert!(!r.content.chars().any(|c| c.is_control() && c != '\n' && c != '\t'));
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

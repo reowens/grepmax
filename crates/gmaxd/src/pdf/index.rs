@@ -116,6 +116,12 @@ pub fn rows(path: &str, page_count: usize, pages: &[PageText]) -> Vec<PreparedRo
     out
 }
 
+/// Page text as it may be stored: no control characters but line breaks
+/// and tabs, no U+FFFD. Rows hold extracted text only, never PDF bytes.
+fn clean(text: &str) -> String {
+    text.chars().filter(|&c| (c == '\n' || c == '\t' || !c.is_control()) && c != '\u{fffd}').collect()
+}
+
 /// The visible characters of `text`.
 fn visible(text: &str) -> usize {
     text.chars().filter(|c| !c.is_whitespace()).count()
@@ -164,12 +170,13 @@ pub(super) fn prepare_with(
     let mut pages = Vec::with_capacity(doc.pages.len());
     let (mut ocr, mut empty, mut failed) = (0usize, 0usize, 0usize);
     for page in &doc.pages {
-        let mut text = page.text.clone();
+        let native = clean(&page.text);
+        let mut text = native.clone();
         let mut by_ocr = false;
-        if visible(&page.text) < OCR_BELOW_CHARS {
-            match ocr_page(&mut sealed, page, ocr_tools, &cancelled) {
-                Ok(read) if visible(&read) > visible(&page.text) => {
-                    text = if page.text.trim().is_empty() { read } else { format!("{}\n{read}", page.text) };
+        if visible(&native) < OCR_BELOW_CHARS {
+            match ocr_page(&mut sealed, page, ocr_tools, &cancelled).map(|read| clean(&read)) {
+                Ok(read) if visible(&read) > visible(&native) => {
+                    text = if native.trim().is_empty() { read } else { format!("{native}\n{read}") };
                     by_ocr = true;
                     ocr += 1;
                 }
