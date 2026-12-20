@@ -109,21 +109,28 @@ pub(super) fn parse(tsv: &str, angles: &[u16], sha256: String) -> Result<Documen
         }
         words += 1;
         ensure!(words <= MAX_WORDS, "PDF word limit exceeded.");
-        let text = cols[11];
-        ensure!(!text.is_empty() && !text.chars().any(char::is_control));
+        let raw = cols[11];
+        ensure!(!raw.contains('\t'));
+        // A font can map glyphs to control characters (a CR among them);
+        // they are not text. A word of nothing else (empty once a trailing
+        // CR ends the row) is dropped.
+        let text: String = raw.chars().filter(|c| !c.is_control()).collect();
         let word = Word {
             flow: cols[2].parse()?, block: cols[3].parse()?, line: cols[4].parse()?,
             left: coord(cols[6])?, top: coord(cols[7])?, width: coord(cols[8])?,
-            height: coord(cols[9])?, text: text.to_owned(),
+            height: coord(cols[9])?, text,
         };
         ensure!(word.width >= 0.0 && word.height >= 0.0);
+        if word.text.trim().is_empty() {
+            continue;
+        }
         // Reading order is for display only. Retain word positions for
         // tables instead of inferring column membership from spaces.
         if let Some(prev) = page.words.last() {
             let same_line = (prev.flow, prev.block, prev.line) == (word.flow, word.block, word.line);
             page.text.push(if same_line { ' ' } else { '\n' });
         }
-        page.text.push_str(text);
+        page.text.push_str(&word.text);
         page.words.push(word);
         page.method = "native_text";
     }
@@ -152,6 +159,10 @@ mod tests {
         assert_eq!(d.pages[0].words[0].left, 3.2);
         assert_eq!(d.pages[1].rotation, 90);
         assert_eq!(d.pages[1].method, "no_native_text");
+        // Control characters a font maps glyphs to are dropped, not fatal.
+        let controls = format!("{HEADER}\n{PAGE}\n{}\n{}", WORD.replace("<0.01", "\u{2}mg\u{c}"), WORD.replace("<0.01", "\u{3}") + "\r\n" + &WORD.replace("<0.01", "\r") + "\n" + &WORD.replace("<0.01", "\rkg"));
+        let d = parse(&controls, &[0], String::new()).unwrap();
+        assert_eq!((d.pages[0].text.as_str(), d.pages[0].words.len()), ("mg kg", 2));
     }
 
     #[test]
