@@ -1,6 +1,6 @@
 [package]
 name = "gmaxd"
-version = "0.26.130"
+version = "0.26.131"
 edition = "2024"
 rust-version = "1.95"
 publish = false
