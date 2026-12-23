@@ -92,9 +92,9 @@ client tool attachment must be reported independently; explicit query, resource,
 startup and model restrictions still apply.
 
 Run checks locally by default. The user has given standing approval to use
-SSH on `studio` and `pro` for in-scope Gmax builds and checks, including tests
-and disposable installation and recovery checks. Use Studio first and Pro
-as fallback unless directed otherwise. Do not ask again for either host.
+SSH on `<builder-1>` and `<builder-2>` for in-scope Gmax builds and checks, including tests
+and disposable installation and recovery checks. Use `<builder-1>` first and
+`<builder-2>` as fallback unless directed otherwise. Do not ask again for either host.
 Use isolated scratch directories and clean up owned processes and files.
 The task's verification budget and any explicit local-only restriction still
 apply. Host approval does not authorize additional tests, live installations,
@@ -132,7 +132,7 @@ authorization to load a model — stop and ask.
 
 Concretely, before doing ANY of the following, halt and ask the user:
 - starting `mlx-embed-server/summarizer.py` or anything on port 8101
-- starting `llama-server` / the LLM server (`src/lib/llm/server.ts`, port 8079)
+- starting `llama-server` / the LLM server (`crates/gmaxd/src/daemon/commands/llm/server.rs`, port 8079)
   or issuing `llm-start` / `reviewCommit` / `investigate`
 - `gmax summarize` (note: `generateSummaries` is intentionally stubbed to a
   no-op in `src/lib/index/syncer.ts` — do not "fix"/re-enable it)
@@ -153,7 +153,7 @@ Agent worktrees land under `.claude/worktrees/` *inside* this repo. The director
 and `vitest.config` excludes it, but a leftover worktree still shows in `git worktree list` and
 can hold a merged branch — `git worktree remove <path>` and `git branch -d` once merged.
 
-## Handoffs: `dotmd baton`
+## Handoffs: `runlist baton`
 
 Read the owning plan under `docs/plans/` for current status and selected next work;
 [the delivery plan](docs/plans/gmax-delivery.md) is the entry point.
@@ -161,18 +161,18 @@ Read the owning plan under `docs/plans/` for current status and selected next wo
 `docs/known-limitations.md` records consumer dependency audit caveats. Consume the
 latest handoff before reusing old release or soak instructions.
 
-"Baton" means save a resume prompt for the next session with `dotmd baton`, not a plan doc:
+"Baton" means save a resume prompt for the next session with `runlist baton`, not a plan doc:
 
 ```bash
-dotmd baton <slug> @/path/to/draft.md     # slug mode: saves resume-<slug>, touches nothing else
+runlist baton <slug> @/path/to/draft.md     # slug mode: saves resume-<slug>, touches nothing else
 ```
 
 It writes `docs/prompts/resume-<slug>.md`, which is gitignored and session-local — do not
 `git add` it, and never paste the resume text into chat. The next session consumes it with
-`dotmd use`. Put the exact state in the draft: what is done and verified (with paths and numbers),
+`runlist use`. Put the exact state in the draft: what is done and verified (with paths and numbers),
 what is staged, why anything was deliberately not run, the exact next commands, and rollback.
 Reference plan docs under `docs/plans/` from inside the draft rather than editing them. Plan mode
-(`runlist baton @/tmp/resume.md` with an owned plan) also releases the plan; see `dotmd baton --help`.
+(`runlist baton @/tmp/resume.md` with an owned plan) also releases the plan; see `runlist baton --help`.
 
 ---
 
@@ -180,9 +180,15 @@ Reference plan docs under `docs/plans/` from inside the draft rather than editin
 
 gmax runs as cooperating processes. Only `gmax-mcp` may have multiple instances.
 
+The shipped CLI, daemon and MCP server are all the Rust binary in `crates/gmaxd`. The TypeScript
+under `src/` serves developer tools, and `compat/src/` holds edits for the compatibility tests
+(`compat/README.md`). Where a section below names a TypeScript file or symbol that is not in this
+checkout, it describes the pinned TypeScript reference that `gmaxd` was ported from; the module
+comments in `crates/gmaxd/src` name the file each part ports.
+
 ```
 gmax-daemon (singleton via lockfile)
-  |-- gmax-worker (1-4 child processes, spawned on backlog, reaped after 60s idle, min 1 kept alive)
+  |-- in-process model sessions (1 to the configured maximum; extra ones dropped after 60s idle)
   |-- [gmax-embed] (MLX GPU server on port 8100; daemon heartbeat respawns it if zombie or dead)
   +-- Unix socket server (~/.gmax/daemon.sock)
 
@@ -193,11 +199,10 @@ gmax-mcp (N instances, one per MCP client session)
 
 | Process | Started by | Lifecycle | Code |
 |---------|-----------|-----------|------|
-| gmax-daemon | `gmax watch --daemon -b` (SessionStart hook or manual); `gmax watch restart` | Singleton. 4h idle timeout; recycles at 24h age or 2.56 GB footprint. | `src/commands/watch.ts` |
-| gmax-worker | Daemon's WorkerPool, lazy on first task | Reaped after 60s idle, min 1 kept alive | `src/lib/workers/pool.ts` |
-| gmax-embed | Daemon's `ensureMlxServer()` (startup + 5min heartbeat health check) or `gmax serve` | 30min idle timeout. Spawned with `HF_HOME=~/.gmax/hf` (pinned local model cache) | `src/lib/daemon/mlx-server-manager.ts` |
-| gmax-mcp | Codex and other clients with an explicit STDIO registration | Session lifetime | `src/commands/mcp.ts` |
-| llama-server (LLM) | Daemon's LlmServer, on first `llm-start` IPC or `reviewCommit` | 30min idle timeout by default (`GMAX_LLM_IDLE_TIMEOUT`) | `src/lib/llm/config.ts`, `src/lib/llm/server.ts` |
+| gmax-daemon | `gmax watch --daemon -b` (SessionStart hook or manual); `gmax watch restart` | Singleton. 4h idle timeout. | `crates/gmaxd/src/cli/admin/watch.rs`, `crates/gmaxd/src/daemon/` |
+| gmax-embed | Daemon's MLX manager on Apple Silicon with `embedMode` `gpu` (startup + 5min heartbeat health check) | 30min idle timeout. Spawned with `HF_HOME=~/.gmax/hf` (pinned local model cache) | `crates/gmaxd/src/daemon/mlx/mod.rs` |
+| gmax-mcp | The Claude Code plugin, Codex and other clients with an explicit STDIO registration | Session lifetime | `crates/gmaxd/src/cli/mcp/mod.rs` |
+| llama-server (LLM) | Daemon's LLM server, on first `llm-start` IPC or `reviewCommit` | 30min idle timeout by default (`GMAX_LLM_IDLE_TIMEOUT`) | `crates/gmaxd/src/daemon/commands/llm/` |
 
 ### Local-only access
 
@@ -205,20 +210,20 @@ MCP exposes only stdin/stdout to its spawning client; it has no HTTP/SSE/TCP tra
 option. A runtime regression exercises tools with server listeners forbidden. The daemon uses
 only a Unix-domain socket in a 0700 home, with socket mode 0600; startup refuses if privacy cannot
 be applied. HTTP serve and the Python embedding services bind 127.0.0.1. The optional LLM rejects non-loopback GMAX_LLM_HOST values without
-starting a model; GMAX_LLM_URL (a chat server gmax never starts) takes http or https on private networks only (`src/lib/llm/remote.ts`, `llm/remote.rs`). Preserve these boundaries:
+starting a model; GMAX_LLM_URL (a chat server gmax never starts) takes http or https on private networks only (`crates/gmaxd/src/daemon/commands/llm/remote.rs`). Preserve these boundaries:
 never add a public MCP listener or wildcard bind. No MCP port needs a firewall rule.
 
 ### Session-scoped watching (watch leases)
 
 The daemon watches a registered project only while something holds a lease on it
-(`src/lib/daemon/watch-leases.ts`, persisted in `~/.gmax/watch-leases.json`).
+(`crates/gmaxd/src/daemon/projects/leases.rs`, persisted in `~/.gmax/watch-leases.json`).
 Lease-gated subscriptions avoid background catchup and worker work for projects
 without active consumers.
 
 | Holder | Taken by | Ends when |
 |---|---|---|
 | `mcp:<pid>` | first index-reading tool use on a primary project, renewed by one timer every 5 min (15 min TTL) via `launchWatcher(root, lease)` | that process exits, or the TTL lapses |
-| `session:<id>` | Claude SessionStart / CwdChanged, renewed on UserPromptSubmit and Bash PostToolUse (`plugins/grepmax/hooks/watch-lease.js`, 4h TTL) | SessionEnd releases it, CwdChanged releases the old root; idle leases expire |
+| `session:<id>` | Claude SessionStart / CwdChanged, renewed on UserPromptSubmit and Bash PostToolUse (`crates/gmaxd/src/cli/hooks/lease.rs`, 4h TTL) | SessionEnd releases it, CwdChanged releases the old root; idle leases expire |
 | `cli` | `watch` IPC without a holder, and `add` / `ensure-project` / `index` (30 min TTL) | TTL |
 
 - The heartbeat sweeps leases every minute and unwatches roots nobody holds. Vectors stay; the
@@ -234,7 +239,8 @@ without active consumers.
 - `launchWatcher` only falls back to a per-project `gmax watch --path` when no daemon exists and
   none could be started. A live daemon that refuses or is still starting is reported instead;
   otherwise a lease renewal every few minutes would spawn a second writer beside it.
-- Claude's CLI plugin has no bundled MCP server. Its shared hook helper reuses a lease-capable
+- The Claude Code plugin registers the gmax MCP server (`gmax mcp`) and runs its hooks as
+  `gmax hook <name>`. The shared hook helper (`crates/gmaxd/src/cli/hooks/lease.rs`) reuses a lease-capable
   daemon and starts one only after `ENOENT`/`ECONNREFUSED`; live timeout/refusal/initialization
   never starts a second watcher. Hook startup polling is bounded, with later activity retrying
   ownership after cold startup. Hook-driven launches recheck quarantine in the child and
@@ -248,8 +254,7 @@ session/directory/activity hooks, `ensureDaemonRunning()`, and `launchWatcher()`
 down instead of being revived by a plain `gmax add`. Gated callers degrade exactly as they already
 do when the daemon is unavailable (in-process index/search); `add` and `index` print a one-line
 notice naming the undo step. Explicit `gmax watch --daemon` is never gated. The semantics live in
-`src/lib/utils/autostart.ts` and are mirrored in `plugins/grepmax/hooks/watch-lease.js` (a hook cannot
-import from dist) — keep the two in sync.
+`autostart_disabled_reason` in `crates/gmaxd/src/cli/ipc.rs`, which the CLI and `gmax hook` share.
 
 ### Singleton enforcement (daemon)
 
@@ -322,7 +327,7 @@ reproduce an incident.
 Containment policy disables all full-table optimization and scheduled maintenance,
 including force/doctor/startup paths, before native setup. There is no production
 override. Retained copies require separately verified exclusive prune-only
-recovery through `gmax recover` and its pinned Python helper. Live cleanup requires
+recovery through `gmax recover`. Live cleanup requires
 fresh admission and exclusive ownership. Persistent host safety stops and
 quarantine must survive hook launches, recycle, installation and explicit daemon
 startup; do not remove them as routine troubleshooting. Legacy compaction
@@ -347,9 +352,9 @@ interpret optional evidence according to the runtime that produced it.
 
 LanceDB 0.39 passes the absolute cleanup cutoff unchanged to native code; versions created during optimize can remain until later maintenance. Fresh unreferenced fragments newer than the latest retained manifest can also survive a no-rewrite optimize; see `docs/known-limitations.md`. Verify physical size/doctor rather than assuming success proves every copy was removed.
 
-Compaction attempts and final outcomes are logged as bounded JSON records in `daemon.log`: `Compaction attempt:`, `Compaction attempt failed:`, and `Compaction result:`. Results distinguish completed/skipped/failed and carry timestamps, attempt counts, duration, logical size, physical bytes before/after, free bytes before/after and reclaimed bytes where known. Status IPC and `gmax status --json` retain the latest outcome without directory scans. `doctor --fix` releases its diagnostic reader before requesting compaction; only exact socket absence errors permit a fresh local repair connection. Failed/skipped/unverified repairs are not counted as fixes and exit nonzero. The existing five-minute recycle probe also logs periodic resource baselines; one-minute intervening heartbeats add no sampling, and the 30-minute settling window still protects young daemons from recycling.
+Compaction attempts and final outcomes are logged as bounded JSON records in `daemon.log`: `Compaction attempt:`, `Compaction attempt failed:`, and `Compaction result:`. Results distinguish completed/skipped/failed and carry timestamps, attempt counts, duration, logical size, physical bytes before/after, free bytes before/after and reclaimed bytes where known. Status IPC and `gmax status --json` retain the latest outcome without directory scans. `doctor --fix` releases its diagnostic reader before requesting compaction; only exact socket absence errors permit a fresh local repair connection. Failed/skipped/unverified repairs are not counted as fixes and exit nonzero.
 
-#### LanceDB cache bounds and the daemon's footprint
+#### LanceDB cache bounds
 
 `lancedb.connect()` without a `Session` gets a 6 GB index cache and a 1 GB metadata
 cache, held for the connection's life. `VectorDB` connects with a Session capped at
@@ -357,13 +362,6 @@ cache, held for the connection's life. `VectorDB` connects with a Session capped
 Session in `ConnectionOptions.session`: SDK 0.38 silently ignores the legacy
 positional third argument despite retaining its type declaration.
 `VectorDB.cacheSizeBytes()` reports what the caches currently hold.
-
-The recycle watermark (`GMAX_DAEMON_RSS_WATERMARK_MB`, 2560) is compared against
-physical footprint from `footprint -p` (`src/lib/utils/process-footprint.ts`). RSS
-can omit compressed and swapped pages. The footprint trigger waits for 30 min of
-uptime so a fresh daemon cannot recycle in a loop. Once a recycle is due it is
-rechecked every heartbeat; after `GMAX_DAEMON_RECYCLE_FORCE_AFTER_MS` (1h) it proceeds
-over in-flight project work, while still waiting out compaction.
 
 #### The FTS optimize panic guard
 
@@ -431,8 +429,8 @@ retried 30 s later, up to five times.
 #### A missing root is not necessarily a dead project
 
 `fs.existsSync(root)` collapses two different situations: an external drive that is unplugged (or a
-network share that is down), and a directory that was genuinely deleted. `classifyRoot()` in
-`src/lib/utils/root-availability.ts` separates them by checking whether the *mount point* under a
+network share that is down), and a directory that was genuinely deleted. `gmax doctor`
+(`crates/gmaxd/src/cli/admin/doctor.rs`) separates them by checking whether the *mount point* under a
 container (`/Volumes`, `/run/media`, `/media`, `/mnt`, `/net`) exists — if the volume itself is
 absent, the project is `unavailable`, not `missing`.
 
@@ -451,17 +449,16 @@ deregisters a live one.
 
 ## The Rust daemon (`gmaxd`)
 
-`crates/gmaxd` is a Rust port of the daemon: the same socket, IPC commands, registry, MetaCache
-and LanceDB store, so either side can serve a home and hand it to the other. It is opt-in per home:
-`config.json`'s `"gmaxd"` key names an absolute path to the binary, and the foreground
-`gmax watch --daemon` reads it and replaces itself with `gmaxd serve --control 1` through
-`process.execve` (`src/lib/utils/rust-daemon.ts`), keeping the PID, cgroup, environment and unit.
-A path that is not absolute or not executable, a missing ONNX Runtime (except for a
-`--read-only` start, which runs `gmaxd serve --read-only 1` and, like Node's, opens no model) or
-a Node without `process.execve` refuses with exit 2 and starts no daemon. Removing the key and restarting goes
-back to Node's daemon on the same store. Swapping one `gmaxd` build for another is the same key
-pointed at the new binary and a restart. The cutover procedure, checks and rollback are
-`crates/gmaxd/check/cutover/STEPS.md`.
+`crates/gmaxd` is the daemon, on the same socket, IPC commands, registry, MetaCache and LanceDB
+store as the TypeScript daemon it was ported from. The foreground `gmax watch --daemon` replaces
+itself with `gmaxd serve --control 1` (`daemon_command` in `crates/gmaxd/src/cli/admin/watch.rs`),
+keeping the PID, cgroup, environment and unit. It runs its own binary unless `config.json` has a
+`"gmaxd"` key. That key names an absolute path to an executable, works on Linux and Windows only,
+and must match the installed payload's binary, so a different build is refused even at the same
+version. A bad path or a missing ONNX Runtime (except for a `--read-only` start, which runs
+`gmaxd serve --read-only 1` and opens no model) refuses with exit 2 and starts no daemon.
+`crates/gmaxd/check/cutover/STEPS.md` is the historical Node-to-Rust rehearsal, not an upgrade
+or rollback procedure.
 
 **Maintenance it runs** (`crates/gmaxd/src/daemon/maintenance/`): every 60 s it asks version
 cleanup (Node's loop: every 1 min, or 5 min once no eligible versions remain, with Node's failure
@@ -505,20 +502,21 @@ shutdown drain (at most 30 s), never killed. After a clean shutdown on SIGTERM o
 ends by that signal (its default action), as Node's daemon does; systemd counts both as a clean stop.
 
 **The client** (`crates/gmaxd/src/cli/`): the same binary called as `gmax` (or `gmaxd gmax ...`)
-is the CLI. It parses with commander's rules from Node's command table (`src/cli/table.json`,
-dumped from `src/cli-program.ts` by `check/cli/table.ts`; regenerate it with
-`node --import tsx crates/gmaxd/check/cli/table.ts > crates/gmaxd/src/cli/table.json` whenever a
-command, option or help text changes) and prints Node's help and errors.
+is the CLI. It parses with commander's rules from the command table `src/cli/table.json` and prints
+the same help and errors as the TypeScript CLI. Edit `table.json` directly when a command, option or
+help text changes. `check/cli/table.ts` is a historical exporter that reads the pinned reference;
+redirecting its output into `table.json` would discard newer edits.
 
 - **Node never runs:** every command runs in Rust (the groups' `COMMANDS` in `cli/commands/`,
   `cli/read/`, `cli/admin/`, `cli/mcp/`). A case gmax does not support (with no daemon, a
   custom embedding model or missing ONNX Runtime, `embed_local::cannot_embed`) is refused with `cli::refuse`: 1 line `gmax: ...` on stderr, exit 2,
   before anything else prints. The MCP tools answer those cases with a tool error
   (`mcp::exec::NO_LOCAL_SEARCH`).
-- **The package folder** (`cli::package_root`): `GMAX_PACKAGE_ROOT` (the launcher sets it;
-  the harnesses set it to the checkout), else found from the binary's own path (the
-  postinstall link in `<grepmax>/dist/`, or `grepmax-<platform>/gmaxd` beside or below
-  `grepmax`), else npm's global folder. ONNX Runtime (`node_modules/onnxruntime-node`), the
+- **The package folder** (`cli::package_root`, `src/assets.rs`): `GMAX_PACKAGE_ROOT` when set (an
+  absolute path, checked against the running binary; a raw Cargo build may also point it at a source
+  checkout, unchecked), else the folder above the installed binary's `bin/`. A raw Cargo build with
+  it unset uses its checkout; npm prefixes and the current folder are never searched. ONNX Runtime
+  (bundled, else `node_modules/onnxruntime-node`), the
   grammars, the plugin files and `mlx-embed-server` are read from there.
 - **First-run downloads** (`cli/admin/download.rs`): `setup`, `add`, `index` and `skeleton`
   download missing models, ColBERT's `skiplist.json` and grammars as Node's `ensureSetup` and
@@ -529,7 +527,7 @@ command, option or help text changes) and prints Node's help and errors.
   keys in raw mode and draws no colors or spinner frames, and ignores `FORCE_COLOR`.
 - **Searching with no daemon:** `search`, `context` and `skeleton` topics and MCP
   `build_context` and `diff_changes` embed the query in-process through `cli/embed_local.rs`
-  (the CPU tier `crate::embed` runs, ONNX Runtime from the installed package's
+  (the CPU tier `crate::embed` runs, with the payload's bundled ONNX Runtime, else the package's
   `onnxruntime-node`; a musl build loads the system's `libonnxruntime.so.1` from `/usr/lib`,
   Alpine's `onnxruntime` package, and must link musl dynamically to load it
   (`crates/gmaxd/.cargo/config.toml`; `cargo zigbuild` with zig 0.14 still links it statically,
@@ -579,9 +577,9 @@ command, option or help text changes) and prints Node's help and errors.
   (`scripts/postinstall.js` → `scripts/native-download.cjs`) downloads the host's archive
   from the GitHub release, verifies it and renames it into `native/`. The package declares
   no npm install script; the shell entry runs setup on the first call. The direct installer links `gmax` and `grepmax` under `<prefix>/bin` to its `bin/gmaxd`. The plugin's
-  MCP entry runs `gmax mcp` and its hooks `gmax hook <name>`, both from PATH. The daemon
-  moves separately, through `config.json` `gmaxd`. Node's CLI (`dist/bin.js`) is still built
-  as the harnesses' reference but does not ship.
+  MCP entry runs `gmax mcp` and its hooks `gmax hook <name>`, both from PATH. The daemon runs
+  the same binary unless `config.json` sets `gmaxd`. This checkout builds no TypeScript CLI; the
+  harnesses take theirs from a separate pinned checkout.
 - **Starting the daemon from `search`:** with no daemon and autostart on, `search` starts the
   watcher itself (`cli::admin::add::launch_watcher`) and answers in Rust.
 - **MCP** (`cli/mcp/`) answers `gmax mcp` and `gmax mcp --existing-index-only` (`documents.rs`);
@@ -591,9 +589,9 @@ command, option or help text changes) and prints Node's help and errors.
   `Infinity`, lone surrogates and any depth, written back as `JSON.stringify` writes them),
   checks every message as the SDK's schemas do (`message.rs`), runs each tool call on its own
   thread with its own cancel signal (`rpc.rs`), and answers `notifications/cancelled` for
-  running, queued, local and bridge calls (`ipc::send_until`). The tool catalog is dumped from Node's server by
-  `check/cli/mcp/catalog.mjs` into `cli/mcp/catalog.json`; regenerate it whenever a tool,
-  description or schema changes.
+  running, queued, local and bridge calls (`ipc::send_until`). The tool catalog is
+  `cli/mcp/catalog.json`; edit it directly whenever a tool, description or schema changes.
+  `check/cli/mcp/catalog.mjs` only prints the pinned reference's schemas for comparison.
 - **Long store work stops on Ctrl-C as Node's does:** `gmax fts-refresh` leaves its attempt
   uncertain and fails `Cleanup cancelled` (`maint::fts::Request::interruptible`); `gmax compact`
   (`maint::compact`) fails `This operation was aborted` between batches and restores the source
@@ -604,8 +602,10 @@ command, option or help text changes) and prints Node's help and errors.
   `cli/admin/budget/golden.json` (`check/cli/admin/budget-golden.mts`). It has run only on
   Linux, where it refuses as Node does before sampling.
 
-Each group has a harness that runs every case through Node (`npm run build` first) and through
-the Rust binary on a scratch home and compares them byte for byte:
+Each group has a harness that runs every case through a prebuilt, pinned TypeScript checkout and
+through the Rust binary on a scratch home and compares them byte for byte. Each command in this
+table also needs `--reference <checkout>` and `--payload <platform-root>`; see
+`crates/gmaxd/check/cli/README.md`:
 
 | Harness | Compares |
 |---|---|
@@ -619,7 +619,7 @@ the Rust binary on a scratch home and compares them byte for byte:
 `check/watch/watchers.mjs --rust-test <gmaxd test binary> --out <dir>` writes the watcher store
 with each side and reads it with the other, legacy keys included. `serve.mjs`'s background cases
 recreate an endless respawn against a build from before the `GMAX_SERVE_CHILD` marker; run them
-only against a binary and `dist` built from the same tree.
+only when the binary and the reference checkout both have that marker.
 
 All take `--only <text>` to run the cases whose label contains it. Each masks only what changes
 from run to run (pids, timings, timestamps, disk-free figures, `admin/differ.mjs`'s store
@@ -642,7 +642,7 @@ add without reading it.
  3. Start the private socket (0600), then publish the PID file.
  4. Open shared stores and initialize managers; optional LLM remains lazy.
  5. Restore eligible leased watches / pending indexing when service admission permits.
- 6. Run heartbeat, idle/recycle handling and eligible embedding-server supervision.
+ 6. Run heartbeat, idle handling and eligible embedding-server supervision.
 ```
 
 A live or unverifiable predecessor refuses startup; this path does not terminate
@@ -757,17 +757,16 @@ by an exclusive operation before it starts waits 250 ms doubling to 5 s and trie
 
 ### Worker pool
 
-- Starts with 1 worker and scales up to `CONFIG.WORKER_THREADS` (`min(4, max(2, floor(effective CPUs/2)))`, capped at effective CPUs; `workerThreads` in `~/.gmax/config.json` (`gmax config --worker-threads`) overrides it and `GMAX_WORKER_THREADS` overrides both; read once at daemon start). `dispatch()` adds a worker only when the pool is empty, a search task is waiting, more than 4 queued tasks per live worker are waiting, or the oldest queued task has waited 2s (`GMAX_WORKER_SCALE_UP_WAIT_MS`).
+`crates/gmaxd/src/index/pool/mod.rs`; its header lists where it differs from the TypeScript pool.
+
+- Starts with 1 set of model sessions and scales up to the worker setting (`min(4, max(2, floor(effective CPUs/2)))`, capped at effective CPUs; `workerThreads` in `~/.gmax/config.json` (`gmax config --worker-threads`) overrides it and `GMAX_WORKER_THREADS` overrides both; read once at daemon start). Another set is made only when a file waits with no set free, and then only when more than 4 files per set wait or the oldest has waited 2s (`GMAX_WORKER_SCALE_UP_WAIT_MS`).
 - Automatic CPU capacity uses affinity and the tightest readable cgroup-v2 ancestor quota, rounded down with a one-CPU floor. Explicit worker overrides retain their existing precedence and validation.
-- Background files share a pool-wide admission limit across projects: `max(1, min(effective CPUs - 1, max workers - 1))`, with foreground query priority. Cancellation settles the caller but retains native file ownership until completion or confirmed exit. Timed-out/error children remain tracked through shutdown.
-- `ProjectBatchProcessor` runs at most `ceil(batch.size / 4)` files of a batch at once
-- Workers are child processes (not threads) — isolates ONNX Runtime segfaults
-- IPC uses Node's advanced serialization so Buffer and typed-array payloads retain their binary types and view offsets
-- Idle workers reaped after 60s back down to `MIN_KEEP_WORKERS = 1` (favors low resident memory over search warmth — an idle worker holds ~300MB–1GB; the rare search pays a one-off cold start). Reap sends SIGTERM, then escalates to SIGKILL after 5s if the worker is still alive (defends against a worker stuck inside a native ONNX matmul tight loop that won't service signals)
-- Workers over 1536MB RSS for consecutive post-task samples are recycled
-- Task timeout: 120s (env: `GMAX_WORKER_TASK_TIMEOUT_MS`) -> SIGKILL worker -> respawn if tasks pending
-- Max consecutive respawns: 10, then pool stops spawning
-- Respawn counter resets on each successful task completion
+- Background files share a pool-wide admission limit across projects: `max(1, min(effective CPUs - 1, max workers - 1))`, first come, first served.
+- A watcher batch runs at most `ceil(batch.size / 4)` files at once.
+- The sets live inside the daemon process, not in child processes. The first set also encodes queries, which bypass the file queue and wait at most one row on the session lock.
+- Sets idle for 60s are dropped, down to 1.
+- When a resource reservation for another set is refused, the pool refuses every later file until the daemon restarts; files already running finish.
+- `GMAX_WORKER_TASK_TIMEOUT_MS` (default 120s) sets only the batch watchdog (`batch_timeout_ms` in `walk/watch/control.rs`): no file settling for 1.5 times that value, at least 2 minutes and never before `GMAX_WORKER_HARD_DEADLINE_MS` (default 30 min) plus a minute.
 
 ### Embedding pipeline (per worker)
 
@@ -851,19 +850,17 @@ The MCP-only four are GraphBuilder entry points with no CLI command behind them:
 git half — diff and churn — stays with the caller, as `extract`'s body read does). Each has its own
 hop or size bound, which is why they are separate verbs rather than options on `graph.trace`.
 
-Verbs register in `src/lib/daemon/read-verbs.ts` instead of adding a `case`: `ipc-handler`'s
-`default:` looks the name up there before answering `unknown command`, which keeps the router from
-becoming a merge magnet as handler files land. Each runs through
-`Daemon.runSharedOperation(<verb>, ...)`, so an exclusive rebuild answers `DAEMON_BUSY` naming the
+Verbs are listed in `VERB_NAMES` in `crates/gmaxd/src/verbs/mod.rs`, and the command dispatch in
+`crates/gmaxd/src/daemon/commands/mod.rs` asks that group last. Each runs as a
+shared operation, so an exclusive rebuild answers `DAEMON_BUSY` naming the
 verb rather than racing it, and the abort signal is bound to socket close exactly like `search`.
 `ping.capabilities.readVerbs` carries `READ_VERBS_PROTOCOL`.
 
-Heavy verbs (`HEAVY_READ_VERBS` in `read-verbs.ts`: audit, dead, risk, subgraph, trace,
-`rows.project`, `vector.similar`, `vector.surprises`) queue on a global semaphore before admission,
-2 at a time by default (`GMAX_HEAVY_READ_CONCURRENCY`), so N MCP sessions cannot run N full-table
-scans at once. A client that disconnects while queued never touches the store.
+Heavy verbs (`HEAVY_READ_VERBS` in `crates/gmaxd/src/daemon/pressure/mod.rs`: audit, dead, risk,
+subgraph, trace, `rows.project`, `vector.similar`, `vector.surprises`) must pass the heavy-work
+admission check; the other read verbs skip it.
 
-**Fallback rule** — `withStoreRead` in `src/lib/utils/store-access.ts` owns it, and it is
+**Fallback rule** — `with_store_read` in `crates/gmaxd/src/cli/store_access.rs` owns it, and it is
 deliberately narrow:
 
 - `ENOENT` / `ECONNREFUSED` — nothing is listening, so no daemon exists. The **only** case that
@@ -900,20 +897,16 @@ GMAX_DEBUG=1 gmax watch --daemon -b
 
 ### Log tags (in `~/.gmax/logs/daemon.log`)
 
-| Tag | Source | What it logs |
+| Tag | Source in `crates/gmaxd/src/` | What it logs |
 |-----|--------|-------------|
-| `[pool]` | pool.ts | Worker spawn/reap, task dispatch/complete/timeout/error, queue depth |
-| `[worker]` | process-child.ts | Task recv/done/fail with timing and vector counts |
-| `[orch]` | orchestrator.ts | processFile start/done, chunk count, embed batch timing, MLX vs ONNX |
-| `[mlx]` | mlx-client.ts | HTTP timing, health checks, availability cache state |
-| `[index]` | syncer.ts | Walk progress, file outcomes, flush stats, coherence check |
-| `[daemon]` | daemon.ts + ipc-handler.ts | Lock, socket, IPC commands, indexPendingProject timing, lease unwatches, recycle deferrals |
-| `[catchup]` | daemon.ts | Per-file miss reasons (null cache, mtime mismatch), summary stats |
+| `[pool]` | `index/pool/mod.rs` | Refused session reservations |
+| `[mlx]` | `embed/mlx.rs`, `daemon/mlx/` | Sidecar availability, retries and health |
+| `[index]` | `index/` | Index progress and results |
+| `[daemon]` | `daemon/`, `main.rs` | Lock, socket, commands, leases, resource snapshots, shutdown |
+| `[catchup]` | `index/processor.rs`, `walk/watch/cli.rs` | Per-file miss reasons, throttle pauses |
 
 ### Other debug env vars
 
-- `GMAX_DEBUG_MODELS=1` — Model loading details in workers
-- `GMAX_DEBUG_INDEX=1` — Per-file progress during initial sync
 - `GMAX_NO_DAEMON=1` — Skip the daemon on read commands and run in-process (for
   comparing the two paths' output; it does not relax the sandbox refusal)
 
@@ -947,7 +940,7 @@ surfaces as `EPERM` from `sendDaemonCommand`, which is the wire shape `classifyD
 
 Search/status/MCP health includes failed files even when no batch is running. Native watcher recovery and polling remain visible separately from index work; polling may lag by five minutes. `lastReconciledAt` records the last complete filesystem scan, not completion of queued embeddings. Same-file test expansion is labeled `file-candidate` rather than direct coverage. Builtin member names such as `get`, `add`, and `now` remain unresolved unless there is a free call or a same-file definition; cross-file receiver binding is still approximate.
 
-Recycle threshold crossings and handoffs log `[daemon] Resource snapshot:` with the sampled footprint, RSS, heap, external/ArrayBuffer counters, Lance cache, workers, pending files, active operations, and maintenance state. `gmax status --json` exposes the most recent snapshot (or null before any capture). Snapshots do not scan process tables or store directories. Compare several recycle cycles under a repeatable workload to distinguish JS heap growth from native/cache growth; these diagnostics do not establish a memory leak's cause by themselves. Watcher drop messages are throttled to one per root per minute while every event still increments the overflow counter and triggers recovery.
+Pausing the daemon, or starting it paused, logs `[daemon] Resource snapshot:` with the sampled host readings, Lance cache, pending files and active operations. `gmax status --json` exposes the most recent snapshot (or null before any capture). These diagnostics do not establish a memory leak's cause by themselves. Watcher drop messages are throttled to one per root per minute while every event still increments the overflow counter and triggers recovery.
 
 ```bash
 ps aux | grep "gmax-"                              # Process state
@@ -966,46 +959,40 @@ curl -s http://127.0.0.1:8100/health               # MLX embed server up?
 
 ## File Index
 
+Paths are under `crates/gmaxd/src/` unless they start with another top-level directory.
+
 ### Daemon & Process Management
-- `src/commands/watch.ts` — CLI entry, daemon background spawn, per-project watcher mode
-- `src/lib/daemon/daemon.ts` — Daemon class: startup, shutdown, watchProject, catchupScan, indexPendingProject
-- `src/lib/daemon/ipc-handler.ts` — IPC command routing
-- `src/lib/utils/daemon-client.ts` — Client-side IPC: sendDaemonCommand, ensureDaemonRunning
-- `src/lib/utils/daemon-launcher.ts` — spawnDaemon() for background mode; spawnDaemonProcess() spawns the daemon itself
-- `src/lib/utils/daemon-restart.ts` — `gmax watch restart`: stop, wait for exit (IPC, then SIGTERM), start or adopt a successor; never two daemons
+- `cli/admin/watch.rs` — `gmax watch`: startup refusals, foreground exec, background start; `watch_ctl.rs` has the subcommands and `watch_project.rs` the per-project watcher
+- `cli/admin/daemon_restart.rs` — `gmax watch restart`: stop, wait for exit, start or adopt a successor; never two daemons
+- `main.rs` — `gmaxd serve`: startup, heartbeat, idle check, shutdown
+- `daemon/mod.rs`, `daemon/commands/` — IPC command dispatch and handlers
+- `daemon/control/` — lock, PID and draining markers
+- `daemon/projects/` — watched projects and watch leases
+- `cli/ipc.rs` — client side of the socket and the autostart checks
 
 ### Indexing Pipeline
-- `src/lib/index/syncer.ts` — `initialSync()`: full project index (walk -> chunk -> embed -> flush)
-- `src/lib/index/batch-processor.ts` — `ProjectBatchProcessor`: incremental reindex from watcher events
-- `src/lib/index/walker.ts` — File tree walker with gitignore support
-- `src/lib/index/chunker.ts` — Tree-sitter chunking
-- `src/lib/index/prepared-chunks.ts` — chunks and row preparation, before embedding
-- `src/lib/index/kept-rows.ts` — which stored rows an edit keeps; the insert-then-delete flush every writer uses
-- `src/lib/utils/cache-check.ts` — `isFileCached()`: mtime+size comparison
+- `index/sync.rs` — full project index (walk -> chunk -> embed -> flush)
+- `index/processor.rs` — incremental reindex from watcher events, including which stored rows an edit keeps
+- `walk/mod.rs` — file walk with gitignore support; `walk/watch/` is the watcher
+- `chunk/chunker.rs` — tree-sitter chunking and chunk preparation
 
 ### Worker Pool & Embedding
-- `src/lib/workers/pool.ts` — `WorkerPool`: lazy-spawn child process pool with idle reaping
-- `src/lib/workers/process-child.ts` — Child process message handler (worker entry point)
-- `src/lib/workers/orchestrator.ts` — `WorkerOrchestrator`: chunk -> embed -> return vectors
-- `src/lib/workers/embeddings/mlx-client.ts` — HTTP client for MLX embed server (port 8100)
-- `src/lib/workers/embeddings/granite.ts` — ONNX CPU embedding (fallback)
-- `src/lib/workers/embeddings/colbert.ts` — ColBERT late interaction model
-- `src/lib/workers/colbert-math.ts` — MaxSim + cosine over ColBERT vectors, using `inner` from `numkong`
+- `index/pool/mod.rs` — admission gate and model session sets
+- `index/worker.rs` — one file: read, hash, skip checks, chunk, embed
+- `embed/mod.rs` — ONNX CPU embedding, dense and ColBERT
+- `embed/mlx.rs` — HTTP client for the MLX embed server (port 8100)
 
 ### Embed Server
 - `mlx-embed-server/server.py` — FastAPI, MLX GPU embeddings, idle timeout, Metal cache management
-- `src/commands/serve.ts` — `startMlxServer()`: spawns MLX for the `gmax serve` standalone-HTTP path. The daemon spawns its own via `daemon.ts:ensureMlxServer()` (called at startup + by the 5-min heartbeat health check).
+- `daemon/mlx/mod.rs` — starts, adopts, health-checks, restarts and stops that server for the daemon
 
 ### Storage
-- `src/lib/store/vector-db.ts` — LanceDB wrapper (insert, delete, search, maintenance loop)
-- `src/lib/store/meta-cache.ts` — LMDB wrapper (path -> {hash, mtimeMs, size})
+- `store.rs` — read side of the LanceDB store; `write/` has the writes
+- `search.rs` — retrieval, fusion and reranking
+- `meta/mod.rs` — MetaCache (path -> {hash, mtimeMs, size})
 
 ### Config
-- `src/config.ts` — Constants: PATHS, CONFIG, INDEXABLE_EXTENSIONS, worker/memory limits
-- `src/lib/index/index-config.ts` — Per-project + global config read/write
-- `src/lib/utils/project-registry.ts` — projects.json CRUD
-- `src/lib/utils/root-availability.ts` — `classifyRoot()`: unplugged volume vs deleted directory
-- `pnpm-workspace.yaml` — **dependency overrides live here**, next to the other pnpm 10 settings.
+- `pnpm-workspace.yaml` — **dependency overrides live here**, next to the other pnpm settings.
   Do not move them to `package.json`'s top-level `overrides`: pnpm does not read that field, and
   npm ignores a *dependency's* overrides entirely, so it is inert both locally and for consumers.
 
