@@ -21,7 +21,7 @@ async function main() {
   if (identity.generation.fingerprint !== configuredGeneration.fingerprint ||
       manifest.generationFingerprint !== configuredGeneration.fingerprint ||
       manifest.runtime.commit !== assets.spec.commit) {
-    throw new Error("Prepared worker and staged assets must match the configured P3 generation and selected runtime");
+    throw new Error("Prepared worker and staged assets must match the configured linux-host generation and selected runtime");
   }
   const texts=["File: example.ts\nfunction formatLabel(value: string): string { return value.trim(); }"];
   const hash=createHash("sha256").update(texts.join("\n")).digest("hex");

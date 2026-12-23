@@ -55,7 +55,7 @@ additional execution or verification permission.
 Do not start agents, tests, profiles, builds, maintenance, deployment or publication
 under that restriction.
 
-For explicitly approved FTS catch-up, use [the P3 runbook](docs/runbooks/p3-fts-catch-up.md).
+For explicitly approved FTS catch-up, use [the FTS catch-up runbook](docs/runbooks/p3-fts-catch-up.md).
 Content-bounded catch-up can require multiple batches; positive remaining rows
 are not a failure or another approval gate. Record completion in the owning plan
 and do not rerun a completed operation because a separate profile hit a guard.

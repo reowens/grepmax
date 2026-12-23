@@ -15,9 +15,9 @@ related_plans:
 related_docs:
   - docs/remote-embedding-worker.md
 current_state: >
-  The independent Studio comparison passed coverage and lost 0.0257 in overall reciprocal rank against an allowance of 0.0200. Production embedding runs on P3.
+  The independent builder-1 comparison passed coverage and lost 0.0257 in overall reciprocal rank against an allowance of 0.0200. Production embedding runs on linux-host.
 next_step: >
-  Follow the Studio rollout's independent-stage traces for the top-position losses before a live route trial.
+  Follow the builder-1 rollout's independent-stage traces for the top-position losses before a live route trial.
 summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements completed. Production routes locally."
 ---
 
@@ -26,62 +26,62 @@ summary: "Dell one-shot and M4 Pro reusable hybrid embedding measurements comple
 ## Remote embedding stopping point
 
 The [independent December evaluation](assets/pro-embedding-query-quality-20261205/studio-independent-results.json)
-keeps production embedding on P3. Studio found all 24 P3 answers and 1 additional
+keeps production embedding on linux-host. builder-1 found all 24 linux-host answers and 1 additional
 answer. Its overall mean reciprocal rank dropped by 0.0257 against an allowed
 drop of 0.0200. The [rollout plan](gmax-studio-rollout.md#independent-evaluation-of-the-passage-ranker)
 records the 2 largest rank changes and the replay command.
 
 The [passage-ranking replay](assets/pro-embedding-query-quality-20261205/studio-passage-ranking-results.json)
-recovered both Studio misses on the latest 32 questions and all 4 documentation
+recovered both builder-1 misses on the latest 32 questions and all 4 documentation
 answers on each index. It preserved all previous top-ten hits across 96 known
 questions. The [rollout plan](gmax-studio-rollout.md#documentation-and-missing-answer-repair)
 records how the candidate recovered the missing answers.
 
-The [fresh Studio comparison](assets/pro-embedding-query-quality-20261205/studio-fresh-results.json)
+The [fresh builder-1 comparison](assets/pro-embedding-query-quality-20261205/studio-fresh-results.json)
 keeps production embedding local. Both rankers returned 21 of 32 answers on
-P3 and 19 on Studio. Each returned 1 of 4 documentation answers. See the
-[Studio rollout](gmax-studio-rollout.md#fresh-evaluation-and-local-routing-decision)
+linux-host and 19 on builder-1. Each returned 1 of 4 documentation answers. See the
+[builder-1 rollout](gmax-studio-rollout.md#fresh-evaluation-and-local-routing-decision)
 for the 2 lost passages, the compiled candidate and the verified rollback copy.
 
 The December 2 UTC Dell Node 26.13.1 handover returned one validated hybrid result and confirmed terminal cleanup. The request returned 384 dense dimensions, 48 pooled dimensions, and 25 ColBERT tokens. That check had no paired local output. The November timing and parity comparison below remains the evidence for the local-routing decision. The run and launcher repair are recorded in the Platform dependency refresh plan.
 
 ### M4 Pro reusable hybrid server results, November 19 UTC
 
-The private Apple Silicon server returned both first and warm hybrid results on the same process using MLX Granite Small on Metal and ONNX ColBERT on CPU. P3 received every row through the private tunnel. Four requests were submitted across two server windows; three complete responses reached P3. Production routes locally.
+The private Apple Silicon server returned both first and warm hybrid results on the same process using MLX Granite Small on Metal and ONNX ColBERT on CPU. linux-host received every row through the private tunnel. Four requests were submitted across two server windows; three complete responses reached linux-host. Production routes locally.
 
-| Same 16 Gmax chunks | Launch through first valid result | First request after readiness | Second request | Total P3 CPU in window |
+| Same 16 Gmax chunks | Launch through first valid result | First request after readiness | Second request | Total linux-host CPU in window |
 | --- | ---: | ---: | ---: | ---: |
-| Pro, ONNX Granite + ONNX ColBERT | 7.491 s | 1.051 s | Incomplete response | 0.479 s, including failed request and cleanup |
-| Pro, MLX Granite + ONNX ColBERT | 10.709 s | 1.430 s | 0.353 s | 0.448 s, including both requests and cleanup |
-| Saved local P3 ONNX reference | 2.340 s | — | Unmeasured | 2.388 s for one fresh process |
+| builder-2, ONNX Granite + ONNX ColBERT | 7.491 s | 1.051 s | Incomplete response | 0.479 s, including failed request and cleanup |
+| builder-2, MLX Granite + ONNX ColBERT | 10.709 s | 1.430 s | 0.353 s | 0.448 s, including both requests and cleanup |
+| Saved local linux-host ONNX reference | 2.340 s | — | Unmeasured | 2.388 s for one fresh process |
 
-The warm MLX request used 0.0146 CPU-seconds on P3. Server processing occupied 0.324 seconds. The Mac's peak aggregate physical footprint was 1.28 GiB and MLX reported a 792 MiB peak Metal allocation. These counters can overlap. The Mac guard observed at least 19 GiB available. Both Mac process groups and P3 cgroups drained, and P3's owned swap peak was zero in both windows.
+The warm MLX request used 0.0146 CPU-seconds on linux-host. Server processing occupied 0.324 seconds. The Mac's peak aggregate physical footprint was 1.28 GiB and MLX reported a 792 MiB peak Metal allocation. These counters can overlap. The Mac guard observed at least 19 GiB available. Both Mac process groups and linux-host cgroups drained, and linux-host's owned swap peak was zero in both windows.
 
-All 5,871 token IDs matched P3. Every returned MLX field was identical between first and warm requests. On the Pro, switching Granite from ONNX to MLX left all ColBERT outputs identical; the worst dense cosine between the two Pro configurations was 0.990772. Against P3, the worst MLX dense cosine was 0.984553, pooled cosine was 0.997949 and individual token cosine was 0.950511. The Pro ONNX baseline also differed from P3 (worst dense cosine 0.991979). No ranking comparison ran in this experiment.
+All 5,871 token IDs matched linux-host. Every returned MLX field was identical between first and warm requests. On the builder-2, switching Granite from ONNX to MLX left all ColBERT outputs identical; the worst dense cosine between the two builder-2 configurations was 0.990772. Against linux-host, the worst MLX dense cosine was 0.984553, pooled cosine was 0.997949 and individual token cosine was 0.950511. The builder-2 ONNX baseline also differed from linux-host (worst dense cosine 0.991979). No ranking comparison ran in this experiment.
 
-The first ONNX window shut down before P3 finished reading its second response. The server now keeps the tunnel endpoint available until an authenticated completion acknowledgement after the client validates both responses. The MLX pair exercised this fix. Its warm latency is promising for repeated work. Startup cost, the missing ONNX warm result, and the fresh-process local reference limit comparisons.
+The first ONNX window shut down before linux-host finished reading its second response. The server now keeps the tunnel endpoint available until an authenticated completion acknowledgement after the client validates both responses. The MLX pair exercised this fix. Its warm latency is promising for repeated work. Startup cost, the missing ONNX warm result, and the fresh-process local reference limit comparisons.
 
-Private P3 evidence: `~/.local/state/gmax-remote-source/pro-server-16-1Vo9PQRc/{onnx,mlx}/` contains the request receipts, outputs, agreement reports and host guards. The MLX directory also has both request timings. `~/.local/state/gmax-remote-source/pro-host-9btXcgrn/` contains the scoped launch procedure and host cleanup proof. The two windows used the prepared Granite Small and ColBERT models, frozen Python environment, Mac arm64 runtime and original 16 source chunks identified below.
+Private linux-host evidence: `~/.local/state/gmax-remote-source/pro-server-16-1Vo9PQRc/{onnx,mlx}/` contains the request receipts, outputs, agreement reports and host guards. The MLX directory also has both request timings. `~/.local/state/gmax-remote-source/pro-host-9btXcgrn/` contains the scoped launch procedure and host cleanup proof. The two windows used the prepared Granite Small and ColBERT models, frozen Python environment, Mac arm64 runtime and original 16 source chunks identified below.
 
 ### Saved-output rank stability, December 5 UTC
 
-Rank stability differed across hosts even when token IDs matched. The offline screen used the 16 saved P3 ONNX document embeddings as fixed probes, with the same 15 other chunks in each candidate arm. All 16 chunks came from `src/lib/index/chunker.ts` at `eb6b11bc`. Each saved batch matched the source text digest and P3 token IDs. The screen used dense and pooled cosine, and direct token MaxSim on saved signed bytes dequantized by `scale / 127` with the verified ColBERT skip list. MaxSim used document-token probes and direct sums of maximum dot products. Ties used original chunk index.
+Rank stability differed across hosts even when token IDs matched. The offline screen used the 16 saved linux-host ONNX document embeddings as fixed probes, with the same 15 other chunks in each candidate arm. All 16 chunks came from `src/lib/index/chunker.ts` at `eb6b11bc`. Each saved batch matched the source text digest and linux-host token IDs. The screen used dense and pooled cosine, and direct token MaxSim on saved signed bytes dequantized by `scale / 127` with the verified ColBERT skip list. MaxSim used document-token probes and direct sums of maximum dot products. Ties used original chunk index.
 
 | Candidate comparison | Dense top-1 changes / shared top-3 / shared top-5 | Pooled top-1 changes / shared top-3 / shared top-5 | Token MaxSim top-1 changes / shared top-3 / shared top-5 |
 | --- | ---: | ---: | ---: |
-| P3 to Dell, November pair | 0 / 48 / 80 | 0 / 48 / 80 | 0 / 48 / 80 |
-| P3 to Pro ONNX | 3 / 45 / 66 | 8 / 34 / 59 | 3 / 44 / 66 |
-| P3 to Pro MLX | 4 / 41 / 65 | 8 / 34 / 59 | 3 / 44 / 66 |
-| Pro ONNX to Pro MLX, P3 probes fixed | 4 / 42 / 75 | 0 / 48 / 80 | 0 / 48 / 80 |
-| Pro MLX first to warm, P3 probes fixed | 0 / 48 / 80 | 0 / 48 / 80 | 0 / 48 / 80 |
+| linux-host to Dell, November pair | 0 / 48 / 80 | 0 / 48 / 80 | 0 / 48 / 80 |
+| linux-host to builder-2 ONNX | 3 / 45 / 66 | 8 / 34 / 59 | 3 / 44 / 66 |
+| linux-host to builder-2 MLX | 4 / 41 / 65 | 8 / 34 / 59 | 3 / 44 / 66 |
+| builder-2 ONNX to builder-2 MLX, linux-host probes fixed | 4 / 42 / 75 | 0 / 48 / 80 | 0 / 48 / 80 |
+| builder-2 MLX first to warm, linux-host probes fixed | 0 / 48 / 80 | 0 / 48 / 80 | 0 / 48 / 80 |
 
-Top-1 changes count probes out of 16. Shared top-3 and top-5 count candidate overlap summed across probes, with maxima of 48 and 80. The Pro ONNX and MLX runs had identical pooled and token vectors. Their differences against P3 are therefore shared across both Pro configurations. For the four dense top-1 changes from P3 to Pro MLX, the baseline winner's lead over the runner-up ranged from 0.000055 to 0.008085 cosine.
+Top-1 changes count probes out of 16. Shared top-3 and top-5 count candidate overlap summed across probes, with maxima of 48 and 80. The builder-2 ONNX and MLX runs had identical pooled and token vectors. Their differences against linux-host are therefore shared across both builder-2 configurations. For the four dense top-1 changes from linux-host to builder-2 MLX, the baseline winner's lead over the runner-up ranged from 0.000055 to 0.008085 cosine.
 
-The screen ran on P3 from saved files without model inference or a service call. One file's document neighborhoods provide a diagnostic for mixed-host vector changes. User-query relevance remains open. Before considering offload, compare fixed, same-generation P3 query features against both candidate arms across a representative multi-file corpus with labeled answers. Capture per-query ranks, top-k losses and gains, and MRR at a fixed cutoff. A steady-state speed claim still requires a warm local-worker baseline. Production routes locally.
+The screen ran on linux-host from saved files without model inference or a service call. One file's document neighborhoods provide a diagnostic for mixed-host vector changes. User-query relevance remains open. Before considering offload, compare fixed, same-generation linux-host query features against both candidate arms across a representative multi-file corpus with labeled answers. Capture per-query ranks, top-k losses and gains, and MRR at a fixed cutoff. A steady-state speed claim still requires a warm local-worker baseline. Production routes locally.
 
-Private P3 evidence is under `~/.local/state/gmax-remote-source/saved-rank-20261205-8fnhQzb6/`. The replay script and receipt record input hashes, source chunk ranges, every per-probe ranking and top-1 margin. SHA-256 of `rankings.json` is `111b0146495213b625d9f5d6b6376a5c9b82eb6a888eed615fae78f5646e096e`. The November Dell exact control and December 2 Node smoke retain their separate evidence above.
+Private linux-host evidence is under `~/.local/state/gmax-remote-source/saved-rank-20261205-8fnhQzb6/`. The replay script and receipt record input hashes, source chunk ranges, every per-probe ranking and top-1 margin. SHA-256 of `rankings.json` is `111b0146495213b625d9f5d6b6376a5c9b82eb6a888eed615fae78f5646e096e`. The November Dell exact control and December 2 Node smoke retain their separate evidence above.
 
-### Pro retrieval-quality comparison preparation, December 5 UTC
+### builder-2 retrieval-quality comparison preparation, December 5 UTC
 
 The [question and model manifest](assets/pro-embedding-query-quality-20261205/cases.json)
 contains 32 labeled Gmax searches with answers in 32 files. It includes 26
@@ -93,7 +93,7 @@ labeled answers. The fixture SHA-256 is
 `12e04e3b9465f321c12dabec08a7c46ef23f1b294a6c3bd074b08ac8980651b2`.
 The original two spans for `reuse-text` and `poll-exit` crossed chunk
 boundaries. Narrowing them left every answer in a non-anchor chunk.
-Before scoring the Studio comparison, inspection of the chunker's zero-based
+Before scoring the builder-1 comparison, inspection of the chunker's zero-based
 line numbers further narrowed `reuse-text` to lines 24–25. The questions and
 corpus were identical. The scoring manifest SHA-256 is
 `2fc3cefde75a2b1b1b3d4630ca0a3f7b4e84b49bedbaa7cf7484af1ff3116369`.
@@ -116,7 +116,7 @@ The 2,584-row chunk artifact SHA-256 is
    non-anchor candidate row and record the matching IDs. Use the full row set
    in every arm. Record identical batch boundaries, ordered text digests,
    and request partitioning within the existing byte and row limits.
-3. Capture each exact query once on P3 with CPU Granite Small and ONNX ColBERT
+3. Capture each exact query once on linux-host with CPU Granite Small and ONNX ColBERT
    using the pinned generation and normal query encoder. Preserve its
    single-query dense preprocessing and the ColBERT query entry point with
    the 32-token query expansion. Freeze `query-features.json` with
@@ -129,15 +129,15 @@ The 2,584-row chunk artifact SHA-256 is
    values with 32 integer IDs and 32 attended mask entries. Hash the complete
    artifact after writing. Reuse the same bytes for every search arm.
 4. Check the exact ONNX weights including Granite's external data, tokenizer
-   and config files, and ColBERT skip list against the manifest. Check Pro
+   and config files, and ColBERT skip list against the manifest. Check builder-2
    MLX's Granite revision and snapshot inventory digest using the existing
-   Pro MLX snapshot verifier. Record the actual source, lockfile, model
+   builder-2 MLX snapshot verifier. Record the actual source, lockfile, model
    inventory and native runtime digests on each host. The generation
    fingerprint establishes compatibility across backends. The file digests
-   establish the input bytes. The manifest values come from the saved P3
-   preparation and Pro readiness receipts under
+   establish the input bytes. The manifest values come from the saved linux-host
+   preparation and builder-2 readiness receipts under
    `~/.local/state/gmax-remote-source/`.
-5. Collect P3 ONNX, Pro ONNX, and Pro MLX document vectors for the identical
+5. Collect linux-host ONNX, builder-2 ONNX, and builder-2 MLX document vectors for the identical
    chunk texts. All arms use ONNX ColBERT. Verify coverage, finite dense and
    pooled vectors, exact document token ID sequence, valid scales and
    signed-int8 lengths, and bind every output row to the frozen input ID.
@@ -149,7 +149,7 @@ The 2,584-row chunk artifact SHA-256 is
 #### Quality decision
 
 Use the same pinned Gmax `Searcher`, lexical index coverage and native
-scorer on P3 for all arms. Supply the saved encoder return values through
+scorer on linux-host for all arms. Supply the saved encoder return values through
 the searcher's injectable worker and call the existing model-free
 `rerankColbert` when its normal policy activates. Use exact vector search,
 the normal automatic rerank policy, a limit of 10, a maximum of three hits
@@ -166,10 +166,10 @@ gains and losses at ranks 1, 3, 5 and 10, and mean reciprocal rank (MRR) at
 10 for the combined set and each case group. Retain the returned top-10 IDs
 and inspect every newly missed answer against the saved stage membership.
 
-The P3 baseline must retrieve at least 24 of 32 answers at rank 10 or
+The linux-host baseline must retrieve at least 24 of 32 answers at rank 10 or
 better, including at least two of the four documentation answers. Below
-that floor the screen is inconclusive. Compare each Pro arm independently
-with P3. A candidate passes this screen only if it loses zero baseline
+that floor the screen is inconclusive. Compare each builder-2 arm independently
+with linux-host. A candidate passes this screen only if it loses zero baseline
 top-10 hits and its MRR@10 falls by at most 0.02 overall and at most 0.05
 within either the code or documentation subset. Improvements elsewhere
 cannot offset a newly missed top-10 answer. This is a small within-repo
@@ -199,102 +199,102 @@ unverified. The [ColBERT plan](colbert-backend-evaluation.md#current-disposition
 keeps the experiment deferred. It compares ONNX CPU with MPS ColBERT on
 released v0.26.96 indexing code, holding Granite CPU fixed. It has no
 completed warmup or timed indexing pass and supplies no result for the
-Pro Granite backend comparison above.
+builder-2 Granite backend comparison above.
 
 ### December 5 P3 versus Pro indexing timing
 
 A paired disposable-store screen used the same 16 non-anchor chunks from
-the frozen corpus and the LanceDB 0.42.1 candidate. P3 ran ONNX Granite and
-ColBERT locally. The Pro ran Granite on Metal and ColBERT on CPU, sending
-results back to P3 through the private tunnel. Each measured request included
+the frozen corpus and the LanceDB 0.42.1 candidate. linux-host ran ONNX Granite and
+ColBERT locally. The builder-2 ran Granite on Metal and ColBERT on CPU, sending
+results back to linux-host through the private tunnel. Each measured request included
 encoding, any transport, and the append to an already-created LanceDB table.
 
-| Phase | P3 local | Pro offload |
+| Phase | linux-host local | builder-2 offload |
 |---|---:|---:|
 | First batch after readiness | 1.643 s | 1.235 s |
 | Warm batch | 1.227 s | 0.384 s |
 
-The Pro processed the warm request in 0.350 s. Both arms wrote all 16 rows,
+The builder-2 processed the warm request in 0.350 s. Both arms wrote all 16 rows,
 and ColBERT token IDs matched. The minimum corresponding dense-vector
-cosine was 0.9753. P3's maximum owned RSS was 510 MiB, with zero owned swap.
-The Pro's maximum physical footprint was 1.20 GiB. Both guards confirmed
-cleanup. The first Pro attempt stopped before inference because the staged
+cosine was 0.9753. linux-host's maximum owned RSS was 510 MiB, with zero owned swap.
+The builder-2's maximum physical footprint was 1.20 GiB. Both guards confirmed
+cleanup. The first builder-2 attempt stopped before inference because the staged
 JavaScript needed the Gemma contract file alongside it. The corrected
-attempt used the completed P3 timing without rerunning that arm.
+attempt used the completed linux-host timing without rerunning that arm.
 
 The 3.2× warm result applies to this one batch. Retrieval quality on all 32
 labeled queries and sustained indexing throughput remain open. Production
 embedding remains local.
 
-### December 5 Mac Studio timing
+### December 5 builder-1 timing
 
-The Studio used the same pinned models, 16 chunks, MLX arm64 runtime and
+The builder-1 used the same pinned models, 16 chunks, MLX arm64 runtime and
 LanceDB 0.42.1 candidate. Its job account rejected SSH port forwarding with
 `administratively prohibited: open failed`. The offload attempt ended before
 submitting an embedding request. The same fixture then ran within a guarded
-Studio-owned process group, using local loopback and a disposable store.
+builder-1-owned process group, using local loopback and a disposable store.
 
-| Phase | Studio encoding | Pro encoding | Studio encoding and local write |
+| Phase | builder-1 encoding | builder-2 encoding | builder-1 encoding and local write |
 |---|---:|---:|---:|
 | First batch after readiness | 1.720 s | 1.168 s | 1.738 s |
 | Warm batch | 0.278 s | 0.350 s | 0.290 s |
 
-All 16 rows were written and ColBERT token IDs matched the Pro. The maximum
+All 16 rows were written and ColBERT token IDs matched the builder-2. The maximum
 absolute difference between corresponding dense-vector elements was 0.000981.
-Peak Studio footprint was 1.12 GiB and both Studio cohorts cleaned up. The
-Studio's compute took about 20% less time on the warm sample, with a slower
-first batch. This first run measured only Studio-local execution.
+Peak builder-1 footprint was 1.12 GiB and both builder-1 cohorts cleaned up. The
+builder-1's compute took about 20% less time on the warm sample, with a slower
+first batch. This first run measured only builder-1-local execution.
 
-The transport follow-up found two existing Studio routes. The tailnet
+The transport follow-up found two existing builder-1 routes. The tailnet
 service answered its health request as EmbeddingGemma 2. The Platform
 `embed-batch` lane targets Darwin ARM64, but the fixed Gmax entry creates an
 ONNX runtime. Neither route serves the Granite Metal and ColBERT CPU pair
-used in the Studio timing. The job account still has a recorded SSH
+used in the builder-1 timing. The job account still has a recorded SSH
 forwarding refusal. No inference was dispatched in this transport follow-up.
 
-#### P3-to-Studio end-to-end timing
+#### linux-host-to-builder-1 end-to-end timing
 
-The follow-up used a fixed, two-batch job over the Studio job account's
-existing SSH command channel. It did not require port forwarding. Studio
+The follow-up used a fixed, two-batch job over the builder-1 job account's
+existing SSH command channel. It did not require port forwarding. builder-1
 computed the same 16 embeddings with Granite on Metal and ColBERT on CPU.
-P3 received the vectors and wrote them to a disposable LanceDB index.
+linux-host received the vectors and wrote them to a disposable LanceDB index.
 
 | Warm batch, including transport and the index write | Time |
 |---|---:|
-| P3 local | 1.227 s |
+| linux-host local | 1.227 s |
 | M4 Pro offload | 0.384 s |
-| Mac Studio offload | 0.322 s |
+| builder-1 offload | 0.322 s |
 
-The Studio spent 0.279 s encoding. It saved 0.905 s versus P3 local and
-0.062 s versus the recorded Pro arm. The three arms matched row and token
-IDs. Both ends confirmed process cleanup, and P3 recorded zero owned swap.
-The temporary Studio runtime was removed. Production still routes locally.
+The builder-1 spent 0.279 s encoding. It saved 0.905 s versus linux-host local and
+0.062 s versus the recorded builder-2 arm. The three arms matched row and token
+IDs. Both ends confirmed process cleanup, and linux-host recorded zero owned swap.
+The temporary builder-1 runtime was removed. Production still routes locally.
 
 #### P3-to-Studio retrieval quality
 
 The paired screen scored all 32 labeled queries with the pinned Gmax
-Searcher, identical query features from P3, and separate disposable
+Searcher, identical query features from linux-host, and separate disposable
 LanceDB tables. Both tables held the same 2,584 chunks across 94 files.
 The document token IDs and lexical retrieval matched across arms.
 
-| Result | P3 local | Studio offload |
+| Result | linux-host local | builder-1 offload |
 |---|---:|---:|
 | Answer in the top 10 | 19/32 | 19/32 |
 | Answer ranked first | 6/32 | 4/32 |
 | Mean reciprocal rank at 10 | 0.2875 | 0.2476 |
 
-The screen is inconclusive because P3 retrieved fewer than the 24 answers
-required to validate the baseline. The Studio also lost one P3 top-10 answer
-and gained a different one. For `poll-exit`, the answer was second on P3.
-It dropped out of Studio vector retrieval, remained second in lexical
+The screen is inconclusive because linux-host retrieved fewer than the 24 answers
+required to validate the baseline. The builder-1 also lost one linux-host top-10 answer
+and gained a different one. For `poll-exit`, the answer was second on linux-host.
+It dropped out of builder-1 vector retrieval, remained second in lexical
 retrieval, and was excluded by the three-results-per-file cap. For
-`dead-lease`, the Studio moved the labeled answer from outside the top 10
-to third. Automatic reranking ran on 10 P3 queries and 9 Studio queries.
+`dead-lease`, the builder-1 moved the labeled answer from outside the top 10
+to third. Automatic reranking ran on 10 linux-host queries and 9 builder-1 queries.
 
-P3 captured the queries once. An operation guard observed supervisor swap
+linux-host captured the queries once. An operation guard observed supervisor swap
 after document batch 143 and cleaned up its no-swap workload. The first
 144 complete batches were retained and the final 18 captured in a fresh
-guarded window. Both disposable stores completed scoring, and the Studio
+guarded window. Both disposable stores completed scoring, and the builder-1
 runtime and model copies were removed. The comparison artifact SHA-256 is
 `6cc4759d33ba9fefd82f55c6322f03ad24a32cc0569162ceebf906c721f8ef50`.
 Keep production indexing local. A rollout decision needs a representative
@@ -302,7 +302,7 @@ baseline that clears the retrieval floor.
 
 ##### Local baseline diagnosis
 
-Replayed the 13 P3 misses from the saved query vectors and disposable
+Replayed the 13 linux-host misses from the saved query vectors and disposable
 index. All 13 reproduced their original top ten. Full stage traces
 explained where the labeled passages dropped out.
 
@@ -330,18 +330,18 @@ search workflows, with equivalent source passages labeled up front, for
 the next rollout decision. Keep the ten-result window, three-per-file cap
 and 24-answer floor fixed for that comparison.
 
-## Plan to improve P3 search and decide on Studio offload
+## Plan to improve linux-host search and decide on builder-1 offload
 
 **Goal.** Improve the results people see in Gmax and find out whether the
-Studio can speed up background indexing while preserving those results. The
-Studio's one warm batch took 0.322 s end to end versus 1.227 s on P3. The
+builder-1 can speed up background indexing while preserving those results. The
+builder-1's one warm batch took 0.322 s end to end versus 1.227 s on linux-host. The
 quality comparison is still inconclusive. The first change to investigate
 is how strong keyword matches lose rank after retrieval.
 
 ### 1. Find the smallest ranking fix
 
 - [x] Reuse the two disposable stores, the 32 saved query encodings, the full
-  traces for the 13 P3 misses, and the pinned Searcher. Keep the old results as
+  traces for the 13 linux-host misses, and the pinned Searcher. Keep the old results as
   the control. For the seven passages that reached final ranking, record the
   keyword rank, vector rank, combined score, any rerank score, structure
   penalties, and final rank. Put the labeled passage beside the results that
@@ -383,43 +383,43 @@ final-score adjustment.
   question. Check that the indexed chunks contain the credited passages in
   their displayed excerpts. Keep this set out of ranking development.
 - [x] Freeze the exact ranker, corpus, models and settings before the run.
-  Encode each question once on P3 and reuse those encodings with two
-  disposable indexes. Build one from P3 document vectors and one from Studio
+  Encode each question once on linux-host and reuse those encodings with two
+  disposable indexes. Build one from linux-host document vectors and one from builder-1
   document vectors. Reuse the saved vectors for unchanged inputs. Verify
   matching chunk IDs, keyword results and token IDs. Run the same focused
   comparison for both arms, then save per-question ranks and any lost answers.
-- [x] Apply the existing limits. P3 must find at least 24 of the 32 answers
+- [x] Apply the existing limits. linux-host must find at least 24 of the 32 answers
   in the top ten, including at least two of the four documentation answers.
-  The Studio must lose zero P3 top-ten answers. Its mean reciprocal rank at
+  The builder-1 must lose zero linux-host top-ten answers. Its mean reciprocal rank at
   ten may fall by at most 0.02 overall and 0.05 within either the code or
-  documentation group. A weak P3 baseline keeps the result inconclusive. A
-  Studio quality loss keeps production local even if the speedup holds.
+  documentation group. A weak linux-host baseline keeps the result inconclusive. A
+  builder-1 quality loss keeps production local even if the speedup holds.
 
 The [frozen questions](assets/pro-embedding-query-quality-20261205/studio-holdout-cases.json)
 were authored from Gmax workflows and checked against rendered excerpts
-before scoring. They are source-backed examples. P3 and Studio reused the
+before scoring. They are source-backed examples. linux-host and builder-1 reused the
 same 94-file corpus and fixed document vectors, with exact search and
-identical lexical results. P3 found **16/32** answers in the top ten,
-including **1/4** documentation answers. Studio found **18/32**, including
-**2/4** documentation answers. Studio gained three and lost `no-reuse`,
-which P3 had ranked seventh. Mean reciprocal rank rose from 0.2643 to
-0.2785. The result is **inconclusive** under the 24/32 P3 floor. The Studio
-also missed an answer P3 found. [Per-query results](assets/pro-embedding-query-quality-20261205/studio-holdout-results.json)
+identical lexical results. linux-host found **16/32** answers in the top ten,
+including **1/4** documentation answers. builder-1 found **18/32**, including
+**2/4** documentation answers. builder-1 gained three and lost `no-reuse`,
+which linux-host had ranked seventh. Mean reciprocal rank rose from 0.2643 to
+0.2785. The result is **inconclusive** under the 24/32 linux-host floor. The builder-1
+also missed an answer linux-host found. [Per-query results](assets/pro-embedding-query-quality-20261205/studio-holdout-results.json)
 
 ### 3. Verify the route that would run in production
 
 The fresh quality check did not clear the baseline floor. Leave route
 qualification and the canary pending until a new comparison passes.
 
-- [ ] Once quality passes, use the fixed Platform job to carry the Studio's
+- [ ] Once quality passes, use the fixed Platform job to carry the builder-1's
   Metal Granite and CPU ColBERT workload. The experiment used a bounded job
   over SSH, and the current production entry runs ONNX. Bind the prepared
-  Studio runtime to the reviewed source and exact model files. Keep the
+  builder-1 runtime to the reviewed source and exact model files. Keep the
   existing private transport, request validation, cancellation, and cleanup
-  rules. Foreground queries and all index writes stay on P3.
+  rules. Foreground queries and all index writes stay on linux-host.
 - [ ] Run a bounded disposable indexing trial through that route. Use the
-  same input for P3 local and Studio offload. Compare total time through the
-  write and P3 CPU cost for repeated batches. Include an ordinary update and
+  same input for linux-host local and builder-1 offload. Compare total time through the
+  write and linux-host CPU cost for repeated batches. Include an ordinary update and
   a worker refusal or interruption. Confirm the affected file stays queued,
   previously committed rows remain searchable, and a retry after confirmed
   cleanup writes the file once. A single warm batch does not establish the
@@ -449,50 +449,50 @@ The cap and final ranking were held fixed. Neither `seed-cutoff`
 those reserved places. No variant was promoted to a new quality
 comparison. [Replay results](assets/pro-embedding-query-quality-20261205/studio-keyword-cutoff-results.json)
 
-The [Studio rollout plan](gmax-studio-rollout.md#fresh-evaluation-and-local-routing-decision)
-owns the fresh evaluation and the decision to keep production on P3.
+The [builder-1 rollout plan](gmax-studio-rollout.md#fresh-evaluation-and-local-routing-decision)
+owns the fresh evaluation and the decision to keep production on linux-host.
 
 ### Apple Silicon server comparison design
 
-**Decision.** Can a private, reusable embedding server on the Pro return complete Granite Small and ColBERT results with lower P3 CPU use and competitive end-to-end latency? The reference is the saved 16-chunk P3 run below (2.34 s elapsed, 2.388 P3 CPU-seconds including guards). P3 keeps foreground queries and all index writes.
+**Decision.** Can a private, reusable embedding server on the builder-2 return complete Granite Small and ColBERT results with lower linux-host CPU use and competitive end-to-end latency? The reference is the saved 16-chunk linux-host run below (2.34 s elapsed, 2.388 linux-host CPU-seconds including guards). linux-host keeps foreground queries and all index writes.
 
-**Existing evidence.** The [Mac backend evaluation](colbert-backend-evaluation.md#historical-recenter--registrations-recovered-indexing-retry-pending) already measured warm ColBERT document and query inference, replayed stored outputs and screened 30 labeled questions. Warm batch-16 document inference favored MPS, individual queries favored ONNX, and both document backends retrieved 28/30 labeled answers in the top ten. The 81-file indexing experiment never reached a timed pass. MPS ColBERT and the existing MLX Granite dense server are separate implementations. None of those runs establishes P3-to-Pro hybrid service performance.
+**Existing evidence.** The [Mac backend evaluation](colbert-backend-evaluation.md#historical-recenter--registrations-recovered-indexing-retry-pending) already measured warm ColBERT document and query inference, replayed stored outputs and screened 30 labeled questions. Warm batch-16 document inference favored MPS, individual queries favored ONNX, and both document backends retrieved 28/30 labeled answers in the top ten. The 81-file indexing experiment never reached a timed pass. MPS ColBERT and the existing MLX Granite dense server are separate implementations. None of those runs establishes linux-host-to-Pro hybrid service performance.
 
 | Proposed owner | Work and handoff |
 | --- | --- |
-| Mac worker and containment | Confirm the named Pro, native arm64 execution, scoped worker admission, private authenticated access, cached model identities and available memory. Prepare a loopback endpoint behind an owned tunnel, one request in flight, fixed model selection and bounded shutdown. Preserve other sessions and registration files. Hand the launch and cleanup procedure to the sole run owner. |
+| Mac worker and containment | Confirm the named builder-2, native arm64 execution, scoped worker admission, private authenticated access, cached model identities and available memory. Prepare a loopback endpoint behind an owned tunnel, one request in flight, fixed model selection and bounded shutdown. Preserve other sessions and registration files. Hand the launch and cleanup procedure to the sole run owner. |
 | Embedding runtime | Prepare two explicitly identified hybrid configurations behind the same request contract. Baseline: current production ONNX CPU Granite and ColBERT in reusable sessions. Apple GPU candidate: existing MLX Granite dense endpoint with the same ONNX ColBERT. Bind model and tokenizer identities, preserve row order and return dense, pooled, packed tokens, scales and token IDs. Keep candidate results isolated from production indexes. |
-| P3 client and measurement | Reuse the exact 16 real source texts, digest and saved local outputs from the paired comparison. Implement the bounded client path and timing capture. This agent alone runs live requests after both preparation owners hand off. Record startup, first and warm request latency, P3 whole-unit CPU, server processing time, host memory including observable Metal allocations, and confirmed shutdown. |
+| linux-host client and measurement | Reuse the exact 16 real source texts, digest and saved local outputs from the paired comparison. Implement the bounded client path and timing capture. This agent alone runs live requests after both preparation owners hand off. Record startup, first and warm request latency, linux-host whole-unit CPU, server processing time, host memory including observable Metal allocations, and confirmed shutdown. |
 
-**Shared proposed execution budget.** One focused experiment invocation. Run the two configurations consecutively in fresh owned server windows. For each, time startup through readiness and the first valid response, then send the identical batch once more to the same process. Four requests total, 16 chunks each. Verify session/model reuse, actual device/backend, input hash and terminal cleanup. Compare warm request latency separately from cold startup. Capture each arm's full P3 CPU cost and its warm request cost separately. Keep the existing 180-second window, two-core CPU budget, 2 GiB owned memory cap and 8 GiB host floor. P3 uses its no-swap guard. The Mac owner must establish what the native guard can account for on unified memory before admitting the GPU arm. If an arm cannot be contained or its cached model is unavailable, record the specific gap and finish the other admissible work.
+**Shared proposed execution budget.** One focused experiment invocation. Run the two configurations consecutively in fresh owned server windows. For each, time startup through readiness and the first valid response, then send the identical batch once more to the same process. Four requests total, 16 chunks each. Verify session/model reuse, actual device/backend, input hash and terminal cleanup. Compare warm request latency separately from cold startup. Capture each arm's full linux-host CPU cost and its warm request cost separately. Keep the existing 180-second window, two-core CPU budget, 2 GiB owned memory cap and 8 GiB host floor. linux-host uses its no-swap guard. The Mac owner must establish what the native guard can account for on unified memory before admitting the GPU arm. If an arm cannot be contained or its cached model is unavailable, record the specific gap and finish the other admissible work.
 
-**Decision rules.** Require all 16 rows, finite unit dense/pooled vectors of the expected dimensions, exact token IDs and valid packed lengths/scales on every response. Report exact agreement and worst per-row deviations from the saved reference; compare cold and warm outputs as well. For MLX dense, report cosine and absolute drift separately from the unchanged ColBERT outputs. Treat dense drift as a reason for a subsequent retrieval-quality decision before any index uses it. Favor the service for further evaluation only if the warm path beats the recorded local elapsed time and reduces P3 CPU on a comparable boundary. Otherwise keep local routing and identify the measured bottleneck. A single paired sample supports a screening decision only. An MPS ColBERT port, sustained throughput trial and production rollout are separate proposals.
+**Decision rules.** Require all 16 rows, finite unit dense/pooled vectors of the expected dimensions, exact token IDs and valid packed lengths/scales on every response. Report exact agreement and worst per-row deviations from the saved reference; compare cold and warm outputs as well. For MLX dense, report cosine and absolute drift separately from the unchanged ColBERT outputs. Treat dense drift as a reason for a subsequent retrieval-quality decision before any index uses it. Favor the service for further evaluation only if the warm path beats the recorded local elapsed time and reduces linux-host CPU on a comparable boundary. Otherwise keep local routing and identify the measured bottleneck. A single paired sample supports a screening decision only. An MPS ColBERT port, sustained throughput trial and production rollout are separate proposals.
 
 ### November 19, 2026 UTC — paired comparison on Gmax source
 
-**Keep background indexing local on P3.** With 16 chunks, the maximum for one normal client request, sending work to the Dell added 118.83 seconds of elapsed time and consumed 0.259 more P3 CPU-seconds including the guards.
+**Keep background indexing local on linux-host.** With 16 chunks, the maximum for one normal client request, sending work to the Dell added 118.83 seconds of elapsed time and consumed 0.259 more linux-host CPU-seconds including the guards.
 
-| Same 16 inputs | Local P3 ONNX | P3 client using Dell |
+| Same 16 inputs | Local linux-host ONNX | linux-host client using Dell |
 | --- | ---: | ---: |
 | Command elapsed, including model or client startup | 2.34 s | 121.17 s |
-| Total P3 CPU, entire systemd unit including guards and descendants | 2.388 s | 2.647 s |
-| P3 command and descendants only, user + system CPU | 2.31 s | 2.24 s |
+| Total linux-host CPU, entire systemd unit including guards and descendants | 2.388 s | 2.647 s |
+| linux-host command and descendants only, user + system CPU | 2.31 s | 2.24 s |
 
-Gmax's chunker produced 97 chunks from `src/lib/index/chunker.ts` at `eb6b11bc`. The sample took 16 evenly spaced positions including both ends and used the indexer's formatted embedding text (20,205 UTF-8 bytes total). Both arms consumed identical texts and matching model files. Each ran once in a fresh process under the same P3 limits. The local arm used the CPU Granite Small and ColBERT implementations. The remote arm used the normal P3 client and verified Windows runtime. Timing excludes shared input preparation and index writes. A running local indexing worker may already have loaded its models.
+Gmax's chunker produced 97 chunks from `src/lib/index/chunker.ts` at `eb6b11bc`. The sample took 16 evenly spaced positions including both ends and used the indexer's formatted embedding text (20,205 UTF-8 bytes total). Both arms consumed identical texts and matching model files. Each ran once in a fresh process under the same linux-host limits. The local arm used the CPU Granite Small and ColBERT implementations. The remote arm used the normal linux-host client and verified Windows runtime. Timing excludes shared input preparation and index writes. A running local indexing worker may already have loaded its models.
 
-All 16 dense vectors, pooled vectors, token ID sequences, packed int8 vectors and scales matched exactly across 5,871 tokens. The Dell native job occupied 30.30 seconds, including runtime validation, inference and disposal. Both P3 arms passed their guards, the Dell confirmed terminal cleanup, and the client released custody.
+All 16 dense vectors, pooled vectors, token ID sequences, packed int8 vectors and scales matched exactly across 5,871 tokens. The Dell native job occupied 30.30 seconds, including runtime validation, inference and disposal. Both linux-host arms passed their guards, the Dell confirmed terminal cleanup, and the client released custody.
 
-The earlier one-chunk request spent 96.0 seconds outside its reported 29.7-second native job. The transport log recorded 25.0 seconds of synchronization (including 9.4 seconds for job code, 10.0 seconds for the transfer ownership check and 1.3 seconds uploading), 24.1 seconds starting the run, 3.7 seconds fetching the run log and 2.6 seconds removing the run. Approximately 41 seconds remain outside those named intervals. The full-batch request also spent about 91 seconds outside its native job. Upload bandwidth alone cannot explain this latency. These two observations do not establish sustained throughput or Mac Pro performance.
+The earlier one-chunk request spent 96.0 seconds outside its reported 29.7-second native job. The transport log recorded 25.0 seconds of synchronization (including 9.4 seconds for job code, 10.0 seconds for the transfer ownership check and 1.3 seconds uploading), 24.1 seconds starting the run, 3.7 seconds fetching the run log and 2.6 seconds removing the run. Approximately 41 seconds remain outside those named intervals. The full-batch request also spent about 91 seconds outside its native job. Upload bandwidth alone cannot explain this latency. These two observations do not establish sustained throughput or builder-2 performance.
 
-Private P3 evidence: `~/.local/state/gmax-remote-source/compare-16-ptUCa0qG/` contains the input selection, runner, per-arm times and guards, and `agreement.json`. Normal client terminal receipt: `~/.gmax/remote-embedding-records/4e980c48-0797-41a5-ae29-9f75f1b85130/terminal.json`. Worker transport log: Platform `tmp/gmax-jobs/009d38d4aca44b0f826b9d27832b890c.transport.log`.
+Private linux-host evidence: `~/.local/state/gmax-remote-source/compare-16-ptUCa0qG/` contains the input selection, runner, per-arm times and guards, and `agreement.json`. Normal client terminal receipt: `~/.gmax/remote-embedding-records/4e980c48-0797-41a5-ae29-9f75f1b85130/terminal.json`. Worker transport log: Platform `tmp/gmax-jobs/009d38d4aca44b0f826b9d27832b890c.transport.log`.
 
 ### First normal Dell completion
 
-**On November 19 UTC, the normal P3 client received and validated one hybrid embedding from the Windows Dell in 125.7 seconds.** The worker used Granite Small and ColBERT from the verified cache for runtime `eb6b11bc` and generation `8e2958f0`. Production indexing continues to use its local route. The Mac Pro has no embedding qualification from this run.
+**On November 19 UTC, the normal linux-host client received and validated one hybrid embedding from the Windows Dell in 125.7 seconds.** The worker used Granite Small and ColBERT from the verified cache for runtime `eb6b11bc` and generation `8e2958f0`. Production indexing continues to use its local route. The builder-2 has no embedding qualification from this run.
 
-The single synthetic chunk returned a 384-dimensional dense vector, a 48-dimensional pooled vector and 25 ColBERT token vectors (1,200 packed bytes). The dense and pooled norms were both within 0.000001 of 1. The native job ran for 29.7 seconds and reached 750 MiB peak committed memory. The client accepted the result before its 180-second deadline and released custody. Both P3 guards drained and removed their cgroups, with zero owned swap and zero cleanup errors. This run measured one cold request. It did not compare against local inference or establish steady-state throughput.
+The single synthetic chunk returned a 384-dimensional dense vector, a 48-dimensional pooled vector and 25 ColBERT token vectors (1,200 packed bytes). The dense and pooled norms were both within 0.000001 of 1. The native job ran for 29.7 seconds and reached 750 MiB peak committed memory. The client accepted the result before its 180-second deadline and released custody. Both linux-host guards drained and removed their cgroups, with zero owned swap and zero cleanup errors. This run measured one cold request. It did not compare against local inference or establish steady-state throughput.
 
-| Evidence on P3 | Receipt |
+| Evidence on linux-host | Receipt |
 | --- | --- |
 | Client result and outer guard | `~/.local/state/gmax-remote-source/current-handover-BRssjWDJ/{inference,sender-guard}.json` |
 | Normal terminal response, worker identity and inner guard | `~/.gmax/remote-embedding-records/d7e9992f-f0ed-40b2-bc55-342f8ebbf829/{terminal,identity,guard}.json` |
@@ -502,7 +502,7 @@ The single synthetic chunk returned a 384-dimensional dense vector, a 48-dimensi
 ### October 30 baseline
 
 The goal
-remains one background dense+ColBERT offload path while P3 keeps foreground query
+remains one background dense+ColBERT offload path while linux-host keeps foreground query
 encoding, parsing/reuse, revision validation and the authoritative Lance/FTS writer.
 The source is integrated locally, unreleased and not production-activated.
 
@@ -511,19 +511,19 @@ The source is integrated locally, unreleased and not production-activated.
 | Prepared Windows cache | Full hash, native PE, readonly/access and alias verification passed in 40.202s: 17,642 files, 1.2539 GB hashed, 37,046 ACL checks. e025 manifest/DC7 runtime/7d2 dependencies and models are reusable. | Preparation summary (private record) |
 | Matching-model execution | 2 historical requests: the first failed before model entry; the second loaded dense+ColBERT and produced 1 validated row (384 dense, 48 pooled, 25 tokens/1,200 packed bytes). | Actual model result and limits (private record), validated output summary (private record) |
 | Normal client handover |Still incomplete. The original client reported a task-wait timeout. Artifact recovery did not retroactively pass the request or accept expired output into live state. Native final resource flags/peaks were discarded by the old timeout branch and cannot be inferred from project exit0. | Original client outcome (private record), complete receipt (private record) |
-| Ownership and cleanup |Exact task Missing, owned processes/children/reservations 0, local sender lock removed and custody reconciled; all local groups removed. P3 sender guard passed 163.598s with zero owned swap/OOM. | Cleanup (private record), custody (private record), local guard (private record) |
+| Ownership and cleanup |Exact task Missing, owned processes/children/reservations 0, local sender lock removed and custody reconciled; all local groups removed. linux-host sender guard passed 163.598s with zero owned swap/OOM. | Cleanup (private record), custody (private record), local guard (private record) |
 
 ### Contracts and ownership references
 
 - [Gmax private worker boundary](../remote-embedding-worker.md) owns the fixed
-  request, offline cache, factory and P3/worker division of responsibility.
+  request, offline cache, factory and linux-host/worker division of responsibility.
 - Source integration and commit map (private record)
   connects the protocol, sender, executor, model cache roots and worker adapters.
   [Local worker tasks](gmax-local-workers.md) covers developer build/test/package
   tasks, not authorization for production embedding or a new inference budget.
 - [Linux operational guard procedure](../../CLAUDE.md#guarded-local-operational-commands)
   and revision 5 source/evidence (private record)
-  cover the owned P3 controller. No actual recovery event was observed; the earlier
+  cover the owned linux-host controller. No actual recovery event was observed; the earlier
   running-process missing-VmRSS cause remains unknown. Persistent/malformed/
   permission/identity errors still fail closed.
 - In the separate **Platform repository**, `scripts/lib/gmax-embedding-worker.md`
@@ -552,7 +552,7 @@ established by this one recovered result. SSH lifetime, ACL/private replacement,
 cache-root and loader repairs are retained history, not fresh preparation gates.
 Earlier possible shared-hardlink ACL effects remain unmeasured; no broad reset ran.
 
-Public/P3 Gmax 0.26.110 remains the delivered baseline, with health confirmed only
+Public/linux-host Gmax 0.26.110 remains the delivered baseline, with health confirmed only
 at its [retained handover](assets/mcp-cleanup-release-20261029/isolated-guard/completion.md),
 not rechecked here. Power-saver and NetworkManager WOL persistence are complete;
 Ethernet/PCI wake state was retained, while driver/BIOS/physical wake acceptance
@@ -576,27 +576,27 @@ No release, continuous activation, Mac/MLX work, new agent or operational batch
 is selected or queued by this saved continuation. Pending saved prompts remain
 untouched. The sections below are retained dated history, not parallel work queues.
 
-### November 19, 2026 UTC: P3 admission stopped before dispatch
+### November 19, 2026 UTC: linux-host admission stopped before dispatch
 
-The selected one-request continuation stopped at 02:27:09 UTC on P3. The sender guard recorded `memory controller not delegated` before starting the client (`commandStarted: false`). The transient unit requested delegation and placed the supervisor in a subgroup, but its parent did not expose the enabled memory controller the guard requires. No inference request reached the Dell, and the guard reported zero cleanup errors. The October Windows timeout remains the most recent dispatched result.
+The selected one-request continuation stopped at 02:27:09 UTC on linux-host. The sender guard recorded `memory controller not delegated` before starting the client (`commandStarted: false`). The transient unit requested delegation and placed the supervisor in a subgroup, but its parent did not expose the enabled memory controller the guard requires. No inference request reached the Dell, and the guard reported zero cleanup errors. The October Windows timeout remains the most recent dispatched result.
 
-P3 receipt: `~/.local/state/gmax-remote-source/normal-handover-AkTh3iyS/sender-guard.json`. The next setup step is to verify memory-controller delegation inside a fresh, operation-owned unit without submitting a request. Preserve the original refusal and all sender limits.
+linux-host receipt: `~/.local/state/gmax-remote-source/normal-handover-AkTh3iyS/sender-guard.json`. The next setup step is to verify memory-controller delegation inside a fresh, operation-owned unit without submitting a request. Preserve the original refusal and all sender limits.
 
-### November 19, 2026 UTC: empty P3 admission verified
+### November 19, 2026 UTC: empty linux-host admission verified
 
 The new `scripts/guard-local-unit.sh` starts a uniquely named user service, places its supervisor in a subgroup and enables the memory controller for children of that service. The first wrapper invocation exited before launching the guard. Disabling systemd argument expansion preserved the shell's unit-identity check. The corrected invocation admitted `/usr/bin/true` with a 2 GiB memory limit, zero permitted swap and grouped OOM handling. The payload exited zero, the cohort drained, and the guard removed its cgroup with zero cleanup errors. Receipt: `~/.local/state/gmax-remote-source/guard-empty-pX2Ik0iF/guard.json`. The Dell client completion is still pending.
 
 ### November 19, 2026 UTC: normal Dell failure receipt returned
 
-P3 submitted one request (`a907cad4-16ef-4351-8a6c-2a5539bb6ad7`). The Dell worker exited 75 with `remote embedding artifacts: prepared identity differs` and produced no artifact. Its terminal failure and confirmed cleanup returned within 110.2 seconds. The sender guard passed, both local cgroups drained and were removed, and the client released custody. The outer operation recorded the failed client exit. This run establishes delivery of a failure receipt; successful vector handover remains open.
+linux-host submitted one request (`a907cad4-16ef-4351-8a6c-2a5539bb6ad7`). The Dell worker exited 75 with `remote embedding artifacts: prepared identity differs` and produced no artifact. Its terminal failure and confirmed cleanup returned within 110.2 seconds. The sender guard passed, both local cgroups drained and were removed, and the client released custody. The outer operation recorded the failed client exit. This run establishes delivery of a failure receipt; successful vector handover remains open.
 
-The same prepared manifest and runtime commit (`dc7f3b03`) were used as in October. The request identities differ only in the artifact digest: October `6bda6006…`, current sender `a3498f4a…`. The preprocessing definition hashed by the current sender changed for both Granite and ColBERT. The next compatibility step is to align the prepared worker runtime and assets with P3's current embedding generation before another request. Keep the identity check intact. P3 receipts: `~/.local/state/gmax-remote-source/normal-handover-S1ExXqPO/` and `~/.gmax/remote-embedding-records/a907cad4-16ef-4351-8a6c-2a5539bb6ad7/`.
+The same prepared manifest and runtime commit (`dc7f3b03`) were used as in October. The request identities differ only in the artifact digest: October `6bda6006…`, current sender `a3498f4a…`. The preprocessing definition hashed by the current sender changed for both Granite and ColBERT. The next compatibility step is to align the prepared worker runtime and assets with linux-host's current embedding generation before another request. Keep the identity check intact. linux-host receipts: `~/.local/state/gmax-remote-source/normal-handover-S1ExXqPO/` and `~/.gmax/remote-embedding-records/a907cad4-16ef-4351-8a6c-2a5539bb6ad7/`.
 
 ### November 19, 2026 UTC: current Dell cache prepared and verified
 
 The Windows job prepared 10 model files and 16,818 dependency files from Gmax runtime `eb6b11bc`. The frozen install initially hit a Windows access error in the shared pnpm store. Platform `f9cc5f0b25` uses a per-lockfile store and copies the package files so sealing this cache does not affect another installation. The successful attempt exited zero and released its reservation.
 
-The verifier bound the cache to the committed lockfile, Windows Node version, model generation, preparation marker and producer receipt (Platform `5f346b28ec`). It verified 17,776 files totaling 1,271,828,606 bytes and both AMD64 ONNX Runtime binaries. The manifest SHA-256 is `8162750f9a1ed9d59b59e31313fc20a43eb2cf7814f20147bdab972905f71ebf`. The native job confirmed cleanup, the verifier removed its temporary files, and the P3 guard drained and recorded zero owned swap. P3 evidence is in `~/.local/state/gmax-remote-source/current-preparation-mzREv8ZB/`, including `prep-store.json`, `ready.json` and their guard receipts.
+The verifier bound the cache to the committed lockfile, Windows Node version, model generation, preparation marker and producer receipt (Platform `5f346b28ec`). It verified 17,776 files totaling 1,271,828,606 bytes and both AMD64 ONNX Runtime binaries. The manifest SHA-256 is `8162750f9a1ed9d59b59e31313fc20a43eb2cf7814f20147bdab972905f71ebf`. The native job confirmed cleanup, the verifier removed its temporary files, and the linux-host guard drained and recorded zero owned swap. linux-host evidence is in `~/.local/state/gmax-remote-source/current-preparation-mzREv8ZB/`, including `prep-store.json`, `ready.json` and their guard receipts.
 
 ## Windows cache verified; one request failed before model loading
 
@@ -618,7 +618,7 @@ Earlier sections and failed receipts below are dated history, not current readin
 > [the current stopping point](#remote-embedding-stopping-point); it is not a queued batch.
 
 The goal is one working background dense+ColBERT offload path, with foreground
-query encoding and authoritative parsing/reuse/Lance/FTS writes staying on P3.
+query encoding and authoritative parsing/reuse/Lance/FTS writes staying on linux-host.
 Windows preparation is **verified**, not an unfinished cache-install task. The
 remaining critical path is actual use of loader correction `349c4604f6` and
 sender setup/result collection fitting the existing total180s. One earlier
@@ -638,7 +638,7 @@ The next proposed batch is finite and is **not authorized by this docs recenter*
    integrity/access checks; a directory or marker alone never proves validity.
 2. Once that batch is expressly selected, one end-to-end owner submits exactly
    **one** small real request with1–2 short synthetic chunks through the complete
-   P3 sender/Windows executor/result path. Its selected dense+ColBERT model load
+   linux-host sender/Windows executor/result path. Its selected dense+ColBERT model load
    is part of that future selection. Setup, transport, execution, result capture
    and cleanup share the absolute180s, without phase resets. Preserve hard2GiB,
    CPU2, nice10/below-normal,8GiB floor, local swap0/oom.group1 and Windows owned
@@ -656,7 +656,7 @@ The next proposed batch is finite and is **not authorized by this docs recenter*
    result succeeded. No publication, continuous background activation, Mac route
    admission, MLX work or model migration is included.
 
-Public/P3 Gmax0.26.110 remains the deployed baseline, last confirmed ready/open/
+Public/linux-host Gmax0.26.110 remains the deployed baseline, last confirmed ready/open/
 active in its delivery record and not rechecked here. This feature is local,
 unreleased and inactive. Power-saver and WOL configuration/persistence work are
 complete and unchanged; physical wake/BIOS behavior is untested. The noise
@@ -825,7 +825,7 @@ tracked summary strips provider serialization and retains its original hash.
 The current blocker is native launcher/result reconciliation, not source-copy
 reuse or an unqualified placeholder. The safety stop remains, with no automatic
 extra window, compile/test, model load, inference retry, release or activation.
-P3 power-saver/WOL, old cache, unrelated jobs/dirty/index/history remain preserved.
+linux-host power-saver/WOL, old cache, unrelated jobs/dirty/index/history remain preserved.
 
 
 ## Corrected SSH metadata passed; dependency preparation deadline stopped batch
@@ -875,7 +875,7 @@ are the continuation record. The current blocker is the actual deadline stop,
 not capacity, a failed compile or another retained-SSH-child claim. Preparation
 and the single real dense+ColBERT batch remain incomplete. No automatic retry,
 release, activation, Mac work or fan/noise/parity claim follows this record.
-P3 power-saver/WOL and unrelated dirty/index/private work remain preserved.
+linux-host power-saver/WOL and unrelated dirty/index/private work remain preserved.
 
 
 ## Operation-owned SSH correction completed locally, unexercised
@@ -907,7 +907,7 @@ limits, first-trigger records, PID/cgroup fencing and empty-cohort requirement
 are unchanged. No shared master/socket was killed/removed by this repair.
 
 Dell assets staged0 and inference jobs0 remain. No automatic new preparation
-window, retry, test, compile, release or activation is started. P3 power-saver/WOL,
+window, retry, test, compile, release or activation is started. linux-host power-saver/WOL,
 public110, unrelated dependencies/query work and all other index entries are
 preserved. Exact repair receipt (private record) records scope and local commits.
 
@@ -954,7 +954,7 @@ small384d dense+ColBERT model/tokenizer bytes, Windows dependencies/native helpe
 and read-only manifest closure before the single still-unstarted real batch.
 No automatic retry, extra test/compile, model load, route switch or release is
 queued. Numeric/token/native parity and noise benefit remain unmeasured.
-P3 product110, power-saver, WOL, stores, Mac roster and client settings are untouched.
+linux-host product110, power-saver, WOL, stores, Mac roster and client settings are untouched.
 
 
 ## Recenter: Dell-win first, source complete but runtime unproven
@@ -963,9 +963,9 @@ P3 product110, power-saver, WOL, stores, Mac roster and client settings are unto
 
 **On track for the selected source milestone; not ready to publish or claim
 working offload.** The goal is background **dense plus ColBERT** inference on a
-trusted worker, with local foreground search and P3 parsing/reuse/source fences,
+trusted worker, with local foreground search and linux-host parsing/reuse/source fences,
 leases and sole store-write authority preserved. Local remains default; remote
-outages never silently move inference back onto P3. Quiet operation is a separate
+outages never silently move inference back onto linux-host. Quiet operation is a separate
 host outcome, not a promised consequence of this feature.
 
 - **Done:** source integration `6346da3`, contained dependency closure `2575c91`,
@@ -988,7 +988,7 @@ host outcome, not a promised consequence of this feature.
    kernel cap, no-job-swap and existing CPU/RSS/deadline/host/cleanup limits.
    A failure yields diagnostics and in-scope corrections, not an automatic loop.
 2. **Only if it passes**, prepare the existing **dell-win** fixed task using the
-   exact committed runtime/lock/dependencies and P3's matching published embedding
+   exact committed runtime/lock/dependencies and linux-host's matching published embedding
    generation, model/tokenizer hashes and read-only cache permissions. Determine
    supplied asset availability then; none has been observed here. Necessary
    worker bundle/C# helper artifact preparation is a distinct production runtime
@@ -996,7 +996,7 @@ host outcome, not a promised consequence of this feature.
    qualification campaign**. Include it explicitly in that later batch's scope.
 3. Only under later explicit authorization for the exact models/resources, run
    **one small real dense+ColBERT batch**, retaining result identity, token/numeric
-   comparison against the matching P3 representation and terminal/resource/cleanup
+   comparison against the matching linux-host representation and terminal/resource/cleanup
    evidence. No broad corpus, matrix, retry, release or permanent route switch is
    implied. Any missing same-artifact comparison input is an exact setup fact to
    resolve, not permission to invent parity or launch a baseline campaign.
@@ -1004,11 +1004,11 @@ host outcome, not a promised consequence of this feature.
 
 This is one proposed bounded path through results/docs, not permission to execute
 any step now or a new reviewer/audit/export gate. Mac/MLX stay outside the Dell
-critical path: Mac source exists, but Air is off and Pro's xcode/device roster
+critical path: Mac source exists, but builder-3 is off and builder-2's xcode/device roster
 still does not admit embedding; sampled Mac CPU throttling is not Windows
 logical-CPU affinity. Existing MLX is dense-only, not the ColBERT replacement.
 
-P3 remains this local machine, on completed110 with rollback109. Power-saver's
+linux-host remains this local machine, on completed110 with rollback109. Power-saver's
 last retained24 EPP values were `power`; one user quiet report is not a new
 acoustic measurement. WOL magic64 applied/saved with `Unsaved=false` and PCI wake
 enabled is closed host work; driver/backing-YAML/BIOS/physical-wake limits are
@@ -1050,7 +1050,7 @@ validated head `aba2703` and corrected-unrerun source `153d6f9`. No additional
 invocation, remote action, model load, release, activation or push is queued.
 Prepared assets/read-only cache permissions, actual daemon delegation, route
 admission and real token/numeric/native compatibility remain operator/runtime
-inputs. P3 power-saver/WOL and local-default routing are unchanged; no fan gain.
+inputs. linux-host power-saver/WOL and local-default routing are unchanged; no fan gain.
 
 
 ## Remote embedding source integration completed locally
@@ -1065,7 +1065,7 @@ commit chain and remaining operator inputs (private record) are the complete han
 
 Default routing and foreground query encoding remain local. Explicit remote
 background routing sends only changed formatted chunks, at most16 per job and
-one active remote file. P3 retains parsing, reuse, source/policy revalidation,
+one active remote file. linux-host retains parsing, reuse, source/policy revalidation,
 leases and the only Lance/FTS writer. The fixed sender caches committed source
 once, persists inner/outer job identity before execution, records native task
 identity when returned, clips deadlines and awaits terminal/cleanup evidence.
@@ -1076,8 +1076,8 @@ Windows uses the existing native Job Object with pre-resume2-CPU affinity,
 below-normal priority,2GiB committed-memory bound, sampled aggregate RSS and
 8GiB memory floor. Mac has an owned process-group adapter with nice10,
 sampled RSS/floor/deadline and average2-core CPU-time throttling, **not affinity
-or a hard kernel CPU cap**. Linux no-swap isolation protects only the P3 sender.
-Mac roster admission is unchanged: Pro remains xcode/device-only and Air off.
+or a hard kernel CPU cap**. Linux no-swap isolation protects only the linux-host sender.
+Mac roster admission is unchanged: builder-2 remains xcode/device-only and builder-3 off.
 
 **Source-only completion:** no tests, syntax checks, typechecks, compilation,
 builds, model loads, remote probes or activation ran. Fake fixtures are source,
@@ -1090,9 +1090,9 @@ rollback109, power-saver and completed WOL configuration remain unchanged;
 core8 config/direct8 versus last parent329/full28 remains historical evidence.
 This source batch is finished; no further operation is started or queued.
 
-## Historical planning and quiet-P3 context
+## Historical planning and quiet-host context
 
-The [quiet-P3 recenter](gmax-delivery.md#recenter-quiet-p3-finish-wol-closure-before-optional-offload)
+The [quiet-host recenter](gmax-delivery.md#recenter-quiet-p3-finish-wol-closure-before-optional-offload)
 originally put one proposed WOL readback/persistence closure ahead of optional embedding
 work. Power-saver was selected again; no new acoustic result or measured
 embedding-offload benefit is claimed. That planning snapshot preceded the
@@ -1101,7 +1101,7 @@ completed source-only work above; it is retained as historical context.
 The earlier bounded 16-chunk dell-win design below is the prepared v1 proposal,
 not an activated worker or a mandate to reload models per job indefinitely.
 The user also discussed Mac MLX and proposed agent ownership. Three **proposed**
-spins are: P3 contract/routing/integration; matching-model Mac+dell-win worker
+spins are: linux-host contract/routing/integration; matching-model Mac+dell-win worker
 backend; source-only MLX dense+ColBERT compatibility assessment. None is launched
 or authorized to load a large model by this documentation update.
 
@@ -1110,7 +1110,7 @@ serves dense vectors only; it does not replace the ColBERT representation. Exact
 model/tokenizer/normalization identity and cross-platform numerics still matter.
 Persistent model reuse versus the prepared bounded job's cold-load cost remains
 a design decision to settle in that selected work, without silently migrating
-models or introducing a hot local fallback. The settled P3 writer, reuse, fencing,
+models or introducing a hot local fallback. The settled linux-host writer, reuse, fencing,
 background-only routing and local foreground-query boundaries below remain.
 No new backend experiment, release, service or worker activation is queued.
 
@@ -1126,12 +1126,12 @@ are part of this documentation batch.
 Released 0.26.110/source `920afc5419ea65bc314833a79b6c09600e1cc556` forks local
 processes in `src/lib/workers/pool.ts:190`. The child reads/parses/skeletonizes
 files, skips reusable chunks and computes dense plus ColBERT representations
-in `src/lib/workers/orchestrator.ts:298,374,393`. P3's batch processor supplies
+in `src/lib/workers/orchestrator.ts:298,374,393`. linux-host's batch processor supplies
 reuse keys, revalidates the file after work and writes vectors at
 `src/lib/index/batch-processor.ts:648,665,836`. Those ownership boundaries stay.
 The MLX client is localhost-only and dense-only
 (`src/lib/workers/embeddings/mlx-client.ts:11,245`); changing its address alone
-would leave ColBERT on P3 and would not establish authenticated fleet inference.
+would leave ColBERT on linux-host and would not establish authenticated fleet inference.
 
 The retained passive window, October 29 at 12:44:03–12:44:13 UTC, measured Gmax
 at 0.872 core, including its entire child at 0.351 core, versus about 6.26 busy
@@ -1196,7 +1196,7 @@ creating an ONNX session; it establishes configuration, not loaded readiness.
    CLI/user-requested full index/rebuild. Foreground query encoding and reranking
    retain their existing local route.
    Do not use this setting as an excuse to start/index another repo.
-2. P3 retains file reads, containment, chunk/skeleton construction, formatting,
+2. linux-host retains file reads, containment, chunk/skeleton construction, formatting,
    content hashes, reuse lookup and filling, native stores, writes and leases.
    `processFile` carries a background-route tag and task attempt fence from its
    existing caller. Only chunks absent from reuse go remote. A fully reused
@@ -1228,14 +1228,14 @@ creating an ONNX session; it establishes configuration, not loaded readiness.
 6. Fixed `embeddings.json` artifact: matching IDs/digests/fingerprint, ordered
    results with dense float32 vectors, signed-int8 packed ColBERT bytes in
    canonical base64, positive finite scales, pooled float32 vectors and integer
-   token IDs. Dense dimension must equal P3 generation; token count ≤512;
+   token IDs. Dense dimension must equal linux-host generation; token count ≤512;
    packed byte length must exactly equal token count × declared ColBERT width
    from the prepared artifact contract. No duplicate/missing/unrequested IDs,
    extra arrays, NaN/Infinity or malformed base64. Cap decoded result at 8 MiB
    and serialized artifact at 12 MiB; validate before allocation/commit. Do not
    put vectors in the existing small terminal-status/log fields.
 7. Inference uses the identical prepared ONNX Granite model and ColBERT int8
-   model, tokenizer assets, quantization and pinned ONNX runtime as P3's active
+   model, tokenizer assets, quantization and pinned ONNX runtime as linux-host's active
    generation. Require the existing generation fingerprint **and** a digest of
    the exact model/tokenizer files, preprocessing contract and runtime revision;
    matching architecture names or dimensions alone are insufficient. V1 refuses
@@ -1251,7 +1251,7 @@ in the worker's dedicated, read-only, prepared model cache; no download on a
 background request. They load once per admitted job and are disposed on terminal
 exit. Dependency/runtime preparation is keyed by committed Gmax source/lock,
 platform/architecture, Node and model-manifest digest. Cache the immutable source
-packet bytes on P3 once per daemon/runtime revision; never recapture the whole
+packet bytes on linux-host once per daemon/runtime revision; never recapture the whole
 working tree per chunk. Existing frozen-source transfer per job is retained for
 v1; its overhead and cold model load may slow catch-up. Persistent model hosting
 is not required for this first implementation or silently added as a prerequisite.
@@ -1269,9 +1269,9 @@ permission to change the worker's global configuration or other jobs.
 Mac source uses sampled average2-core CPU-time throttling with nice10, not
 logical-CPU affinity or an instantaneous kernel CPU cap. Its memory floor/RSS
 and owned-group cleanup are sampled/supervised. Route admission is still absent
-from the unchanged Pro roster; this does not make the adapter source a stub.
+from the unchanged builder-2 roster; this does not make the adapter source a stub.
 
-The P3 transport/controller uses the corrected fresh owned Linux cgroup with
+The linux-host transport/controller uses the corrected fresh owned Linux cgroup with
 `memory.swap.max=0` before payload exec, existing 2-CPU/nice10/2-GiB/180-second/
 8-GiB-floor, containment/OOM/cleanup rules. Apply that isolation only to its own
 helper, not the shared daemon/service. Delegation from the actual daemon
@@ -1290,7 +1290,7 @@ uses the existing worker task cancellation/deadline path; retain the slot and
 attempt fence until terminal receipt **and** owned job cleanup are confirmed.
 Disconnect/unknown cleanup is `remote_unknown`, never an opportunity to submit a
 duplicate job. Persist the single outstanding job identity, worker, fence and
-terminal/cleanup state in a private bounded record under P3
+terminal/cleanup state in a private bounded record under linux-host
 `PATHS.globalRoot/remote-embedding-job.json`, without chunk text or secrets.
 Recover that record before admitting remote work after a daemon restart; epoch
 changes invalidate returned data but do not erase remote custody. First trigger
@@ -1309,9 +1309,9 @@ only after the prior attempt is terminal. Invalid/partial responses never fill
 half a file's embeddings or commit a subset; collect all non-reused chunks for
 the current file first. Keep existing file revalidation immediately before write;
 a changed/deleted/policy-excluded file or generation/epoch/attempt mismatch drops
-the result. Remote completion cannot authorize a P3 write by itself.
+the result. Remote completion cannot authorize a linux-host write by itself.
 
-Store leases and filesystem truth remain exclusively P3-owned. Remote failure
+Store leases and filesystem truth remain exclusively linux-host-owned. Remote failure
 never closes shared connections or frees a local worker beneath an unresolved
 native operation. Foreground local query work remains separate from the remote
 reservation. Offload is not a claim that parsing/Lance/FTS CPU or all fan noise
@@ -1335,7 +1335,7 @@ will disappear.
    offline imports, including a contained hashed pnpm dependency-link closure.
    Cache roots are trusted adapter inputs; the request supplies no paths.
    Models are reused within one job and disposed after native settlement.
-4. **P3 sender and custody:** `remote-embedding/fixed-transport.ts` and
+4. **linux-host sender and custody:** `remote-embedding/fixed-transport.ts` and
    `scripts/remote-embedding-submit.mjs` call the existing Platform bridge,
    cache a frozen committed source packet, persist outer identity before
    dispatch, map abort to owned cancellation and retain unknown custody.
@@ -1377,15 +1377,15 @@ availability/version claim is added to AGENTS.md or CLAUDE.md.
 
 ## Version History
 
-- **2026-11-19T02:54:44Z** Status: active → partial — Verified a normal hybrid client completion against the current P3 generation.
-- **2026-11-19T02:50:03Z** Status: blocked → active — Resumed the selected end-to-end P3 and Dell handover.
+- **2026-11-19T02:54:44Z** Status: active → partial — Verified a normal hybrid client completion against the current linux-host generation.
+- **2026-11-19T02:50:03Z** Status: blocked → active — Resumed the selected end-to-end linux-host and Dell handover.
 - **2026-10-30T03:37:27Z** Status: awaiting → blocked — Corrected source compile passed. Dell metadata succeeded but local guard found retained descendants after exit; cleaned. No asset staging/inference. No automatic further window or retry.
 - **2026-10-30T01:01:00Z** Status: partial → awaiting — Selected source/fixtures/docs integrated locally with Platform49ccde8152 and Gmax6346da3/2575c91. Zero execution; preparation/runtime qualification/activation remain separately unselected, no source stub or automatic gate.
 - **2026-10-30T00:32:05Z** Status: blocked → partial — Implementation incomplete, not unavailable-host proof. Real factory/entry/sender committed; worker adapters/terminal/dependency integration continue under SAME approval; zero execution.
 - **2026-10-30T00:14:55Z** Status: in-session → blocked — Usable offload incomplete: native Mac/Windows embedding containment, production model/cache/offline factory, sender custody transport and pending-sync remote route are missing. Partial source committed, zero execution.
 - **2026-10-30T00:10:17Z** Started (active → in-session).
 - **2026-10-30T00:10:17Z** Status: awaiting → active — User selected source implementation only; no test/compile/model/remote activation budget.
-- **2026-10-29** Docs-only quiet-P3 recenter: WOL closure proposed first; Mac/Windows backend and source-only MLX work are proposed, not started. No model load, verification or release selected.
+- **2026-10-29** Docs-only quiet-host recenter: WOL closure proposed first; Mac/Windows backend and source-only MLX work are proposed, not started. No model load, verification or release selected.
 
 - **2026-10-29T13:07:41Z** Status: in-session → awaiting — Planning complete; implementation, verification and worker activation are not started.
 - **2026-10-29T13:07:41Z** Started (planned → in-session).

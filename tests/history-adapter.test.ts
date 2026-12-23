@@ -15,7 +15,7 @@ const record = (
   sessionKey: "session-a",
   turnKey,
   provider: "codex",
-  machine: "P3",
+  machine: "linux-host",
   speaker: "him",
   at: 100,
   text: "Original question?",
@@ -304,7 +304,7 @@ describe("history adapter v1", () => {
         until: 101,
         providers: ["codex"],
         projects: ["gmax"],
-        machines: ["P3"],
+        machines: ["linux-host"],
         speakers: ["him"],
       }),
     ).toBe(true);

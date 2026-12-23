@@ -18,10 +18,10 @@ related_plans:
 related_docs:
   - CLAUDE.md
 current_state: >
-  The selected P3 and Dell receipts are accepted on their recorded source and Node identities. The December 5 matrix records the remaining tasks, artifacts, and available roster lanes. Studio has the test lane, Pro has Xcode and device lanes, and Air is off. Current live readiness was not checked.
+  The selected linux-host and Dell receipts are accepted on their recorded source and Node identities. The December 5 matrix records the remaining tasks, artifacts, and available roster lanes. builder-1 has the test lane, builder-2 has Xcode and device lanes, and builder-3 is off. Current live readiness was not checked.
 next_step: >
-  For the next selected Gmax job, use the December 5 matrix to pick the host, task, committed source, exact test files if needed, and prepared inputs. Reuse the accepted P3 and Dell receipts. No new worker run is queued.
-summary: "Named jobs and reusable preparation are implemented; P3 and Windows Dell typechecks have accepted live evidence. Windows uses the repaired profile cache/store and removes owned job links. Other task coverage and named Mac pool use remain open."
+  For the next selected Gmax job, use the December 5 matrix to pick the host, task, committed source, exact test files if needed, and prepared inputs. Reuse the accepted linux-host and Dell receipts. No new worker run is queued.
+summary: "Named jobs and reusable preparation are implemented; linux-host and Windows Dell typechecks have accepted live evidence. Windows uses the repaired profile cache/store and removes owned job links. Other task coverage and named Mac pool use remain open."
 ---
 
 # Gmax on the local worker pool
@@ -33,12 +33,12 @@ revision, chosen machine, command, result and artifacts recorded together. Local
 means the existing owner-operated Linux, Windows and Mac pool, including its
 normal authenticated SSH/Worker transport; it excludes hosted cloud builders.
 
-The source integration is built. [P3 typecheck](#p3-first-live-typecheck) and
+The source integration is built. [linux-host typecheck](#linux-host-first-live-typecheck) and
 [Windows typecheck](#windows-typecheck-and-preparation-layout-repair) have
 accepted live evidence on their recorded sources. That evidence covers the
 selected tasks and machines, not the entire task catalog.
 The [delivery session map](gmax-delivery.md#session-ownership-and-current-direction)
-keeps publication, separate backend evaluation and P3 runtime ownership distinct.
+keeps publication, separate backend evaluation and linux-host runtime ownership distinct.
 This plan adds no release gate,
 CI workflow, scheduled run, benchmark, enrollment replacement or model backend.
 The [local-only rule](../../CLAUDE.md#local-checks-and-remote-execution) applies;
@@ -79,17 +79,17 @@ selection options or recorded limits. No acceptance campaign is queued.
 
 | Host | Availability from local records | `prepare` / `typecheck` | `unit` | `compatibility` | `package` / `native-build` |
 | --- | --- | --- | --- | --- | --- |
-| P3 (`p3`, Linux x64) | Desktop-idle roster policy. Signed Worker is installed, and its receiver had an open authorization issue in the December 2 platform record. The current Gmax route lacks signed-Worker support. | Reuse the [manifest-only preparation and accepted typecheck](#p3-first-live-typecheck) on `55b6d43e`, Node 22.23.4. Further named jobs require a supported route. | Open after route admission. | Open after route admission and matching CLI runtime. | Both open after route admission and task-specific inputs. |
+| linux-host (`linux-host`, Linux x64) | Desktop-idle roster policy. Signed Worker is installed, and its receiver had an open authorization issue in the December 2 platform record. The current Gmax route lacks signed-Worker support. | Reuse the [manifest-only preparation and accepted typecheck](#linux-host-first-live-typecheck) on `55b6d43e`, Node 22.23.4. Further named jobs require a supported route. | Open after route admission. | Open after route admission and matching CLI runtime. | Both open after route admission and task-specific inputs. |
 | Dell Linux (`dell-lnx`, Linux x64) | Enabled with both lanes. December 2 records successful signed platform work, and the current Gmax route lacks signed-Worker support. | Both open after route admission. | Open after route admission. | Open after route admission and matching CLI runtime. | Both open after route admission and task-specific inputs. |
 | Dev Pi (`dev-pi`, Linux ARM64) | Enabled with both lanes. Signed Worker installed, and the last platform job record reports lost connectivity and unconfirmed outcome. The current Gmax route lacks signed-Worker support. | Both open after route admission. | Open after route admission. | Unsupported on Linux ARM64. | Both unsupported on Linux ARM64. |
 | Dell Windows (`dell-win`, Windows x64) | Enabled with both lanes. The December 1 platform record confirms a successful native platform order on Node 26.13.1 after the job-account repair. | Reuse the [accepted typecheck](#windows-typecheck-and-preparation-layout-repair) on `59146903` and [short-cache preparation](#short-windows-cache-and-selected-unit-acceptance) on `0a64b031`, both on Node 22.23.1. A newly selected job needs a matching cache for its actual Node and lock. | [Accepted](#short-windows-cache-and-selected-unit-acceptance) for `tests/agent-cheatsheet.test.ts` on `0a64b031` (3/3, normal setup). Other selected files remain open. | Open. Requires a prepared Windows CLI runtime for the selected commit, with the version and inventory checks below. | Both unsupported by the Windows named-task catalog. |
-| Mac Studio (`studio`, Darwin ARM64) | Enabled with `test`, plus its Mac-specific lanes. Platform package tests ran here on December 1. This is the only current Mac roster match for the Gmax `test` lane. | Open. The required `typecheck` lane is absent for both commands. | Open with an already prepared matching cache and an exact selected test file. | Open with an already prepared cache and CLI runtime. | Both open. Package needs its matching cache and qualified inputs. Native build needs the offline toolchain and its own admission. |
-| MacBook Pro (`pro`, Darwin ARM64) | Enabled again on November 26 for `xcode` and `device`. The Mac plan records its last build attempt refused because the external build disk was absent. | Both open, no matching lane. | Open, no matching lane. | Open, no matching lane. | Both open, no matching lane. |
-| MacBook Air (`air`, Darwin ARM64) | Off in the roster. | Both held. | Held. | Held. | Both held. |
+| builder-1 (`builder-1`, Darwin ARM64) | Enabled with `test`, plus its Mac-specific lanes. Platform package tests ran here on December 1. This is the only current Mac roster match for the Gmax `test` lane. | Open. The required `typecheck` lane is absent for both commands. | Open with an already prepared matching cache and an exact selected test file. | Open with an already prepared cache and CLI runtime. | Both open. Package needs its matching cache and qualified inputs. Native build needs the offline toolchain and its own admission. |
+| builder-2 (`builder-2`, Darwin ARM64) | Enabled again on November 26 for `xcode` and `device`. The Mac plan records its last build attempt refused because the external build disk was absent. | Both open, no matching lane. | Open, no matching lane. | Open, no matching lane. | Both open, no matching lane. |
+| builder-3 (`builder-3`, Darwin ARM64) | Off in the roster. | Both held. | Held. | Held. | Both held. |
 | `pi1` and `pi2` (Linux ARM64) | Both off, with guards-only lanes. | Both held. | Held. | Unsupported on Linux ARM64. | Both unsupported on Linux ARM64. |
 
 The current dispatcher refuses enrolled or unconfirmed Linux Gmax routes, and
-the pool also refuses legacy SSH to an installed Linux Worker. The earlier P3
+the pool also refuses legacy SSH to an installed Linux Worker. The earlier linux-host
 receipt still covers its selected commit. A user-selected direct Mac checkout
 can run normal `pnpm typecheck` or a selected `pnpm test`, with its own evidence.
 That would leave named Mac worker acceptance open. The locally inspected
@@ -114,11 +114,11 @@ artifacts, and confirmed cleanup. Windows preparation receipts sit under
 | `native-build` | `gmax-bounded-maintenance` with its size/digest, target identity and Rust/Cargo versions from the locked offline two-job build. Release qualification of the binary is separate. |
 
 The next named job needs a selected host, task and committed ref, exact file
-selectors for a unit job, and the task-specific inputs above. The completed P3
+selectors for a unit job, and the task-specific inputs above. The completed linux-host
 and Dell tasks can be reused at their recorded scope. Container distribution
-has its own image and destination choice in the [P3 container plan](gmax-p3-container.md#next-selected-batch-and-remaining-inputs).
+has its own image and destination choice in the [linux-host container plan](gmax-p3-container.md#next-selected-batch-and-remaining-inputs).
 
-[Backend evaluation](colbert-backend-evaluation.md#recenter--paired-run-completed) and its recovered Pro handoff own the paired timing, question screen and prepared complete-index comparison. The October 28 registration recovery is recorded there; this worker catalog starts no retry, model load or production backend change. Current P3 runtime/indexing state remains with the delivery and host owners.
+[Backend evaluation](colbert-backend-evaluation.md#recenter--paired-run-completed) and its recovered builder-2 handoff own the paired timing, question screen and prepared complete-index comparison. The October 28 registration recovery is recorded there; this worker catalog starts no retry, model load or production backend change. Current linux-host runtime/indexing state remains with the delivery and host owners.
 
 0.26.98 publication is complete. These worker helpers and their recorded live
 acceptance are later local development work excluded from that release branch;
@@ -131,11 +131,11 @@ first implementation requires `--worker`; automatic placement is not implemented
 It does not add tasks or start an OS matrix. The task roles are:
 
 - Linux: ordinary TypeScript/Python work, packaging and explicitly selected
-  Linux native builds. P3 is eligible only under its existing desktop-idle policy;
+  Linux native builds. linux-host is eligible only under its existing desktop-idle policy;
   Dell Linux execution uses its current supported, admitted route.
 - Mac: Darwin ARM64 builds, filesystem behavior and explicitly selected MLX/Metal
-  work. Use an approved Mac route that carries the requested lane. Air remains
-  off, and Pro's current lanes are Xcode and devices.
+  work. Use an approved Mac route that carries the requested lane. builder-3 remains
+  off, and builder-2's current lanes are Xcode and devices.
 - Windows: requested npm installation, CLI and Windows compatibility cases.
   Do not run the POSIX `rm`/`chmod` build lifecycle unchanged on Windows or claim
   Windows bounded-native-helper support; its artifact is not currently shipped.
@@ -175,7 +175,7 @@ an absent result, skipped platform or different source as a successful result.
 
 The source entry uses the existing local routes and produces the recorded
 result/artifact shape. Source fixtures do not establish live execution. The
-separate [P3](#p3-first-live-typecheck) and
+separate [linux-host](#linux-host-first-live-typecheck) and
 [Windows](#windows-typecheck-and-preparation-layout-repair) receipts accept those
 typechecks; other task coverage and named Mac pool use remain open.
 
@@ -210,7 +210,7 @@ the host's developer-setup plan; a Gmax capability
 refusal remains a refusal rather than a reason to change enrollment or transport.
 
 Work alone unless the user approves a stated agent count. The source-only
-implementation evidence below is distinct from the selected P3 first-use receipt.
+implementation evidence below is distinct from the selected linux-host first-use receipt.
 Neither authorizes another check, agent, release or runtime operation.
 
 ## Source checkpoint and limits
@@ -250,8 +250,8 @@ These are invocation examples, not queued jobs:
 
 ```bash
 node scripts/local-worker.cjs describe
-node scripts/local-worker.cjs prepare --worker p3 --ref <full-commit>
-node scripts/local-worker.cjs run --task typecheck --worker p3 --ref <full-commit>
+node scripts/local-worker.cjs prepare --worker <linux-host> --ref <full-commit>
+node scripts/local-worker.cjs run --task typecheck --worker <linux-host> --ref <full-commit>
 node scripts/local-worker.cjs run --task unit --worker dell-win --ref <full-commit> --test tests/agent-cheatsheet.test.ts
 ```
 
@@ -280,7 +280,7 @@ The initial unit task covers selected Vitest files; a separate Python task is
 not implemented. Compatibility also requires `runtimeCommit` and a `runtimeFiles` path-to-SHA-256
 inventory including `package.json` and `dist/bin.js`. The job verifies that inventory
 and checks only CLI version startup; it is not complete Windows compatibility.
-The P3 first-use receipt records a manifest-only dependency preparation, with
+The linux-host first-use receipt records a manifest-only dependency preparation, with
 install scripts disabled, for typechecking. The Windows short-cache receipt
 records preparation for its selected unit file. The worker matrix records the
 limits of these receipts. Missing preparation returns a refusal before
@@ -293,16 +293,16 @@ Results return under the platform checkout's `tmp/gmax-jobs/<jobId>/`, with
 output alone is not qualified for release. Package creation reuses existing
 qualified native inputs and does not run consumer/native/release test suites.
 
-## P3 first live typecheck
+## linux-host first live typecheck
 
-P3 receipt (private record) records the
+linux-host receipt (private record) records the
 single selected run, exact source/cache identities, tool versions, admission and
 transport result. `scripts/local-worker.cjs` dispatched committed Gmax source
-`55b6d43ee5c64b37a82fdcf86aaee3b0091aa192` through the existing pool to P3. Its
+`55b6d43ee5c64b37a82fdcf86aaee3b0091aa192` through the existing pool to linux-host. Its
 `tsc --noEmit` returned exit 0; no fallback or retry ran. This checks committed
 source only, not other sessions' concurrent dirty files.
 
-The matching cache beside P3's platform clones was prepared from that commit's
+The matching cache beside linux-host's platform clones was prepared from that commit's
 `package.json`, `pnpm-lock.yaml` and `pnpm-workspace.yaml` with frozen-lockfile
 installation and install scripts disabled. The receipt owns the exact path,
 Node/TypeScript versions, preparation command and hashes. Only dependency
@@ -312,7 +312,7 @@ The pool's Node version differs from the interactive shell and is the cache key.
 This is live Linux typecheck acceptance, not unit tests, runtime/native package
 qualification, Mac/Windows acceptance or a completed worker rollout. The reusable
 cache producer below has separate source evidence; the remaining limits stay open.
-No additional check is queued; P3 indexing remains paused under its host owner.
+No additional check is queued; linux-host indexing remains paused under its host owner.
 
 ## Reusable dependency preparation
 
@@ -344,7 +344,7 @@ Preparation source receipt (private record)
 records the one local invocation: 16 cases passed, including the existing routing
 regressions, install-once/reuse-without-tools, cleanup and cache conflicts. Real
 filesystem fixtures used a fake installer; no worker was contacted or pnpm run.
-This is source evidence, not live preparation acceptance. The existing P3 cache
+This is source evidence, not live preparation acceptance. The existing linux-host cache
 and typecheck receipt above remain unchanged.
 
 ## Package-script development entry points
@@ -376,7 +376,7 @@ records 18 passing cases from 1 local invocation. The new integration fixture
 ran real pnpm package-script dispatch through a temporary repository entry and a
 fixture platform parser, proving all 6 task mappings, argument forwarding and
 exit-code propagation. No compiler, test suite, installer or transport ran on a
-real worker. Previous P3 live typecheck evidence remains separate.
+real worker. Previous linux-host live typecheck evidence remains separate.
 
 ## Native Windows dependency preparation
 
@@ -503,7 +503,7 @@ Mac pool use and subsequent-readiness acceptance remain open, not queued.
 ## Version History
 
 - **2026-12-05T15:43:07Z** Status: archived → partial — Reopened. Selected checks passed. Broader worker coverage remains open by host and task.
-- **2026-12-05T15:39:14Z** Archived — The selected P3 and Dell worker checks are complete and their receipts are retained. New worker coverage belongs to the task that needs it.
+- **2026-12-05T15:39:14Z** Archived — The selected linux-host and Dell worker checks are complete and their receipts are retained. New worker coverage belongs to the task that needs it.
 - **2026-10-24T11:07:07Z** Status: in-session → partial — Shorter Windows cache prepared; same committed unit file passed all 3 cases in 1 native invocation with normal setup, unchanged versions and confirmed cleanup. No local fixture rerun or further checks queued.
 - **2026-10-24T10:57:33Z** Started (active → in-session).
 - **2026-10-24T10:57:33Z** Status: partial → active — User selected shorter Windows cache root, fresh preparation and one retry of the same unit file with normal setup, 0 agents.
@@ -522,8 +522,8 @@ Mac pool use and subsequent-readiness acceptance remain open, not queued.
 - **2026-10-24T06:56:02Z** Status: in-session → partial — Reusable explicit manifest-only preparation and matching-cache reuse implemented. One focused local invocation passed 16/16; no live worker or installation ran.
 - **2026-10-24T06:52:37Z** Started (active → in-session).
 - **2026-10-24T06:52:37Z** Status: partial → active — User selected reusable manifest-only dependency preparation and cache reuse, 0 agents, 1 focused local test.
-- **2026-10-24T06:33:44Z** Status: in-session → partial — Matching P3 dependencies prepared; single selected local-worker typecheck passed on frozen source. Other tasks and OS routes remain open; no further checks queued.
+- **2026-10-24T06:33:44Z** Status: in-session → partial — Matching linux-host dependencies prepared; single selected local-worker typecheck passed on frozen source. Other tasks and OS routes remain open; no further checks queued.
 - **2026-10-24T06:31:08Z** Started (active → in-session).
-- **2026-10-24T06:31:08Z** Status: partial → active — User approved P3 dependency preparation and one local-worker typecheck, with 0 agents.
+- **2026-10-24T06:31:08Z** Status: partial → active — User approved linux-host dependency preparation and one local-worker typecheck, with 0 agents.
 - **2026-10-24T03:58:56Z** Status: in-session → partial — Source entry/catalog, committed inputs, existing local-pool dispatch, Windows closure and result/artifact handling implemented. One focused local invocation passed 12/12 with mocked transports/tools. Two final fixes syntax-checked only. No worker, cache preparation, installed capability, automatic placement or live acceptance claimed.
 - **2026-10-24T03:30:28Z** Started (planned → in-session).

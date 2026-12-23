@@ -108,7 +108,7 @@ mount_fixture() {
     hdiutil attach -quiet -nobrowse -mountpoint "$FIXTURE_MOUNT" "$FIXTURE_IMAGE"
   elif [ -n "${GMAX_QUALIFY_FIXTURE_MOUNT:-}" ]; then
     # udisks maps a loop device only for a local desktop login. Without one, the
-    # P3 mounts the volume through its root route first
+    # linux-host mounts the volume through its root route first
     # (platform scripts/fleet/p3/gmax-qualify-fixture.sh) and names it here.
     FIXTURE_MOUNT=$GMAX_QUALIFY_FIXTURE_MOUNT
     FIXTURE_EXTERNAL=1
@@ -157,7 +157,7 @@ platform_run() {
 
   "$rustup" toolchain install "$TOOLCHAIN" --profile minimal
   cargo() { "$rustup" run "$TOOLCHAIN" cargo "$@"; }
-  # The P3 has 24 cores and 61 GB: 8 jobs keep a full Lance rebuild near 10 GB
+  # The linux-host has 24 cores and 61 GB: 8 jobs keep a full Lance rebuild near 10 GB
   # resident. The Mac keeps 2.
   local jobs=2
   [ "$platform" != linux-x64 ] || jobs=8

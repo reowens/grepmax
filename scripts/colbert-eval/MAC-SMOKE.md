@@ -52,7 +52,7 @@ will refuse again. No polling or additional preparation review is required.
 
 This checks raw original-weight CPU/MPS behavior. ONNX-int8 compatibility,
 operation-level CPU fallback profiling, storage/pooling/MaxSim parity, ranking
-quality and P3 remain later work. Device checks and fallback=0 alone do not prove
+quality and linux-host remain later work. Device checks and fallback=0 alone do not prove
 every internal operation ran on MPS. Metal memory shares system memory and is
 reported without adding the same allocation twice.
 

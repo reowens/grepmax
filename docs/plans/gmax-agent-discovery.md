@@ -2,7 +2,7 @@
 
 ## 0.26.110 handover and selected core configuration — completed
 
-P3 now110ready/open/active with exact109rollback; plugin110refreshed. Standard
+linux-host now110ready/open/active with exact109rollback; plugin110refreshed. Standard
 Codexgmax args[mcp] nowselectedenvcore, otherconfig preserved. Direct metadata
 connectionadvertised exactcore8andclosed without toolcalls. Parentcurrentactual
 ALL_TOOLS remains329/28Gmax; owneralso329/28. No safe programmaticrefresh tool
@@ -17,7 +17,7 @@ Older stop/config/catalog sections belowretain their original observation dates.
 
 October29: MCP profiles/errors/cancellation and Table cleanup are published in
 source920afc5. Fresh packaging passed after the explicitly resumed preparation;
-subsequent P3 staging stopped on160,866,304bytes host-wide swap growth. No live
+subsequent linux-host staging stopped on160,866,304bytes host-wide swap growth. No live
 installation/service/plugin or selected Codex configuration change occurred.
 Core8 direct listing and actual active core8 visibility are NOT verified. Last
 retained parent329/full28 advertisement remains a prior observation; current
@@ -32,7 +32,7 @@ delivery/upgrade owners retain their shared plans and instruction files.
 ## Retained delivered state — 0.26.109
 
 [Completion evidence](assets/lance-discovery-release-20261029/completion.md) records
-published source `60bc601196075961367d0fa58e511090c9ddcb82`, P3 last verified
+published source `60bc601196075961367d0fa58e511090c9ddcb82`, linux-host last verified
 ready/open/active, and refreshed Claude plugin 0.26.109. One focused native
 invocation passed 3 cases / 8 unselected skipped; final production compilation
 was reused. SDK/native 0.40.0, embedded Lance 13 and Python 13 shipped; separately

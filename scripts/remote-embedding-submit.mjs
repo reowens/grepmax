@@ -8,8 +8,8 @@ import { existsSync } from 'node:fs';
 const [input, output] = process.argv.slice(2);
 const controller = new AbortController();
 process.stdin.setEncoding('utf8');
-process.stdin.on('data', data => { if (data.includes('cancel')) controller.abort(new Error('P3 caller cancelled')); });
-process.on('SIGTERM', () => controller.abort(new Error('P3 guard stopping')));
+process.stdin.on('data', data => { if (data.includes('cancel')) controller.abort(new Error('linux-host caller cancelled')); });
+process.on('SIGTERM', () => controller.abort(new Error('linux-host guard stopping')));
 try {
   if (!input || !output || statSync(input).size > 2*1024*1024) throw new Error('Invalid bounded sender input');
   const { request, config } = JSON.parse(readFileSync(input, 'utf8'));

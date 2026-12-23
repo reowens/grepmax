@@ -11,7 +11,7 @@ separate those claims; private local paths are supplementary evidence, not publi
 In the separate **Platform repository**, start at
 `scripts/lib/gmax-embedding-worker.md`, section `Gmax stopping point and evidence ownership`.
 It links the fixed bridge, native task/Job Object boundary, roster/admission,
-compiler policy and P3 host procedure. Cross-repository paths here are qualified
+compiler policy and linux-host host procedure. Cross-repository paths here are qualified
 by repository; no relative URL assumes both checkouts share one tree.
 
 ## Fixed input, cache and execution ownership
@@ -32,7 +32,7 @@ No request chooses executable instructions or cache paths. The contained hashed
 pnpm dependency closure is verified before the loader, with declared aliases and
 no escaping/unlisted targets. Metadata byte verification never calls inference.
 
-The P3 sender uses its canonical Linux no-swap guard and the existing fixed
+The linux-host sender uses its canonical Linux no-swap guard and the existing fixed
 Platform bridge. This is not a Mac/Windows cgroup requirement. Windows has an
 embedding-only native Job adapter with affinity/priority readback and kernel
 commit limits plus sampled RSS/floor guards. Mac has an owned process-group
@@ -44,7 +44,7 @@ The [protocol](../src/lib/workers/remote-embedding/protocol.ts),
 [fixed sender](../src/lib/workers/remote-embedding/fixed-transport.ts) define the
 input/result fences and ownership lifecycle. Inner/outer job identity is persisted before dispatch. Cancellation awaits owned
 stop and terminal cleanup evidence; unknown custody is retained without duplicate
-submission or silent local-inference fallback. P3 keeps the only store writer.
+submission or silent local-inference fallback. linux-host keeps the only store writer.
 Models cold-load per one-shot job and are reused within that job; no permanent
 model service was added. No fan, memory or speed improvement is claimed.
 

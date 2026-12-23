@@ -75,14 +75,14 @@ describe("GMAX_LLM_URL host check", () => {
     );
     expect(() => parseLlmUrl("http://key@10.0.0.5/v1")).toThrow("no user");
     expect(() => parseLlmUrl("https://key@10.0.0.5/v1")).toThrow("no user");
-    expect(() => parseLlmUrl("studio:11434")).toThrow();
+    expect(() => parseLlmUrl("server:11434")).toThrow();
   });
 
   it("takes https on a private host, on port 443 unless named", () => {
-    const remote = parseLlmUrl("https://studio.example.ts.net/v1/");
+    const remote = parseLlmUrl("https://server.example.ts.net/v1/");
     expect(remote).toMatchObject({
-      base: "https://studio.example.ts.net/v1",
-      host: "studio.example.ts.net",
+      base: "https://server.example.ts.net/v1",
+      host: "server.example.ts.net",
       port: 443,
       path: "/v1",
       tls: true,
@@ -100,8 +100,8 @@ describe("GMAX_LLM_URL host check", () => {
   it("takes *.ts.net and localhost without resolving them", async () => {
     const resolve = vi.fn(async () => ["8.8.8.8"]);
     for (const url of [
-      "http://studio.example.ts.net:11434/v1",
-      "http://studio.example.ts.net.:11434/v1",
+      "http://server.example.ts.net:11434/v1",
+      "http://server.example.ts.net.:11434/v1",
       "http://localhost:11434/v1",
     ]) {
       await checkRemoteHost(parseLlmUrl(url), resolve);
@@ -110,16 +110,16 @@ describe("GMAX_LLM_URL host check", () => {
   });
 
   it("resolves any other name and needs every address private", async () => {
-    const remote = parseLlmUrl("http://studio.lan:11434/v1");
+    const remote = parseLlmUrl("http://server.lan:11434/v1");
     await checkRemoteHost(remote, async () => ["192.168.1.18", "fd00::2"]);
     await expect(
       checkRemoteHost(remote, async () => ["10.0.0.1", "93.184.216.34"]),
-    ).rejects.toThrow("studio.lan resolves to 93.184.216.34");
+    ).rejects.toThrow("server.lan resolves to 93.184.216.34");
     await expect(
       checkRemoteHost(remote, async () => {
         throw new Error("ENOTFOUND");
       }),
-    ).rejects.toThrow("GMAX_LLM_URL host studio.lan does not resolve");
+    ).rejects.toThrow("GMAX_LLM_URL host server.lan does not resolve");
   });
 
   it("checks mapped IPv6 addresses by their IPv4 part", () => {
@@ -138,12 +138,12 @@ describe("GMAX_LLM_URL setting", () => {
   });
 
   it("sends GMAX_LLM_MODEL as given to the URL's base", () => {
-    vi.stubEnv("GMAX_LLM_URL", "http://studio.example.ts.net:11434/v1/");
+    vi.stubEnv("GMAX_LLM_URL", "http://server.example.ts.net:11434/v1/");
     vi.stubEnv("GMAX_LLM_MODEL", "gemma4:26b");
     const config = getLlmConfig();
-    expect(llmBaseUrl(config)).toBe("http://studio.example.ts.net:11434/v1");
+    expect(llmBaseUrl(config)).toBe("http://server.example.ts.net:11434/v1");
     expect(llmModelName(config)).toBe("gemma4:26b");
-    expect(config.remote?.host).toBe("studio.example.ts.net:11434");
+    expect(config.remote?.host).toBe("server.example.ts.net:11434");
   });
 
   it("needs GMAX_LLM_MODEL with a URL", () => {
@@ -225,8 +225,8 @@ describe("LlmServer with GMAX_LLM_URL", () => {
 });
 
 it("words the remote status line", () => {
-  expect(remoteStatusLine(true, "studio.example.ts.net:11434", true)).toBe(
-    "LLM: enabled · remote (studio.example.ts.net:11434) · answering",
+  expect(remoteStatusLine(true, "server.example.ts.net:11434", true)).toBe(
+    "LLM: enabled · remote (server.example.ts.net:11434) · answering",
   );
   expect(remoteStatusLine(false, "10.0.0.5:11434", false)).toBe(
     "LLM: disabled · remote (10.0.0.5:11434) · not answering",

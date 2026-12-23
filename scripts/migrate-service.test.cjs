@@ -75,7 +75,7 @@ function fixture(t, { legacy = false, active = true, mac = false } = {}) {
   return fx;
 }
 
-test('P3 preview distinguishes pinned alias from running binary without any write or launch', t => {
+test('linux-host preview distinguishes pinned alias from running binary without any write or launch', t => {
   const f = fixture(t);
   fs.chmodSync(join(f.prefix, 'bin'), 0o775);
   const p = f.tool.preview(f.prefix);
@@ -87,7 +87,7 @@ test('P3 preview distinguishes pinned alias from running binary without any writ
 });
 
 for (const legacy of [false, true]) {
-  test((legacy ? 'Node command' : 'P3 pin') + ' migrates and restores only the selected installation', t => {
+  test((legacy ? 'Node command' : 'linux-host pin') + ' migrates and restores only the selected installation', t => {
     const f = fixture(t, { legacy });
     const backup = f.tool.install(f.prefix, '2.0.0');
     assert.equal(fs.statSync(backup).mode & 0o077, 0);

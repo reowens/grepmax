@@ -356,7 +356,7 @@ it.each([
   expect(hit.docStatus).toBe("archived");
 });
 
-it("ranks the current doc above its archived predecessor in a P3-shaped pool", async () => {
+it("ranks the current doc above its archived predecessor in a production-shaped pool", async () => {
   vi.stubEnv("GMAX_CONCENTRATION_THRESHOLD", "2");
   const pool = [
     docRow("old-model", ARCHIVED),

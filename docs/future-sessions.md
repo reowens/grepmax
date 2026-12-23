@@ -4,18 +4,18 @@ status: active
 created: 2026-10-03T02:39:56Z
 updated: 2026-11-19
 audience: internal
-summary: "Normal Dell hybrid embedding completed on P3. The remote embedding plan owns the receipts."
+summary: "Normal Dell hybrid embedding completed on linux-host. The remote embedding plan owns the receipts."
 ---
 
 # Future Sessions
 
 ## Remote embedding stopping point
 
-The normal P3 client received Granite Small and ColBERT vectors from the Dell on November 19 UTC. Both hosts confirmed cleanup. The [owning plan](plans/gmax-remote-background-embedding.md#remote-embedding-stopping-point) identifies the verified cache, request and terminal receipts.
+The normal linux-host client received Granite Small and ColBERT vectors from the Dell on November 19 UTC. Both hosts confirmed cleanup. The [owning plan](plans/gmax-remote-background-embedding.md#remote-embedding-stopping-point) identifies the verified cache, request and terminal receipts.
 
 ### Saved continuation
 
-The October continuation was completed with a new cache matching P3's current embedding generation. The operational notes below retain the earlier attempts.
+The October continuation was completed with a new cache matching linux-host's current embedding generation. The operational notes below retain the earlier attempts.
 
 ## Windows cache verified; one request failed before model loading
 
@@ -189,7 +189,7 @@ tracked summary strips provider serialization and retains its original hash.
 The current blocker is native launcher/result reconciliation, not source-copy
 reuse or an unqualified placeholder. The safety stop remains, with no automatic
 extra window, compile/test, model load, inference retry, release or activation.
-P3 power-saver/WOL, old cache, unrelated jobs/dirty/index/history remain preserved.
+linux-host power-saver/WOL, old cache, unrelated jobs/dirty/index/history remain preserved.
 
 
 ## Corrected SSH metadata passed; dependency preparation deadline stopped batch
@@ -239,7 +239,7 @@ are the continuation record. The current blocker is the actual deadline stop,
 not capacity, a failed compile or another retained-SSH-child claim. Preparation
 and the single real dense+ColBERT batch remain incomplete. No automatic retry,
 release, activation, Mac work or fan/noise/parity claim follows this record.
-P3 power-saver/WOL and unrelated dirty/index/private work remain preserved.
+linux-host power-saver/WOL and unrelated dirty/index/private work remain preserved.
 
 
 ## Operation-owned SSH correction completed locally, unexercised
@@ -271,7 +271,7 @@ limits, first-trigger records, PID/cgroup fencing and empty-cohort requirement
 are unchanged. No shared master/socket was killed/removed by this repair.
 
 Dell assets staged0 and inference jobs0 remain. No automatic new preparation
-window, retry, test, compile, release or activation is started. P3 power-saver/WOL,
+window, retry, test, compile, release or activation is started. linux-host power-saver/WOL,
 public110, unrelated dependencies/query work and all other index entries are
 preserved. Exact repair receipt (private record) records scope and local commits.
 
@@ -333,7 +333,7 @@ small384d dense+ColBERT model/tokenizer bytes, Windows dependencies/native helpe
 and read-only manifest closure before the single still-unstarted real batch.
 No automatic retry, extra test/compile, model load, route switch or release is
 queued. Numeric/token/native parity and noise benefit remain unmeasured.
-P3 product110, power-saver, WOL, stores, Mac roster and client settings are untouched.
+linux-host product110, power-saver, WOL, stores, Mac roster and client settings are untouched.
 
 
 ## Recenter: Dell-win first, source complete but runtime unproven
@@ -342,9 +342,9 @@ P3 product110, power-saver, WOL, stores, Mac roster and client settings are unto
 
 **On track for the selected source milestone; not ready to publish or claim
 working offload.** The goal is background **dense plus ColBERT** inference on a
-trusted worker, with local foreground search and P3 parsing/reuse/source fences,
+trusted worker, with local foreground search and linux-host parsing/reuse/source fences,
 leases and sole store-write authority preserved. Local remains default; remote
-outages never silently move inference back onto P3. Quiet operation is a separate
+outages never silently move inference back onto linux-host. Quiet operation is a separate
 host outcome, not a promised consequence of this feature.
 
 - **Done:** source integration `6346da3`, contained dependency closure `2575c91`,
@@ -367,7 +367,7 @@ host outcome, not a promised consequence of this feature.
    kernel cap, no-job-swap and existing CPU/RSS/deadline/host/cleanup limits.
    A failure yields diagnostics and in-scope corrections, not an automatic loop.
 2. **Only if it passes**, prepare the existing **dell-win** fixed task using the
-   exact committed runtime/lock/dependencies and P3's matching published embedding
+   exact committed runtime/lock/dependencies and linux-host's matching published embedding
    generation, model/tokenizer hashes and read-only cache permissions. Determine
    supplied asset availability then; none has been observed here. Necessary
    worker bundle/C# helper artifact preparation is a distinct production runtime
@@ -375,7 +375,7 @@ host outcome, not a promised consequence of this feature.
    qualification campaign**. Include it explicitly in that later batch's scope.
 3. Only under later explicit authorization for the exact models/resources, run
    **one small real dense+ColBERT batch**, retaining result identity, token/numeric
-   comparison against the matching P3 representation and terminal/resource/cleanup
+   comparison against the matching linux-host representation and terminal/resource/cleanup
    evidence. No broad corpus, matrix, retry, release or permanent route switch is
    implied. Any missing same-artifact comparison input is an exact setup fact to
    resolve, not permission to invent parity or launch a baseline campaign.
@@ -383,11 +383,11 @@ host outcome, not a promised consequence of this feature.
 
 This is one proposed bounded path through results/docs, not permission to execute
 any step now or a new reviewer/audit/export gate. Mac/MLX stay outside the Dell
-critical path: Mac source exists, but Air is off and Pro's xcode/device roster
+critical path: Mac source exists, but builder-3 is off and builder-2's xcode/device roster
 still does not admit embedding; sampled Mac CPU throttling is not Windows
 logical-CPU affinity. Existing MLX is dense-only, not the ColBERT replacement.
 
-P3 remains this local machine, on completed110 with rollback109. Power-saver's
+linux-host remains this local machine, on completed110 with rollback109. Power-saver's
 last retained24 EPP values were `power`; one user quiet report is not a new
 acoustic measurement. WOL magic64 applied/saved with `Unsaved=false` and PCI wake
 enabled is closed host work; driver/backing-YAML/BIOS/physical-wake limits are
@@ -429,7 +429,7 @@ validated head `aba2703` and corrected-unrerun source `153d6f9`. No additional
 invocation, remote action, model load, release, activation or push is queued.
 Prepared assets/read-only cache permissions, actual daemon delegation, route
 admission and real token/numeric/native compatibility remain operator/runtime
-inputs. P3 power-saver/WOL and local-default routing are unchanged; no fan gain.
+inputs. linux-host power-saver/WOL and local-default routing are unchanged; no fan gain.
 
 
 ## Remote embedding source integration completed locally
@@ -444,7 +444,7 @@ commit chain and remaining operator inputs (private record) are the complete han
 
 Default routing and foreground query encoding remain local. Explicit remote
 background routing sends only changed formatted chunks, at most16 per job and
-one active remote file. P3 retains parsing, reuse, source/policy revalidation,
+one active remote file. linux-host retains parsing, reuse, source/policy revalidation,
 leases and the only Lance/FTS writer. The fixed sender caches committed source
 once, persists inner/outer job identity before execution, records native task
 identity when returned, clips deadlines and awaits terminal/cleanup evidence.
@@ -455,8 +455,8 @@ Windows uses the existing native Job Object with pre-resume2-CPU affinity,
 below-normal priority,2GiB committed-memory bound, sampled aggregate RSS and
 8GiB memory floor. Mac has an owned process-group adapter with nice10,
 sampled RSS/floor/deadline and average2-core CPU-time throttling, **not affinity
-or a hard kernel CPU cap**. Linux no-swap isolation protects only the P3 sender.
-Mac roster admission is unchanged: Pro remains xcode/device-only and Air off.
+or a hard kernel CPU cap**. Linux no-swap isolation protects only the linux-host sender.
+Mac roster admission is unchanged: builder-2 remains xcode/device-only and builder-3 off.
 
 **Source-only completion:** no tests, syntax checks, typechecks, compilation,
 builds, model loads, remote probes or activation ran. Fake fixtures are source,
@@ -469,7 +469,7 @@ rollback109, power-saver and completed WOL configuration remain unchanged;
 core8 config/direct8 versus last parent329/full28 remains historical evidence.
 This source batch is finished; no further operation is started or queued.
 
-## Recenter: quiet P3 preserved; WOL configuration closure complete
+## Recenter: quiet linux-host preserved; WOL configuration closure complete
 
 **Historical recenter snapshot; source completion above supersedes its unstarted-offload proposal.**
 
@@ -520,7 +520,7 @@ and no relevance query budget, saved prompt, release or push is selected here.
 User “plan it now” selected documentation only. The
 [implementation-ready remote background embedding plan](plans/gmax-remote-background-embedding.md)
 chooses a bounded named `embed-batch` task on the existing `dell-win` Gmax route,
-with explicit background-only opt-in and no silent P3 fallback. P3 keeps parsing,
+with explicit background-only opt-in and no silent linux-host fallback. linux-host keeps parsing,
 reuse, source fencing, store writes and foreground query embedding. The plan
 settles payload/resource/cancellation/unknown-job custody and 7 source-batch steps;
 it does not claim current worker inference compatibility or availability.
@@ -549,7 +549,7 @@ unchanged. R1(stage/handover/plugin),R2(config/metadata) had actual passing use;
 finalR3 failed-metric cleanup/report refinement is source-only, no fault test.
 The14,573,568B/160,866,304B old failures remain failed/historical/immutable.
 
-P3 **110ready/open/active**, PID2840070; exact109rollback at
+linux-host **110ready/open/active**, PID2840070; exact109rollback at
 `~/.local/state/gmax-handover/20261029-0.26.110-isolated/previous-install`.
 Config/worker4/quotas/unit/store identities preserved, owned marker removed.
 Claude plugin110 refreshed; all16payload files match published bytes. Standard
@@ -569,7 +569,7 @@ CPU/backend/resource-history deferred, pending prompts untouched.
 ## Isolated operational guard and 0.26.110 handover — selected
 
 User “go” selects the scoped guard/policy correction and the unfinished110
-P3/plugin/core8 delivery. New `scripts/guard-local-operation.py` applies zero
+linux-host/plugin/core8 delivery. New `scripts/guard-local-operation.py` applies zero
 owned-job swap via a fresh verified cgroup before payload exec; shared cgroups
 and host settings stay unchanged. Existing2CPU/nice10/2GiB ownedRSS/180s/min8GiB,
 containment/OOM/cleanup protections remain. Host allocation is diagnostic; the
@@ -577,7 +577,7 @@ first trigger and independent final sample are preserved. Historical failures
 14,573,568B and160,866,304B remain failed and immutable. No compiler/pack/publication
 or test/native/profile/query rerun. Use the published920afc5/341-file archive,
 109dependency baseline, a fresh staging prefix and exact109rollback; no later
-dependency/hook work is included. Complete P3/plugin/selected core8 and truthful
+dependency/hook work is included. Complete linux-host/plugin/selected core8 and truthful
 catalog/records without another milestone. No pending prompt consumption.
 
 
@@ -613,10 +613,10 @@ permission metadata used. Published110/P3last109/core8 pending unchanged. Prior
 Next-server holders are not causal proof or grounds to stop all servers.
 
 
-## P3 swap investigation — READ-ONLY COMPLETE
+## linux-host swap investigation — READ-ONLY COMPLETE
 
 October29,2026: [focused findings](plans/assets/mcp-cleanup-release-20261029/swap-investigation.md)
-trace both failed guards to the same local P3 host/procfs. KiB conversion and
+trace both failed guards to the same local linux-host host/procfs. KiB conversion and
 baseline routing are correct. Their metric is net host-wide swap allocation,
 not owned-work swap or disk-write bytes; final growth is not a retained trigger/
 peak sample. Historical per-process/cgroup/counter attribution is unavailable.
@@ -671,7 +671,7 @@ Dependency commit/emitted application/package/publication/handover remain
 unselected; the separate 0.26.110 release uses the older dependency baseline.
 Preserve its independent delivery authorization and all unrelated pending work.
 
-## 0.26.110 published — P3 handover stopped by safety guard
+## 0.26.110 published — linux-host handover stopped by safety guard
 
 **October29,2026:** the entire selected MCP64d10ed/fff1556/0b98ac8 and
 Table-cleanup37aa904 source/fixtures/README/catalog/docs batch is published as
@@ -701,7 +701,7 @@ prior observation; Gmax staysnot_registered, no indexing/query-budget reset.
 Complete public source uses109's SDK/native0.40/Python13/qualifiedRust12 baseline;
 later unrelated dependency/Arrow/Lance0.41, ColBERT/private/dirty/ITA work is
 preserved/excluded. Publication complete; continuation must not publish again.
-Remaining staging/P3/plugin/core8 steps are retained but no further guard window
+Remaining staging/linux-host/plugin/core8 steps are retained but no further guard window
 is automatic. This is an actual safety blocker, not a new test/review gate.
 CPU/backend/resource-history stay deferred; saved prompts untouched.
 
@@ -752,7 +752,7 @@ emission. Fresh packaging/admission uses the same twoCPU/nice10/2GiB/180s/
 min8GiB/zero-swap limits, with no automatic second retry. No tests/native cases,
 LLM/relevance/profile work is added. Public109 dependencies (SDK0.40/Python13/
 qualified Rust12) remain isolated from later unrelated dependency work. Complete
-one publication,109rollback P3 handover/plugin refresh and selected Codex core8
+one publication,109rollback linux-host handover/plugin refresh and selected Codex core8
 registration; actual provider advertisement remains separate from direct listing.
 
 
@@ -775,7 +775,7 @@ No guard raise/new window/retry. Old36/36 fake evidence reused only as historica
 coverage; later fixture expectation remains unrerun. No tests or runtime feature/
 model/native/relevance calls were added.
 
-No source version/tag/publication, pack, P3 service/install/plugin refresh or
+No source version/tag/publication, pack, linux-host service/install/plugin refresh or
 Codex core8 config/reconnect occurred. Deployed109 and prior active329/full28
 remain unchanged by this attempt. Gmax repo unregistered; quality attempts unknown,
 no retry. To resume, preserve the exact candidate/receipts and select a safe
@@ -873,7 +873,7 @@ rounds/report boundary, draining owned native work before store close. It does
 not kill shared model/native jobs or guarantee server-side inference stops.
 MCP/CLI/background success/queued and failure contracts remain compatible.
 
-Stage7 packaging/publication/P3/core activation is **unselected**. No version,
+Stage7 packaging/publication/linux-host/core activation is **unselected**. No version,
 tag, push, emitted package, config activation, live MCP/native/store/model/search/
 status call, profile, benchmark, independent review or more agents. Current active
 parent remains329/full28Gmax, repo not_registered; no current core8 activation or
@@ -916,7 +916,7 @@ independent review, live stores/models/searches or new measurement round. If
 release is selected, decide emitted compilation versus applicable emitted
 evidence before spending the single compiler allowance; noEmit alone supplies
 no package JS. All source/fixtures/README/docs finish together before commit/
-release. Publication, P3 handover and selected core activation need fresh express
+release. Publication, linux-host handover and selected core activation need fresh express
 delivery authorization; once selected, finish that sequence without milestone
 permission loops. Nothing starts automatically now.
 
@@ -931,7 +931,7 @@ historical where they conflict with this selected planning outcome.
 
 Use the [retained completion evidence](plans/assets/lance-discovery-release-20261029/completion.md)
 and [README setup guidance](../README.md#current-repo-status). Release source
-`60bc601196075961367d0fa58e511090c9ddcb82` is published; P3 was last verified
+`60bc601196075961367d0fa58e511090c9ddcb82` is published; linux-host was last verified
 ready/open/active, with the exact 0.26.108 rollback retained. Claude hooks were
 refreshed to 0.26.109. SDK/native 0.40.0, embedded Lance 13 and Python 13 shipped;
 the separately qualified Rust engine remains 12, unchanged.
@@ -971,7 +971,7 @@ Older stages below are historical and do not start another batch.
 
 ## Historical 0.26.109 preparation — completed
 
-The previously pending publication/P3/hooks/standard-MCP steps were completed as
+The previously pending publication/linux-host/hooks/standard-MCP steps were completed as
 recorded above. [Preparation evidence](plans/assets/lance-discovery-release-20261029/preparation.md)
 is retained; the old continuation instruction is superseded. The parent catalog
 was subsequently confirmed above; no reconnect or new query/test budget follows.
@@ -1004,7 +1004,7 @@ context work when installed and consumed; Claude plugin refresh also picks up
 the hook/context and `CLAUDE_CONFIG_DIR` cache fix. Claude hooks are not assumed
 to run in Codex; no automatic cwd/registry refresh is promised. No registration,
 activation or T3 code change ran. Mac/Linux failure remains unproven. No current
-catalog attachment, release, global install or P3 change is claimed; deployed
+catalog attachment, release, global install or linux-host change is claimed; deployed
 0.26.108 is only the prior record. Quality attempts remain unknown/no retry;
 Table-handle cleanup unselected; CPU/backend/resource-history deferred.
 No further work starts automatically; older next-action text below is historical.
@@ -1037,7 +1037,7 @@ unchanged/absent from this generated runtime; no new qualification or mutation.
 See [completion/compatibility record](plans/assets/lance-upgrade-20261029/completion.md)
 and [owning plan](plans/gmax-delivery.md#stable-lance-dependency-upgrade--locally-complete-not-released).
 
-No push/release/version bump/global install/P3 action or RSS-gain claim. Table
+No push/release/version bump/global install/linux-host action or RSS-gain claim. Table
 handle cleanup remains unselected. Quality rankings remain unmeasured and query
 attempt count unknown: no retry/budget reset. The selected local upgrade is
 complete; await the user's next selected work rather than start a new round.
@@ -1123,7 +1123,7 @@ compression → `src/lib/store/meta-cache.ts`, vector/keyword merging →
 `src/lib/search/searcher.ts`, worker shutdown → `src/lib/workers/pool.ts`;
 their exact wording and released0.26.108 source hashes are in the
 [manifest](plans/assets/search-quality-three-cases-20261029/manifest.json).
-P3 serving daemon2906322 answered0.26.108 ready/open/active with unchanged
+linux-host serving daemon2906322 answered0.26.108 ready/open/active with unchanged
 Small/CPU/384/models and worker setting4/config. However, the selected
 `<repo>` root is unregistered; the local registry
 contains only `<other-repo>`. Status alone lists processors,
@@ -1145,7 +1145,7 @@ claim candidate/ranking evidence from an unavailable corpus. The umbrella stays
 active; all prior shipped/deferred work below remains unchanged.
 
 All selected work through **[0.26.108](https://github.com/reowens/grepmax/releases/tag/v0.26.108)**
-is complete, including normal P3 ready/open/active handover. Source
+is complete, including normal linux-host ready/open/active handover. Source
 `2ebdb621bda25ada7b400d968700544dbea7b853`; the retained
 completion receipt `~/.local/state/gmax-delivery/20261029-0.26.108/completion.json`
 and [owning direction](plans/gmax-delivery.md#current-direction--better-search-results)
@@ -1193,7 +1193,7 @@ to0.26.107, with only scheduler/README/three version manifests changed. Native
 payloads, provenance and dependencies remain unchanged. One publication
 workflow40822910285 succeeded; registry bytes match the qualified archive.
 
-P3 daemon2467304 serves0.26.108 **ready/open/active** through the same unit
+linux-host daemon2467304 serves0.26.108 **ready/open/active** through the same unit
 and unchanged configuration, model, workers4, two-CPU quota/weight10/nice10 and
 store identities. Published staging passed in22.745s, peak
 1,169,068,032 bytes, zero swap growth and owned cleanup;
@@ -1213,7 +1213,7 @@ consume no saved prompts, return the shipped result and start no new work.
 ## Soft inferred-definition fix SHIPPED —0.26.107
 
 The [owning release record](plans/gmax-delivery.md#soft-inferred-definition-eligibility-release--shipped-in026107)
-records complete selected source/assertion/docs, one publication and normal P3
+records complete selected source/assertion/docs, one publication and normal linux-host
 handover. Source `ed5b9cf98fee50520c26f60a555af7aa1eb7fc47`, tag `v0.26.107`,
 [release](https://github.com/reowens/grepmax/releases/tag/v0.26.107).
 The fix is committed and shipped, rather than an unfinished local batch.
@@ -1232,7 +1232,7 @@ registry-byte identity. No second publication or verification-only rerun occurre
 Published-byte staging matched335 package files, kept exact0.26.106 dependencies
 and passed in105.778s, peak1,890,308,096 bytes. Build/package/
 staging guards remained two CPUs/nice10,2GiB owned RSS,180s,minimum8GiB available
-memory,zero swap growth; owned child groups closed. Same-unit P3 handover confirmed
+memory,zero swap growth; owned child groups closed. Same-unit linux-host handover confirmed
 daemon1788060 serving0.26.107 **ready/open/active**, with config/model/workers,
 unit/quota/weight/nice and store/cache directory identities preserved. Owned marker
 removed; no safety latch cleared. Exact0.26.106 rollback:
@@ -1255,7 +1255,7 @@ Return the concrete shipped result and start no further work automatically.
 Historical context; use the current direction at the top of this handoff.
 
 0.26.106 completed all six selected features, both helpers/user docs, one
-publication and normal P3 handover. Source `b4955e0`, public records `d547e8a`,
+publication and normal linux-host handover. Source `b4955e0`, public records `d547e8a`,
 private reconciliation `cd9720f`; daemon942028 ready/open/active is the recorded
 handover observation, not a fresh live read.0.26.105 CPU delivery/profile and FTS
 catch-up9801→9802→9803/two normal batches/zero pending are completed history.
@@ -1283,7 +1283,7 @@ unreleased/next claims in chronological records below do not reopen completed wo
 
 The [owning plan](plans/gmax-delivery.md#six-feature-status-and-cli-release--complete)
 records all six completed features, hash manifests, guards, one publication and
-normal P3 handover. Source `b4955e0e1869c0538017e20c8b45f39d13267c8f`,
+normal linux-host handover. Source `b4955e0e1869c0538017e20c8b45f39d13267c8f`,
 tag `v0.26.106`, [release](https://github.com/reowens/grepmax/releases/tag/v0.26.106).
 Both new helpers and both user docs are included in the complete335-file package.
 All source was production-compiled; no runtime feature test or CPU-gain claim.
@@ -1298,7 +1298,7 @@ and stayed within guards (110.356s, peak1,984,008,192 bytes). Compiler/package/
 staging groups closed with zero swap growth under twoCPU/nice10,2GiB,180s,
 minimum8GiB available-memory guards. Failed first staging is honestly retained.
 
-P3 daemon942028 was confirmed serving0.26.106 **ready/open/active** under the
+linux-host daemon942028 was confirmed serving0.26.106 **ready/open/active** under the
 same `<prefix>-gmax.service` MainPID. Small/CPU/384,stored workers4, config/unit
 hashes, store/cache directory identities and twoCPU/weight10/nice10 are unchanged.
 Owned autostart marker removed; no safety latch cleared. Exact0.26.105 rollback:
@@ -1351,7 +1351,7 @@ All unrelated dirty/intent-to-add work and completed0.26.105 records are intact.
 
 No remaining blocker for the approved implementation/docs/typecheck outcome.
 No runtime validation was selected: zero tests/test writing, independent review,
-audit, profile/benchmark, native dataset/model execution, live P3/RPC/SSH action,
+audit, profile/benchmark, native dataset/model execution, live linux-host/RPC/SSH action,
 install/package/preparation, maintenance, commit/push, versioning or release.
 Guard reads were limited to the approved local compilation. Published/deployed
 0.26.105 is unchanged, without a fresh live verification claim. FTS remains
@@ -1364,7 +1364,7 @@ The [six-step owning plan](plans/gmax-delivery.md#cpu-attribution-next-plan--pro
 is retained as an unselected historical proposal, superseded by better search
 results above; it is not a required gate or next action. Its original documentation
 turn used only local
-repository/evidence reads and scoped diff inspection; no fresh host/P3/RPC/SSH
+repository/evidence reads and scoped diff inspection; no fresh host/linux-host/RPC/SSH
 read, measurement, implementation or verification ran.0.26.105 remains complete;
 its records below and original receipts are preserved.
 
@@ -1403,7 +1403,7 @@ model assets are unchanged from0.26.104.44 distinct unit passes are retained
 across two prior invocations. The hoisted CLI fixture module-cache reset is
 static and **unrerun**. Zero additional unit tests, audits or reviews ran.
 
-P3's normal same-unit handover completed: daemon3991578 serves0.26.105
+linux-host's normal same-unit handover completed: daemon3991578 serves0.26.105
 **ready/open/active**, matching systemd MainPID. Small/CPU/384, stored
 workerThreads4, config/unit hashes, store/cache directory identities and two-CPU
 quota/weight10/nice10 remain unchanged. Exact0.26.104 rollback:
@@ -1468,7 +1468,7 @@ Coverage is **40 retained prior passes plus4 new passes across TWO invocations**
 prior root failure is superseded by its new pass. Old receipts remain unchanged;
 only the documented CPU helper correction differs in the recorded source hashes.
 No broad rerun, typecheck, build, review, audit, profile, model/native probe,
-live/P3/store/remote action, publication/deployment, commit or push occurred.
+live/linux-host/store/remote action, publication/deployment, commit or push occurred.
 FTS remains complete9801→9802→9803/zero pending and was left alone; no measured
 CPU improvement is established. All unrelated dirty/intent-to-add work remains.
 The sole additional invocation is consumed. The following entries are historical
@@ -1536,7 +1536,7 @@ owns the exact command, scope and limitations;
 evidence and source hashes. Full evidence:
 `~/.local/state/gmax-cpu-quota-tests/20261029T002307Z/`.
 
-No additional execution or source/test edits are authorized. Release and live/P3
+No additional execution or source/test edits are authorized. Release and live/linux-host
 actions remain held, FTS remains complete at9803 and no CPU speedup is claimed.
 Unrelated dirty work is preserved. The implementation-only handoff below is
 historical and predates this invocation.
@@ -1598,7 +1598,7 @@ do not override the current release/execution hold or the revised repo contract.
 
 ## 0.26.104 deployed and profiled; completion contract fixed — October 28, 2026 (UTC)
 
-The selected end-to-end work is complete: **P3 serves0.26.104**, one bounded
+The selected end-to-end work is complete: **linux-host serves0.26.104**, one bounded
 post-deployment profile ran, and the repository contract is committed/pushed.
 [AGENTS.md](../AGENTS.md#complete-the-approved-outcome-without-repeated-stops)
 and [CLAUDE.md](../CLAUDE.md#completion-contract) now require approved release
@@ -1672,7 +1672,7 @@ specific query phase by the available counters.
    physical-row/content/ownership/process caps. This is a proposed next
    experiment, not an extra acceptance gate or permission already used here.
 2. Use that result for one batch of native-query and global foreground/background
-   CPU admission improvements under P3's two-core budget. Keep worker ownership,
+   CPU admission improvements under linux-host's two-core budget. Keep worker ownership,
    fairness and index correctness. Publish after meaningful measured work, not
    after each preparation or small fix.
 
@@ -1688,7 +1688,7 @@ profile/controller/metadata/journal-summary state is under
 Root private history and pending changes remain preserved; development-history
 reconciliation can accompany the next work without becoming another release gate.
 
-## 0.26.104 published; P3 handover and one CPU measurement next — October 28, 2026 (UTC)
+## 0.26.104 published; linux-host handover and one CPU measurement next — October 28, 2026 (UTC)
 
 [0.26.104 is public](https://github.com/reowens/grepmax/releases/tag/v0.26.104)
 on GitHub and npm **latest**, from
@@ -1714,14 +1714,14 @@ passed corrected timeout case, and lease9/9 passing. Candidate files match the
 validated source hashes; no fresh combined suite or production CPU/latency gain
 is claimed. Local build/type/style/package evidence remains in the linked records.
 
-**P3 is still installed on0.26.103.** Publication performed no install, daemon
+**linux-host is still installed on0.26.103.** Publication performed no install, daemon
 handover, live patch or store write. The release worktree is clean at4bcd8bd;
 public main/tag are pushed, and the root's private history/pending changes remain
 preserved. The development checkout has not yet incorporated the public release
 commit; reconciliation is ordinary follow-up housekeeping, not another release
 gate or reason to repeat tests.
 
-**Next work:** hand over P3 to this release and take one useful CPU measurement
+**Next work:** hand over linux-host to this release and take one useful CPU measurement
 under the existing service/resource limits. Use that evidence to select a batch
 of actual CPU improvements before another release. Avoid another publish cycle
 for each small fix or preparation step.
@@ -1778,7 +1778,7 @@ store/grammar setup, one Vitest worker, two CPUs,2 GiB process-group RSS and a
 peaked at502,759,424 bytes owned RSS, recorded zero swap growth, closed all owned
 processes and removed its temporary home. The combined candidate was then built
 and packed as recorded above. No publication, installation or live patch occurred.
-The recorded P3 CPU contention and watch transitions remain unattributed, and
+The recorded linux-host CPU contention and watch transitions remain unattributed, and
 no measured CPU or latency gain is claimed.
 
 [Candidate](plans/assets/p3-cpu-20261027/lease-teardown-candidate.json),
@@ -1798,12 +1798,12 @@ model/settings. Their source findings apply to released **82bae78 /0.26.103**:
 - **Lease race:** release/sweep decide to unwatch before acquiring the project
   lock. A new lease can arrive while teardown waits, yet the queued teardown
   later removes the watcher without checking that lease again. Its occurrence
-  during the recorded P3 transitions remains unproven.
+  during the recorded linux-host transitions remains unproven.
 - **Worker admission gap:** cancelling an assigned file task rejects its caller
   while native work correctly retains its worker. A batch can retry that same
   project/path on another worker before the old task finishes. The default
   180-second batch timeout versus 300-second hard worker deadline permits this
-  interleaving. Neither occurrence nor CPU cost was measured on P3.
+  interleaving. Neither occurrence nor CPU cost was measured on linux-host.
 
 The owner selected **worker admission first** and implemented it locally in
 `src/lib/workers/pool.ts`. The exact declared projectRoot/path pair is fenced
@@ -1872,7 +1872,7 @@ check logs, launcher failure and the executed single-case controller/config are 
 
 ## Partial production search profile; background CPU contention — October 28, 2026 (UTC)
 
-The single approved profile used the existing **0.26.103** P3 service, daemon
+The single approved profile used the existing **0.26.103** linux-host service, daemon
 **3608673**, and the registered platform project. Six fixed engineering queries
 ran serially through the local socket, alternating default and explicit rerank.
 All **12 warmups** completed. The unchanged **512 MiB host swap-growth guard**
@@ -1940,7 +1940,7 @@ checked by diff inspection; no further profile, test, review or release is queue
 
 ## 0.26.103 installed; production FTS backlog caught up — October 28, 2026 (UTC)
 
-The selected P3 installation and production catch-up are complete. **0.26.103
+The selected linux-host installation and production catch-up are complete. **0.26.103
 is serving**, with ready/open admission on daemon **3608673**, through unchanged
 `<prefix>-gmax.service`. Kernel limits remain `cpu.max=200000 100000`, CPU weight10
 and nice10. Model Small/CPU/384 dimensions, workerThreads4, configuration and
@@ -2009,7 +2009,7 @@ acknowledgement, per-batch and runtime records/scripts are under
 The subsequently selected production profile is recorded above. No additional
 catch-up, release, review or test is queued. Preserve service controls and rollback.
 
-## 0.26.103 publication record before P3 handover — October 28, 2026 (UTC)
+## 0.26.103 publication record before linux-host handover — October 28, 2026 (UTC)
 
 [0.26.103 is public](https://github.com/reowens/grepmax/releases/tag/v0.26.103)
 from **82bae78d9d284d1523d03af85e10dc94c88192c7**, with npm `latest` at0.26.103.
@@ -2049,7 +2049,7 @@ original incorrect archive remains retained under `reviewed-original` and was
 never uploaded as the qualified release artifact.
 
 Development merge **63078ee** incorporates the public source while preserving
-private history, including the concurrent Pro handoff commit `e57891d`.
+private history, including the concurrent builder-2 handoff commit `e57891d`.
 Of117 existing snapshotted files,113 stayed byte-identical; four version/README
 files were deliberately integrated and five release-evidence/plan files added.
 All69 prior intent-to-add entries remain, with no staged content or conflicts.
@@ -2060,7 +2060,7 @@ Full archive, source/review/case/process proofs, workflow logs, registry records
 and exact reconciliation recovery files are under
 `~/.local/state/gmax-delivery/20261028-0.26.103/`.
 
-At publication, P3 remained installed on0.26.102; publication itself performed
+At publication, linux-host remained installed on0.26.102; publication itself performed
 no installation or production write. The subsequently selected handover and
 bounded production catch-up are complete in the current section above. The
 retained synthetic fixtures remain scoped to their original source and shape;
@@ -2119,8 +2119,8 @@ No additional test invocation is authorized or queued.
 
 ## 0.26.102 installed; production FTS input exceeds admission — October 28, 2026 (UTC)
 
-The user selected the P3 installation/handover and freshly admitted production
-FTS catch-up. **P3 now serves0.26.102**, through the unchanged
+The user selected the linux-host installation/handover and freshly admitted production
+FTS catch-up. **linux-host now serves0.26.102**, through the unchanged
 `<prefix>-gmax.service`. The accepted daemon PID is **2622469**, ready/active with
 open admission. Kernel controls remain `cpu.max=200000 100000`, weight10 and
 nice10 in the same unit/cgroup. Configuration and unit-file hashes and the
@@ -2220,9 +2220,9 @@ Backup branch: `backup/main-before-026102-reconcile-20261028`; exact source,
 index/patches and prepared working merges are in the delivery directory's
 `reconciliation-backup/`.
 
-**P3 remains installed on0.26.101.** No global installation, daemon handover,
+**linux-host remains installed on0.26.101.** No global installation, daemon handover,
 service/configuration change or explicit production FTS maintenance ran during
-publication. The next delivery actions are the controlled P3 installation using
+publication. The next delivery actions are the controlled linux-host installation using
 the existing service limits and rollback, then fresh live input/resource/owner
 admission before an actual offline `fts-refresh` update. The synthetic83,561-row
 proof does not establish current production eligibility, timings or relevance;
@@ -2276,13 +2276,13 @@ push, tag, publication, installation, service action or production FTS update ha
 run. The live 0.26.101 daemon was healthy but observed in an exclusive operation;
 handover must wait for fresh open admission. Retain the existing unit limits and
 quarantine state, with rollback to the exact prior installation.
-Release preparation is complete. Publication, P3 installation and the freshly
+Release preparation is complete. Publication, linux-host installation and the freshly
 admitted production FTS update remain the next delivery actions.
 
 ## Explicit FTS catch-up validated; release held — October 28, 2026 (UTC)
 
 The selected FTS command/helper implementation and local validation are complete.
-**Release remains held.** Installed P3 remains 0.26.101. The bounded-content Searcher improvement
+**Release remains held.** Installed linux-host remains 0.26.101. The bounded-content Searcher improvement
 remains local and is preserved alongside this work. No production FTS update,
 service stop/restart, containment change or publication has run.
 
@@ -2362,7 +2362,7 @@ was added to this routine task; release preparation is a separate next selection
 ## Tail attribution and bounded candidate content — October 28, 2026 (UTC)
 
 The selected tail-latency work is complete, with a narrow local implementation
-following the diagnostic. **Installed/published P3 remains 0.26.101**; no service,
+following the diagnostic. **Installed/published linux-host remains 0.26.101**; no service,
 production-store, maintenance, model-identity or thread-setting change ran.
 
 The retained 0.26.101 comparison's slow FTS/hydration stages had high process
@@ -2545,7 +2545,7 @@ resource-statistics hold are not selected by this handoff.
 ## 0.26.101 published and installed — October 28, 2026 (UTC)
 
 **[0.26.101 is public](https://github.com/reowens/grepmax/releases/tag/v0.26.101)
-and live on P3.** The existing
+and live on linux-host.** The existing
 [release workflow](https://github.com/reowens/grepmax/actions/runs/40645625271)
 succeeded; GitHub publication completed at **2026-10-28T06:52:04Z**. Source/tag:
 `c5b47662dd2596d0e3f6202049469199142c8bd3` / `v0.26.101`. Hosted build content,
@@ -2650,7 +2650,7 @@ do not enter this patch's critical path.
 ## Arrow row materialization implemented — October 28, 2026 (UTC)
 
 The selected JavaScript attribution and focused optimization are complete in the
-shared development checkout. **P3's installed service remains 0.26.100**; this
+shared development checkout. **linux-host's installed service remains 0.26.100**; this
 follow-up has not been published or installed.
 
 The bounded main-thread CPU profile identified the two candidate-row spread
@@ -2727,9 +2727,9 @@ The ordered next proposals are above. Production FTS backlog remains unmeasured;
 do not infer a need for index maintenance from the fixture. No new review round,
 release or service restart was added to this implementation task.
 
-## P3 deployment and default-search profile — October 28, 2026 (UTC)
+## linux-host deployment and default-search profile — October 28, 2026 (UTC)
 
-**0.26.100 is installed and serving P3's existing daemon socket.** The
+**0.26.100 is installed and serving linux-host's existing daemon socket.** The
 [handover receipt](plans/assets/p3-cpu-20261027/0.26.100-handover.json) confirms
 PID `3134008` was ready/active/open in `<prefix>-gmax.service`, with kernel
 `cpu.max=200000 100000`, `cpu.weight=10` and nice 10. All 327 installed package
@@ -2791,7 +2791,7 @@ paired production speedup claim.
 The proposed 16.5 ms attribution has since completed in the Arrow-materialization
 checkpoint above; it is not an outstanding profiling task. Production FTS
 indexed/unindexed coverage remains unmeasured. The fixture shows an append
-backlog can dominate search; it does not establish that P3's production index has
+backlog can dominate search; it does not establish that linux-host's production index has
 that backlog. Preserve containment and do not schedule a rebuild from this
 measurement. The current ordered proposals are at the top of this handoff.
 
@@ -2845,12 +2845,12 @@ exited and temporary models/stores were removed. The clean release checkout is
 development checkout and unrelated pending work were preserved. GitHub main now
 points to the release; shared development main was not merged during publication.
 Publication itself did not install the package. The subsequent explicitly
-selected P3 installation/handover is recorded above; it required no index rebuild.
+selected linux-host installation/handover is recorded above; it required no index rebuild.
 
-## P3 CPU performance checkpoint — October 27, 2026
+## linux-host CPU performance checkpoint — October 27, 2026
 
 These changes are local development work, outside installed/published 0.26.99.
-P3 is an Intel Core Ultra 9 285. The completed work reduces MaxSim allocation and
+linux-host is an Intel Core Ultra 9 285. The completed work reduces MaxSim allocation and
 repeated skiplist checks, reuses decoded document buffers, avoids model/parser
 initialization for rerank-only requests, and replaces both search payload
 `id IN (...)` scans with Lance `withRowId()` / `takeRowIds()` reads. Each search
@@ -2914,7 +2914,7 @@ bound. Negative scores, skiplisted tokens, ID-count mismatch behavior, typed vie
 offsets and input immutability are preserved. Native helpers decline non-finite
 and unsupported inputs before using the original pairwise behavior.
 
-The final model-free P3 comparison used the immediately preceding optimized
+The final model-free linux-host comparison used the immediately preceding optimized
 MaxSim as its frozen baseline, with six paired alternating passes per shape and
 20 documents per batch. Complete scores matched exactly. At 32 query tokens,
 128-token documents took **4.810 → 1.081 ms** (4.45×), and 512-token documents
@@ -2986,7 +2986,7 @@ select item 2 for the remaining row-ID scaling question. Items 2–5 are proposa
 not queued executions.
 Any new invocation follows the existing AGENTS.md budget and host controls.
 
-## P3 installation and checkout complete — October 27, 2026
+## linux-host installation and checkout complete — October 27, 2026
 
 0.26.99 is installed and the daemon is owned by the existing
 `<prefix>-gmax.service`. Point-in-time acceptance found ready/active/open PID
@@ -2997,7 +2997,7 @@ Configuration and store-directory identities were preserved; no index reset or
 host-limit change ran. The task-owned temporary autostart marker was removed.
 
 The platform host receipt (private record)
-and its owning P3 plan record installation; platform documentation commit is
+and its owning linux-host plan record installation; platform documentation commit is
 `dd74628a03`. Full local evidence and the prior install are retained under
 `~/.local/state/gmax-handover/20261027T131543Z/`. The prior install is
 `previous-install/`; no runtime rollback was performed. The old authenticated
@@ -3080,7 +3080,7 @@ Gmax provides local code/document search. Small remains the default. Publication
 of the four daemon repairs is complete; qualification, publication and registry
 verification are closed. Release does not establish installed runtime state.
 
-The pre-handover P3 readback on October 27 reported `0.26.97-p3.1`, ready/active/open.
+The pre-handover linux-host readback on October 27 reported `0.26.97-p3.1`, ready/active/open.
 Its four repaired compiled modules exactly matched 0.26.98, but the daemon ran in
 a tmux scope while `<prefix>-gmax.service` was failed with MainPID 0. That earlier condition was corrected by the controlled handover above. The platform host plan owns service changes,
 thermal limits and indexing decisions. Gmax owns the source startup paths.
@@ -3124,7 +3124,7 @@ Resource statistics remains **on hold**. Context/graph expansion, path-relative
 embedding migration and watcher extraction remain optional. Earlier plans do not
 start new implementation, model loads or verification campaigns.
 
-Recorded P3/Windows worker typechecks and one Windows unit file retain their
+Recorded linux-host/Windows worker typechecks and one Windows unit file retain their
 original source/machine scope. Those local-worker helpers are development work
 outside the 0.26.98/0.26.99 releases; their presence in this checkout does not put them in
 the published package. No wider OS qualification or enrollment change is queued.
@@ -3136,14 +3136,14 @@ fresh installed-state observations.
 
 ## Delivered
 
-- **P3 CPU setup:** `~/.local/bin/gmax` 0.26.96 is verified and tested on Ubuntu.
+- **linux-host CPU setup:** `~/.local/bin/gmax` 0.26.96 is verified and tested on Ubuntu.
   Small/CPU/one worker is configured and the model cache is ready. Code/document
   search, full-text search, MCP, file changes, restart and shutdown pass in a
   separate test store. No real project was indexed and no test process remains.
 - **0.26.96 follow-up:** queued watcher batches can be cancelled during close or
   pause, interrupted indexing retains pending status, and `gmax repair --fts`
   builds a missing full-text index. The Mac release/install/store acceptance is
-  recorded in the delivery plan; P3 full-text creation and search also pass.
+  recorded in the delivery plan; linux-host full-text creation and search also pass.
 - **MCP context output:** `build_context` skips an oversized function and tries
   later bodies that fit, preserving relevance order and file/line references.
   Entry-point labels, separators and the footer count toward its approximate
@@ -3205,10 +3205,10 @@ Resource statistics retains source-approved prototype `0d5282c`, the inconclusiv
 off/off comparison (40.7% p95 variation) and the unresolved +41.935 ms regression.
 No investigation, timing, integration or release is selected for it.
 
-The earlier P3 CPU fixture indexed 79 files / 14,114 lines in 170 seconds with
+The earlier linux-host CPU fixture indexed 79 files / 14,114 lines in 170 seconds with
 one worker; 20 warm MCP requests had median 39 ms / p95 46 ms. Those measurements
 are bounded historical evidence, not large-repository capacity or current runtime
-permission. See the [P3 acceptance record](plans/gmax-delivery.md#p3-cpu-acceptance--october-23-2026).
+permission. See the [linux-host acceptance record](plans/gmax-delivery.md#p3-cpu-acceptance--october-23-2026).
 GPU purchase/CUDA remains optional; the [Linux design](linux-gpu-p3-design.md)
 is dated research, not current purchase advice.
 

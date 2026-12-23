@@ -78,7 +78,7 @@ load models or change client registration merely to satisfy discovery/status.
 - Complete the expressly approved work without stopping at intermediate
   checkpoints. Do not broaden that authorization into another implementation,
   measurement or release. A later STOP or scope restriction takes precedence.
-- Carry every expressly approved publication, P3 handover, profile and documentation step through to
+- Carry every expressly approved publication, linux-host handover, profile and documentation step through to
   completion without another permission loop. Do not infer an additional test
   or profile from release wording alone.
 - An approved bounded multi-batch action includes all normally admitted batches

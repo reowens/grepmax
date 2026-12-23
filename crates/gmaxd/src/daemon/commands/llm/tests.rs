@@ -229,10 +229,10 @@ fn url_unset_leaves_the_local_settings() {
 
 #[test]
 fn url_sends_the_model_as_given_to_its_base() {
-    let c = from_env(&env(&[("GMAX_LLM_URL", "http://studio.example.ts.net:11434/v1/"), ("GMAX_LLM_MODEL", "gemma4:26b")])).unwrap();
+    let c = from_env(&env(&[("GMAX_LLM_URL", "http://server.example.ts.net:11434/v1/"), ("GMAX_LLM_MODEL", "gemma4:26b")])).unwrap();
     assert_eq!(c.model_name(), "gemma4:26b");
-    assert_eq!((c.address().as_str(), c.base_path()), ("studio.example.ts.net:11434", "/v1"));
-    assert_eq!(c.remote.unwrap().base, "http://studio.example.ts.net:11434/v1");
+    assert_eq!((c.address().as_str(), c.base_path()), ("server.example.ts.net:11434", "/v1"));
+    assert_eq!(c.remote.unwrap().base, "http://server.example.ts.net:11434/v1");
     let err = from_env(&env(&[("GMAX_LLM_URL", "http://10.0.0.5:11434/v1")])).unwrap_err().to_string();
     assert_eq!(err, "GMAX_LLM_URL needs GMAX_LLM_MODEL, the model name the server lists");
     let err = from_env(&env(&[("GMAX_LLM_URL", "http://8.8.8.8/v1"), ("GMAX_LLM_MODEL", "m")])).unwrap_err().to_string();

@@ -1,6 +1,6 @@
-# The gmaxd cutover on the P3
+# The gmaxd cutover on the linux-host
 
-> **Historical Node-to-Rust rehearsal.** See the [P3 deployment record](../../../../docs/plans/gmax-delivery.md#december-15-rust-cutover-on-p3)
+> **Historical Node-to-Rust rehearsal.** See the [linux-host deployment record](../../../../docs/plans/gmax-delivery.md#december-15-rust-cutover-on-p3)
 > for the live Rust service. The Node entry point, rollback assumptions and
 > feature gaps below describe the rehearsal builds. Do not use this sequence
 > to upgrade or roll back the current native unit.
@@ -156,5 +156,5 @@ Put the unmask and start in an `EXIT` trap so a failed step never leaves the uni
 - Bounded deleted-row maintenance runs through Node's helper as Node's loop does, and recovers a failed pass before the watchers resume and a pending receipt at startup (`CLAUDE.md` § The Rust daemon).
 - The in-place embedding migration is ported from `160f582e` (R6-3r) and not yet checked against Node here (check 1 above).
 - Idle shutdown, log rotation and proper-lockfile's `onCompromised` are ported under `--control 1` from `cffa3661` (R6-3s). The unit sets `GMAX_DAEMON_IDLE_TIMEOUT_MS=0`, which turns idle shutdown off on both sides.
-- A client running a grepmax older than the switch restarts the daemon into Node on a version mismatch. Under the unit the CLI only prints the restart command, so this does not apply on the P3.
+- A client running a grepmax older than the switch restarts the daemon into Node on a version mismatch. Under the unit the CLI only prints the restart command, so this does not apply on the linux-host.
 - `watch --daemon -b` prints `Daemon started (PID ...)` as soon as it spawns, so it prints that line even when the switch refuses. The refusal line goes to `daemon.log` or, under the unit, to the journal.

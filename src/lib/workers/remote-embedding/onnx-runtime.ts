@@ -35,7 +35,7 @@ export function createPreparedHybridRuntime(
       if (!verified || created)
         throw new Error("Remote runtime must be verified and is one-shot");
       created = true;
-      // This is scoped to the owned single-job process, never the P3 daemon.
+      // This is scoped to the owned single-job process, never the linux-host daemon.
       process.env.HF_HUB_OFFLINE = "1";
       process.env.TRANSFORMERS_OFFLINE = "1";
       const { env } = await import("@huggingface/transformers");

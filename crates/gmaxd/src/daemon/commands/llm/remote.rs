@@ -13,7 +13,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LlmRemote {
-    /// The base requests extend, e.g. `http://studio.example.ts.net:11434/v1`.
+    /// The base requests extend, e.g. `http://server.example.ts.net:11434/v1`.
     pub base: String,
     /// The host without IPv6 brackets.
     pub hostname: String,
@@ -271,14 +271,14 @@ mod tests {
         assert!(parse_llm_url("ftp://10.0.0.5/v1").unwrap_err().to_string().contains("http:// or https:// URL"));
         assert!(parse_llm_url("http://key@10.0.0.5/v1").unwrap_err().to_string().contains("no user"));
         assert!(parse_llm_url("https://key@10.0.0.5/v1").unwrap_err().to_string().contains("no user"));
-        assert!(parse_llm_url("studio:11434").is_err());
+        assert!(parse_llm_url("server:11434").is_err());
     }
 
     #[test]
     fn takes_https_on_a_private_host_on_port_443_unless_named() {
-        let r = parse_llm_url("https://studio.example.ts.net/v1/").unwrap();
-        assert_eq!(r.base, "https://studio.example.ts.net/v1");
-        assert_eq!((r.host.as_str(), r.port, r.path.as_str(), r.tls), ("studio.example.ts.net", 443, "/v1", true));
+        let r = parse_llm_url("https://server.example.ts.net/v1/").unwrap();
+        assert_eq!(r.base, "https://server.example.ts.net/v1");
+        assert_eq!((r.host.as_str(), r.port, r.path.as_str(), r.tls), ("server.example.ts.net", 443, "/v1", true));
         assert_eq!(parse_llm_url("https://10.0.0.5:8443/v1").unwrap().port, 8443);
         let r = parse_llm_url("http://10.0.0.5/v1").unwrap();
         assert_eq!((r.port, r.tls), (80, false));
@@ -287,10 +287,10 @@ mod tests {
 
     #[test]
     fn parses_the_base_host_and_path() {
-        let r = parse_llm_url("http://studio.example.ts.net:11434/v1/").unwrap();
-        assert_eq!(r.base, "http://studio.example.ts.net:11434/v1");
-        assert_eq!((r.host.as_str(), r.port, r.path.as_str()), ("studio.example.ts.net:11434", 11434, "/v1"));
-        assert_eq!(r.address(), "studio.example.ts.net:11434");
+        let r = parse_llm_url("http://server.example.ts.net:11434/v1/").unwrap();
+        assert_eq!(r.base, "http://server.example.ts.net:11434/v1");
+        assert_eq!((r.host.as_str(), r.port, r.path.as_str()), ("server.example.ts.net:11434", 11434, "/v1"));
+        assert_eq!(r.address(), "server.example.ts.net:11434");
         let r = parse_llm_url("http://[fd00::1]/v1").unwrap();
         assert_eq!((r.host.as_str(), r.address().as_str()), ("[fd00::1]", "[fd00::1]:80"));
         assert_eq!(parse_llm_url("http://10.1/v1").unwrap().hostname, "10.0.0.1");
@@ -298,21 +298,21 @@ mod tests {
 
     #[test]
     fn takes_ts_net_and_localhost_without_resolving() {
-        for url in ["http://studio.example.ts.net:11434/v1", "http://studio.example.ts.net.:11434/v1", "http://localhost:11434/v1"] {
+        for url in ["http://server.example.ts.net:11434/v1", "http://server.example.ts.net.:11434/v1", "http://localhost:11434/v1"] {
             assert!(!parse_llm_url(url).unwrap().needs_resolving(), "{url}");
         }
-        assert!(parse_llm_url("http://studio.lan:11434/v1").unwrap().needs_resolving());
+        assert!(parse_llm_url("http://server.lan:11434/v1").unwrap().needs_resolving());
     }
 
     #[test]
     fn needs_every_resolved_address_private() {
-        let r = parse_llm_url("http://studio.lan:11434/v1").unwrap();
+        let r = parse_llm_url("http://server.lan:11434/v1").unwrap();
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         assert!(judge_addresses(&r, Ok(vec![ip("192.168.1.18"), ip("fd00::2")])).is_ok());
         let e = judge_addresses(&r, Ok(vec![ip("10.0.0.1"), ip("93.184.216.34")])).unwrap_err().to_string();
-        assert!(e.ends_with("studio.lan resolves to 93.184.216.34"), "{e}");
+        assert!(e.ends_with("server.lan resolves to 93.184.216.34"), "{e}");
         let e = judge_addresses(&r, Err(anyhow!("ENOTFOUND"))).unwrap_err().to_string();
-        assert_eq!(e, "GMAX_LLM_URL host studio.lan does not resolve");
+        assert_eq!(e, "GMAX_LLM_URL host server.lan does not resolve");
     }
 
     #[test]
@@ -324,8 +324,8 @@ mod tests {
     #[test]
     fn words_the_status_lines() {
         assert_eq!(
-            remote_status_line(true, "studio.example.ts.net:11434", true),
-            "LLM: enabled · remote (studio.example.ts.net:11434) · answering"
+            remote_status_line(true, "server.example.ts.net:11434", true),
+            "LLM: enabled · remote (server.example.ts.net:11434) · answering"
         );
         assert_eq!(remote_status_line(false, "10.0.0.5:11434", false), "LLM: disabled · remote (10.0.0.5:11434) · not answering");
         assert_eq!(remote_stop_line("10.0.0.5:11434"), "LLM server is remote (10.0.0.5:11434); nothing local to stop");

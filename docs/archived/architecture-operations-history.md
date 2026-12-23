@@ -23,7 +23,7 @@ Durable architecture, procedures and safety rules remain in `CLAUDE.md`.
 
 > under that restriction. Do not resume unfinished CPU changes while editing docs.
 >
-> For explicitly approved FTS catch-up, use [the P3 runbook](../runbooks/p3-fts-catch-up.md).
+> For explicitly approved FTS catch-up, use [the linux-host runbook](../runbooks/p3-fts-catch-up.md).
 > Two content-bounded batches are normal. Snapshot9803 already completed the latest
 > catch-up with zero pending rows. Do not confuse later profiling guards with FTS
 > failure or rerun the completed operation. Host/process limits, rollback,
@@ -55,7 +55,7 @@ Durable architecture, procedures and safety rules remain in `CLAUDE.md`.
 > 0.26.99, default-home startup recognizes user-config `gmax.service` /
 > `gmax.service` and starts through systemctl. Failed or unverifiable service
 > ownership cannot fall through to a detached daemon or watcher; read-only startup
-> cannot start a normal unit. P3 installation and service/cgroup acceptance are
+> cannot start a normal unit. linux-host installation and service/cgroup acceptance are
 > recorded by the platform host plan and `docs/future-sessions.md`.
 
 ## ANN qualification outcome

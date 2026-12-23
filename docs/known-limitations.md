@@ -53,7 +53,7 @@ daemon or per-project watcher. Quarantine/Gemma gates run first. A read-only
 request cannot start a normal unit; configure that service with the host owner.
 
 All 97 focused tests and one release review pass; public registry bytes match the
-approved 0.26.99 archive. The later authorized P3 installation/handover is complete in the
+approved 0.26.99 archive. The later authorized linux-host installation/handover is complete in the
 platform host receipt (private record);
 it verified the new PID inside the existing service cgroup with retained limits.
 Publication alone does not move an already-running standalone process. General/system-wide service discovery
@@ -87,7 +87,7 @@ This resolves that fixture stall; it neither establishes a pruning defect nor
 completes the wider packaging audit. The
 [retained receipt](plans/assets/p3-cpu-20261027/prune-fixture-receipt.json) records
 the tested archive and fixture hashes. The
-[P3 CPU checkpoint](future-sessions.md#p3-cpu-performance-checkpoint--october-27-2026)
+[linux-host CPU checkpoint](future-sessions.md#linux-host-cpu-performance-checkpoint--october-27-2026)
 records the separate search optimizations and proposed next experiments.
 
 ## Small result lists preserve ranks; relevance still needs validation

@@ -322,7 +322,7 @@ export function backgroundEmbeddingStatus(expectedFingerprint?: string) {
         mode: "remote",
         state: "error",
         active: false,
-        reason: "Remote generation differs from initialized P3 generation",
+        reason: "Remote generation differs from initialized linux-host generation",
       };
     return backgroundEmbeddingClient.status(route);
   } catch (error) {

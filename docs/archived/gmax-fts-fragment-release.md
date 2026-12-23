@@ -49,7 +49,7 @@ reuses this evidence without another test invocation or model load.
 [case results](../plans/assets/p3-cpu-20261027/fts-fragment-native-tests.json).
 
 Dependencies, model identities, native binaries and containment remain unchanged.
-The release is prepared separately from P3 installation and production FTS
+The release is prepared separately from linux-host installation and production FTS
 catch-up; the prior installation remains in service until an explicit handover.
 
 ## Single publication review and owner correction

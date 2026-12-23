@@ -10,10 +10,10 @@ test('Gmax repository entry delegates only to the adjacent local platform runner
   try {
     const platformRoot = join(root, 'platform'); mkdirSync(join(platformRoot, 'scripts'), { recursive: true });
     writeFileSync(join(platformRoot, 'scripts/gmax-worker.mjs'), 'fixture');
-    const args = localWorkerCommand(['run', '--task', 'unit', '--worker', 'p3', '--test', 'tests/a.test.ts'], { root, platformRoot });
+    const args = localWorkerCommand(['run', '--task', 'unit', '--worker', 'linux-host', '--test', 'tests/a.test.ts'], { root, platformRoot });
     assert.equal(args[0], process.execPath); assert.equal(args[1], join(platformRoot, 'scripts/gmax-worker.mjs'));
     assert.deepEqual(args.slice(-2), ['--source-root', root]);
-    assert.equal(localWorkerCommand(['prepare', '--worker', 'p3'], { root, platformRoot })[2], 'prepare');
+    assert.equal(localWorkerCommand(['prepare', '--worker', 'linux-host'], { root, platformRoot })[2], 'prepare');
     assert.throws(() => localWorkerCommand(['release:check'], { root, platformRoot }));
     assert.throws(() => localWorkerCommand(['run', '--source-root', '/other'], { root, platformRoot }));
     assert.throws(() => localWorkerCommand(['describe'], { root, platformRoot: join(root, 'absent') }));
@@ -46,14 +46,14 @@ process.exitCode = selection.worker === 'fixture-refuse' ? 75 : 0;
 `);
     const ref = 'a'.repeat(40);
     for (const [name, task] of Object.entries(tasks)) {
-      const args = ['--worker', 'p3', '--ref', ref, '--timeout', '60'];
+      const args = ['--worker', 'linux-host', '--ref', ref, '--timeout', '60'];
       if (task === 'unit') args.push('--test', 'tests/core.test.ts');
       const result = spawnSync('pnpm', ['--dir', root, 'run', name, ...args], { encoding: 'utf8', timeout: 15000, shell: false });
       assert.equal(result.status, 0, result.stdout + result.stderr);
       const lines = result.stdout.split('\n').filter(line => line.startsWith('GMAX_FIXTURE='));
       assert.equal(lines.length, 1);
       const selection = JSON.parse(lines[0].slice('GMAX_FIXTURE='.length));
-      assert.equal(selection.task, task); assert.equal(selection.worker, 'p3');
+      assert.equal(selection.task, task); assert.equal(selection.worker, 'linux-host');
       assert.equal(selection.ref, ref); assert.equal(selection.timeoutS, 60); assert.equal(selection.sourceRoot, root);
       assert.deepEqual(selection.tests, task === 'unit' ? ['tests/core.test.ts'] : []);
     }

@@ -1,4 +1,4 @@
-# P3 bounded FTS catch-up
+# linux-host bounded FTS catch-up
 
 This is the repeatable procedure for the existing released FTS updater. An
 approved catch-up covers the admitted batches in one bounded owner window.

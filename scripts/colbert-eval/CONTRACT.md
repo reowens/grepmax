@@ -12,7 +12,7 @@ still apply; no source approval is a claim that a runtime or benchmark passed.
 
 Wave 1 prepares source and frozen evidence only. It does not download weights,
 install a runtime, load a model, run inference, touch a production store, or
-contact P3. All fixtures are model-free. Agents own distinct files in this shared
+contact linux-host. All fixtures are model-free. Agents own distinct files in this shared
 checkout; the parent owns integration and this contract. Do not commit another
 agent's files or the unrelated pre-existing changes.
 

@@ -258,7 +258,7 @@ mod tests {
         let cases = [
             (r#"{"embedMode":"cpu"}"#, false),
             (r#"{"backgroundEmbedding":{"mode":"local"}}"#, false),
-            (r#"{"backgroundEmbedding":{"mode":"remote","worker":"studio"}}"#, true),
+            (r#"{"backgroundEmbedding":{"mode":"remote","worker":"builder-1"}}"#, true),
             (r#"{"backgroundEmbedding":null}"#, true),
             (r#"{"backgroundEmbedding":{"mode":"other"}}"#, true),
             (r#"[]"#, true),
